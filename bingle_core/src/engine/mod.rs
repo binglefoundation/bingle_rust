@@ -1005,8 +1005,8 @@ impl Engine {
             Ok(m) => m,
             Err(_) => {
                 tracing::warn!(
-                    "[Engine::receive_message_for_tests] failed to parse message: {:?}",
-                    String::from_utf8_lossy(data)
+                    "[Engine::receive_message_for_tests] failed to parse message ({} bytes)",
+                    data.len()
                 );
                 return;
             }
@@ -1576,8 +1576,8 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::warn!(
-                            "[Engine::route_incoming] not valid json {} {:?}",
-                            s_with_cipher,
+                            "[Engine::route_incoming] not valid json ({} bytes) {:?}",
+                            s_with_cipher.len(),
                             e
                         );
                         DefaultPrintingHandler.on_unimplemented(&Message::Unknown(
@@ -2806,7 +2806,7 @@ impl Engine {
                     if !ty_ok {
                         tracing::warn!(
                             "[Engine::send_relay_listen] unexpected response to Listen: {}",
-                            resp
+                            crate::messages::LogMessage(&resp)
                         );
                         return false;
                     }

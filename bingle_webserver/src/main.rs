@@ -196,7 +196,7 @@ async fn main() -> anyhow::Result<()> {
                     tracing::info!("Dropping a message from blocked sender {} ({})", sender, sender_handle);
                     return;
                 }
-                tracing::info!("Received message from {} ({}): {}", sender, sender_handle, message);
+                tracing::info!("Received message from {} ({}): {}", sender, sender_handle, bingle_core::util::logging::LogMessage(&message));
                 let mut m = msgs.lock().unwrap();
                 m.push(message.clone());
                 // Store message in local API buffer so it is accessible via getMessages

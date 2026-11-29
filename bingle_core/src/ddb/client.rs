@@ -527,7 +527,7 @@ impl DdbClient for DdbClientImpl {
         // 3) Send and wait for response; validate UpdateResponse
         tracing::debug!(
             "[DdbClientImpl::register_ip] sending DdbUpsertResolve: {:?}",
-            json
+            crate::messages::LogMessage(&json)
         );
         let resp = match self.api()?.send_message_to_network_with_response_timeout(
             &nsk,
@@ -547,7 +547,7 @@ impl DdbClient for DdbClientImpl {
         };
         tracing::debug!(
             "[DdbClientImpl::register_ip] received DdbUpdateResponse: {:?}",
-            resp
+            crate::messages::LogMessage(&resp)
         );
 
         let app_ok = resp.get("app").and_then(|v| v.as_str()) == Some("ddb");
@@ -600,7 +600,10 @@ impl DdbClient for DdbClientImpl {
         let json: JsonValue = to_json_value(&msg);
 
         // 3) Fire-and-forget: the transport ACK confirms delivery, no reply is awaited.
-        tracing::debug!("[DdbClientImpl::signoff] sending DdbSignoff: {:?}", json);
+        tracing::debug!(
+            "[DdbClientImpl::signoff] sending DdbSignoff: {:?}",
+            crate::messages::LogMessage(&json)
+        );
         match self
             .api()?
             .send_message_to_network(&nsk, &relay_user_b64, json, None)
@@ -701,7 +704,7 @@ impl DdbClient for DdbClientImpl {
         // 3) Send and wait for response; validate UpdateResponse
         tracing::debug!(
             "[DdbClientImpl::register_relay] sending DdbUpsertResolve: {:?}",
-            json
+            crate::messages::LogMessage(&json)
         );
         let resp = match self.api()?.send_message_to_network_with_response_timeout(
             &nsk,
@@ -721,7 +724,7 @@ impl DdbClient for DdbClientImpl {
         };
         tracing::debug!(
             "[DdbClientImpl::register_relay] received DdbUpdateResponse: {:?}",
-            resp
+            crate::messages::LogMessage(&resp)
         );
 
         let app_ok = resp

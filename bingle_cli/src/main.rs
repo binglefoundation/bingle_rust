@@ -484,7 +484,7 @@ fn cmd_run(mut args: Vec<String>) {
                         "on_message: sender={} sender_handle={} message={}",
                         sender,
                         sender_handle,
-                        message
+                        bingle_core::util::logging::LogMessage(&message)
                     );
                     if echo_mode {
                         // Check if this is a PlainTextMessage: has "text" field and no non-null "app"/"type"
