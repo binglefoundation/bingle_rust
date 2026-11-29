@@ -342,6 +342,9 @@ Resources:
               Value: '1'
             - Name: AUTO_MIGRATE
               Value: !Ref AutoMigrate
+            # Temporary: the #528 post-release check reads this back after a roll. Removed by a follow-up PR.
+            - Name: BINGLE_ROLL_CHECK
+              Value: '528'
           Secrets:
             - Name: PASSPHRASE
               ValueFrom: !Ref RelayPassphraseSecret
