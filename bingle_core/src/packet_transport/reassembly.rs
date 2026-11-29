@@ -210,15 +210,18 @@ impl Reassembler {
         }
     }
 
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn limits(&self) -> &ReassemblyLimits {
         &self.limits
     }
 
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn set_limits(&mut self, limits: ReassemblyLimits) {
         self.limits = limits;
     }
 
     /// Partial transfers currently held.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn transfer_count(&self) -> usize {
         self.transfers.len()
     }

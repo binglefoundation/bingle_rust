@@ -1713,6 +1713,7 @@ pub mod openssl_impl {
 
         /// How long an inbound handshake may take before it is abandoned (default
         /// [`ACCEPT_HANDSHAKE_TIMEOUT`]). Tests shorten it.
+        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
         pub fn with_accept_handshake_timeout(self, timeout: std::time::Duration) -> Self {
             if let Ok(mut current) = self.accept_handshake_timeout.lock() {
                 *current = timeout;

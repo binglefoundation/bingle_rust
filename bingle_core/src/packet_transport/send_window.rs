@@ -29,6 +29,7 @@ impl SendWindow {
         }
     }
 
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn frag_count(&self) -> u16 {
         self.frag_count
     }
@@ -38,6 +39,7 @@ impl SendWindow {
     }
 
     /// First fragment not yet acknowledged: the start of the in-flight window.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn lowest_unacked(&self) -> usize {
         self.lowest_unacked
     }

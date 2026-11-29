@@ -57,6 +57,12 @@ CLIPPY_TARGETS=(--workspace --all-targets)
 # unnoticed (issue #225) — this only compiles them, it does not run them.
 GATED_CLIPPY_TARGETS=(-p bingle_cli --features sidewinder_localnet,sidewinder_testnet --test integration)
 
+# Library and binary targets only, as a release build compiles them. The pass above builds the
+# test targets too, which turns on bingle_core's `test-hooks` through its self dev-dependency, so
+# it never sees a test-only item that is dead code in a normal build (issue #561). Without test
+# targets, dev-dependency features stay off.
+RELEASE_CLIPPY_TARGETS=(--workspace --lib --bins)
+
 # Target set for `clippy --fix`: every target, tests included. `clippy --fix` applies a suggestion
 # once per time a compilation sees the file, so a file `#[path]`-included into several modules of
 # one test target gets each edit applied repeatedly and is corrupted ("prefix `ok` is unknown",
@@ -184,31 +190,38 @@ if [[ "${RUN_CLIPPY}" == "1" ]]; then
   rm -f "${clippy_log}" "${clippy_log}.plain"
 fi
 
-# ---------------------------------------------------- clippy (gated features)
-if [[ "${RUN_CLIPPY}" == "1" ]]; then
-  section "clippy (${GATED_CLIPPY_TARGETS[*]})"
-  gated_log="$(mktemp)"
+# --------------------------------------------- clippy (gated features, release)
+# One clippy pass over a target set given as arguments; in strict mode a warning fails it.
+extra_clippy_pass() {
+  section "clippy ($*)"
+  local pass_log pass_rc pass_issues
+  pass_log="$(mktemp)"
   if [[ "${STRICT}" == "1" ]]; then
-    cargo clippy "${GATED_CLIPPY_TARGETS[@]}" -- -D warnings >"${gated_log}" 2>&1
-    gated_rc=$?
+    cargo clippy "$@" -- -D warnings >"${pass_log}" 2>&1
+    pass_rc=$?
   else
-    cargo clippy "${GATED_CLIPPY_TARGETS[@]}" >"${gated_log}" 2>&1
-    gated_rc=$?
+    cargo clippy "$@" >"${pass_log}" 2>&1
+    pass_rc=$?
   fi
   # Strip ANSI before matching, as above.
-  sed -E $'s/\x1b\\[[0-9;]*m//g' "${gated_log}" > "${gated_log}.plain"
-  gated_issues="$(grep -cE '^(error(\[|:)|warning: )' "${gated_log}.plain")"
-  if [[ "${gated_rc}" -eq 0 && "${gated_issues}" -eq 0 ]]; then
+  sed -E $'s/\x1b\\[[0-9;]*m//g' "${pass_log}" > "${pass_log}.plain"
+  pass_issues="$(grep -cE '^(error(\[|:)|warning: )' "${pass_log}.plain")"
+  if [[ "${pass_rc}" -eq 0 && "${pass_issues}" -eq 0 ]]; then
     echo -e "${GREEN}clean${NC}"
   else
-    echo -e "${RED}${gated_issues} issue(s) (exit ${gated_rc})${NC}"
+    echo -e "${RED}${pass_issues} issue(s) (exit ${pass_rc})${NC}"
     # Always surface the diagnostics on failure so CI shows the cause.
-    if [[ "${DETAIL}" == "1" || "${gated_rc}" -ne 0 ]]; then
-      echo; grep -E '^(error|warning)' "${gated_log}.plain" | head -60
+    if [[ "${DETAIL}" == "1" || "${pass_rc}" -ne 0 ]]; then
+      echo; grep -E '^(error|warning)' "${pass_log}.plain" | head -60
     fi
-    [[ "${STRICT}" == "1" && "${gated_rc}" -ne 0 ]] && fail=1
+    [[ "${STRICT}" == "1" && "${pass_rc}" -ne 0 ]] && fail=1
   fi
-  rm -f "${gated_log}" "${gated_log}.plain"
+  rm -f "${pass_log}" "${pass_log}.plain"
+}
+
+if [[ "${RUN_CLIPPY}" == "1" ]]; then
+  extra_clippy_pass "${GATED_CLIPPY_TARGETS[@]}"
+  extra_clippy_pass "${RELEASE_CLIPPY_TARGETS[@]}"
 fi
 
 # -------------------------------------------------------------------- docs
