@@ -108,3 +108,6 @@ pub mod dtls_accept_handover;
 
 #[path = "dtls_cookie.rs"]
 pub mod dtls_cookie;
+
+#[path = "dtls_send_during_handshake.rs"]
+pub mod dtls_send_during_handshake;

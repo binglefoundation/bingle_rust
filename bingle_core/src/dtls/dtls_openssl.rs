@@ -1651,7 +1651,9 @@ pub mod openssl_impl {
         }
 
         /// Wait (up to `deadline`) until the session for `key` has its real writer, then send `data`
-        /// through it (issue #288).
+        /// through it: a session the peer's inbound connect (issue #288) or another send's outbound
+        /// connect (issue #567) is setting up. Fails at once if that session is dropped, as when
+        /// its handshake fails.
         fn send_when_session_ready(
             &self,
             key: &crate::api::bingle_api::NetworkEndpointKey,
@@ -1660,18 +1662,30 @@ pub mod openssl_impl {
             deadline: std::time::Instant,
         ) -> Result<()> {
             loop {
-                let session = self.peer_states.lock().ok().and_then(|m| {
-                    m.get(key)
-                        .filter(|ps| ps.writer_ready)
-                        .and_then(|ps| ps.writer.clone().map(|w| (w, ps.issuer.clone())))
-                });
+                let (exists, session) = match self.peer_states.lock() {
+                    Ok(m) => {
+                        let ps = m.get(key);
+                        (
+                            ps.is_some(),
+                            ps.filter(|ps| ps.writer_ready)
+                                .and_then(|ps| ps.writer.clone().map(|w| (w, ps.issuer.clone()))),
+                        )
+                    }
+                    Err(_) => return Err("peers lock poisoned".to_string()),
+                };
+                if !exists {
+                    return Err(format!(
+                        "dtls session to {} was dropped before it was ready",
+                        to
+                    ));
+                }
                 if let Some((writer, issuer)) = session {
                     if let Err(e) = self.expected_peer_ids.check(key, to, &issuer) {
                         self.close_session(key);
                         return Err(e);
                     }
                     tracing::info!(
-                        "[DtlsOpenSsl:::send] sent to {} over the accepted session ({} bytes)",
+                        "[DtlsOpenSsl:::send] sent to {} over the session it waited for ({} bytes)",
                         to,
                         data.len()
                     );
@@ -1679,7 +1693,7 @@ pub mod openssl_impl {
                 }
                 if std::time::Instant::now() >= deadline {
                     return Err(format!(
-                        "dtls accepted session to {} not ready before the deadline",
+                        "dtls session to {} not ready before the deadline",
                         to
                     ));
                 }
@@ -2455,9 +2469,11 @@ pub mod openssl_impl {
 
             // If there is an existing peer worker for `to`, enqueue directly through channel.
             // `accept_in_progress`: the peer dialled us and that handshake is still running, so its
-            // worker only has a placeholder writer (issue #288).
+            // worker only has a placeholder writer (issue #288). `connect_in_progress`: another
+            // send is dialling the peer and its handshake is still running, so the session has no
+            // verified id yet (issue #567).
             let idle_limit = self.direct_session_idle_limit();
-            let (peer_handle_to_use, accept_in_progress, peer_issuer) = {
+            let (peer_handle_to_use, accept_in_progress, connect_in_progress, peer_issuer) = {
                 let peers = &self.peer_states;
                 tracing::info!("[DtlsOpenSsl:::send] Locking peers");
                 if let Ok(mut map) = peers.lock() {
@@ -2486,14 +2502,15 @@ pub mod openssl_impl {
                         (
                             ps.peer_handle.clone(),
                             ps.writer.is_some() && !ps.writer_ready && !ps.is_connecting_peer,
+                            ps.is_connecting_peer,
                             ps.issuer.clone(),
                         )
                     } else {
-                        (None, false, String::new())
+                        (None, false, false, String::new())
                     }
                 } else {
                     tracing::error!("[DtlsOpenSsl:::send] peers lock poisoned");
-                    (None, false, String::new())
+                    (None, false, false, String::new())
                 }
             };
 
@@ -2502,6 +2519,20 @@ pub mod openssl_impl {
             if accept_in_progress {
                 tracing::debug!(
                     "[DtlsOpenSsl:::send] {} is mid-handshake inbound; waiting for the accepted session",
+                    to
+                );
+                let deadline = std::time::Instant::now() + CONNECT_DEADLINE;
+                return self.send_when_session_ready(&key_to, to, data, deadline);
+            }
+
+            // Another send's handshake to this peer is still running and the peer must verify as
+            // an expected id. Checking that id now would see it empty and close the session,
+            // killing the handshake (issue #567); queueing the data instead could write it to the
+            // wrong peer once the handshake ends. Wait for the session; its id is checked once it
+            // is ready. Without an expected id the data is queued behind the handshake as before.
+            if connect_in_progress && self.expected_peer_ids.is_expected(&key_to) {
+                tracing::debug!(
+                    "[DtlsOpenSsl:::send] {} is mid-handshake outbound; waiting for that session",
                     to
                 );
                 let deadline = std::time::Instant::now() + CONNECT_DEADLINE;
@@ -2561,10 +2592,12 @@ pub mod openssl_impl {
                 // The peer dialled us between our lookup above and here: its accept holds this
                 // state. Taking it over would put our client stream on the accept's queue. Use
                 // that session instead (issue #288).
-                if ps.writer.is_some() && !ps.is_connecting_peer {
+                // Likewise another send started dialling it: taking its state over would abandon
+                // that handshake. Use the session it is setting up (issue #567).
+                if ps.writer.is_some() {
                     drop(map);
                     tracing::debug!(
-                        "[DtlsOpenSsl:::send] {} dialled us meanwhile; waiting for the accepted session",
+                        "[DtlsOpenSsl:::send] {} got a session meanwhile; waiting for it",
                         to
                     );
                     return self.send_when_session_ready(
