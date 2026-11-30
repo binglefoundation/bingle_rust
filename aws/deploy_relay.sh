@@ -30,6 +30,10 @@
 #                          has an InstanceType parameter), and --express must agree with it
 #   --auto-migrate         At start, migrate the relay account from a blessed ancestor app when it
 #                          is not yet registered on the configured app (no manual `bingle_cli migrate`)
+#
+# Deploying an existing ec2 stack (either way) first gives its instance's network interface an
+# IPv6 address when the subnet has IPv6 and the interface has none (#502, aws/lib/ec2_ipv6.sh),
+# before the relay task is replaced. A --dry-run only prints it.
 
 set -euo pipefail
 
@@ -131,6 +135,8 @@ fi
 
 # shellcheck source=aws/lib/changeset.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/changeset.sh"
+# shellcheck source=aws/lib/ec2_ipv6.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/ec2_ipv6.sh"
 CS_PREFIX="[deploy]"
 
 # Derive the stack name from the handle unless the caller pinned one with --stack-name. Same handle
@@ -163,6 +169,13 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
     REDEPLOY_TEMPLATE="aws/relay_stack.yaml"
   fi
   echo "[deploy] Stack '$STACK_NAME' was made from $REDEPLOY_TEMPLATE"
+fi
+
+# An ec2 relay's instance may predate its subnet's IPv6 block (#502): give its network interface an
+# IPv6 address now, before the task is replaced below, so the new relay finds and publishes it.
+# A dry run only says what it would assign. aws/lib/ec2_ipv6.sh has the details.
+if [[ ( $REDEPLOY_ONLY -eq 1 && "$REDEPLOY_TEMPLATE" == aws/relay_stack.yaml ) || ( $REDEPLOY_ONLY -eq 0 && $STACK_EXISTS -eq 1 && $EXPRESS -eq 0 ) ]]; then
+  ec2_ensure_ipv6 "$STACK_NAME" "$REGION" "$DRY_RUN"
 fi
 
 # 1) Build the Docker image, unless the caller already built it
@@ -223,6 +236,9 @@ IMAGE_REF="${ECR_URL}/${REPO_NAME}@${IMAGE_DIGEST}"
 echo "[deploy] Image pinned by digest: $IMAGE_REF"
 
 # 3) Deploy/Update
+
+# The relay task restarts below: first let the instance configure an IPv6 address assigned above.
+ec2_ipv6_settle
 
 # The log group is DeletionPolicy: Retain, so after destroy_relay.sh it outlives its stack and a
 # fresh create would fail with "already exists". Remove it only in that case — when the stack does

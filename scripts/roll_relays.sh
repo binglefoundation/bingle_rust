@@ -40,6 +40,11 @@
 # the service is expected; anything else (IAM, networking, another replacement, an added or removed
 # resource) needs review. The passphrase stays in the stack's Secrets Manager secret.
 #
+# For an ec2 relay, deploy_relay.sh also gives the instance's network interface an IPv6 address
+# before the task is replaced, when the subnet has IPv6 and the interface has none (an instance
+# launched before the stack became dual stack, #502; aws/lib/ec2_ipv6.sh). The pre-flight's dry run
+# prints the assignment it would make.
+#
 # Pre-flight (#548): before it builds or changes anything, the roll creates, prints and deletes every
 # stack's change set (relays, then gateways), as --dry-run does. A stack that cannot be previewed
 # stops the roll. It then lists the stacks whose change sets need review and asks once whether to
