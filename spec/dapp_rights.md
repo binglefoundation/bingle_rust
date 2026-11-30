@@ -84,6 +84,7 @@ Notes:
 |---|---|---|---|---|---|---|
 | `register(handle)` | User | Must be **opted-in to app** | `assets[0]` = Bingle$ ASA | client opts app into ASA, opts sender into ASA, opts sender into app, then group **[axfer 1 unit sender→app] + [app call]** | `LastHandleTime` | `Handle`, `HandleTime` (local, **first-write-wins**); bumps `LastHandleTime` |
 | `register_endpoint(endpoint)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call | `allow_static` (local) | `static_endpoint` + `static_endpoint_x` (split at 64 bytes); empty string deletes both |
+| `register_endpoint6(record)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call | `allow_static` (local) | `rsvd_l_b0` (signed IPv6 endpoint record, at most 119 bytes); empty bytes delete it (#500) |
 
 Notes:
 - `register` (client) also runs an off-chain indexer uniqueness pre-check and a
@@ -118,7 +119,7 @@ so there is no admin batch path).
 |---|---|---|---|---|---|
 | `migrate_global(old_app)` | **Creator** | `sender == Global.creator_address` | app `old_app` | — | reads old app's `BinglePrice`, `LastHandleTime`, `AppAdmin`, `AppWithdrawer` → writes same globals |
 | `migrate_reserve(new_app, asset_id)` | **Creator** | `sender == Global.creator_address` | app `new_app`; asset `asset_id` (skipped if 0) | — | Payment + axfer of full reserve (balance − min_balance − fee slots, and ASA holding) → `new_app.address` |
-| `migrate_local(old_app)` | User | none, but `old_app.id` must be a member of the `AncestorApps` lineage (anti-forgery) | app `old_app` | caller **opted-in to both apps**; `AncestorApps` must include `old_app` | copies caller's local `Handle`/`HandleTime`/`allow_static`/`allow_relay`/`static_endpoint(_x)`; handle first-write-wins; endpoints copied only when `allow_static == 1` |
+| `migrate_local(old_app)` | User | none, but `old_app.id` must be a member of the `AncestorApps` lineage (anti-forgery) | app `old_app` | caller **opted-in to both apps**; `AncestorApps` must include `old_app` | copies caller's local `Handle`/`HandleTime`/`allow_static`/`allow_relay`; handle first-write-wins; static endpoints (IPv4 and IPv6) are not copied, since a relay registers them again on restart (#500) |
 
 ## Cross-cutting requirements
 

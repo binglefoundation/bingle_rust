@@ -49,8 +49,9 @@ Everything is user-signed, so the opt-in write constraint is satisfied. There is
 - `migrate_local(old_app: Application)`: change the guard from `old_app.id == predecessor_id`
   to **membership** — walk `AncestorApps` in 8-byte chunks (`urange(length // 8)`) and assert
   `old_app.id` is present. The per-field copy logic is unchanged: first-write-wins on handle;
-  `allow_static`/`allow_relay` copied as-is; `static_endpoint*` copied only when
-  `allow_static == 1`. This preserves the security property — only creator-blessed ancestors
+  `allow_static`/`allow_relay` copied as-is. (`static_endpoint*` was copied when
+  `allow_static == 1`; since #500 static endpoints aren't copied, because a relay registers
+  them again when it restarts on the new app.) This preserves the security property — only creator-blessed ancestors
   are accepted, so a user cannot supply a fake app they control to forge admin-granted
   permissions.
 - Rebuild artifacts (`.teal` + `bingle_dapp_client.py`) under

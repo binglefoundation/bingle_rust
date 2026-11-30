@@ -40,8 +40,9 @@ See [dapp_rights.md](dapp_rights.md) for per-method signer, auth, foreign refs, 
 | Endpoint | Method | Caller      | Notes |
 |---|---|-------------|---|
 | `set_allow_relay` | `@abimethod` | APP_ADMIN   | Sets `allow_relay` local state flag on a target account. |
-| `set_allow_static` | `@abimethod` | APP_ADMIN   | Sets `allow_static` local state flag on a target account. Clearing it also deletes `static_endpoint` / `static_endpoint_x`. |
+| `set_allow_static` | `@abimethod` | APP_ADMIN   | Sets `allow_static` local state flag on a target account. Clearing it also deletes `static_endpoint` / `static_endpoint_x` and the IPv6 record in `rsvd_l_b0`. |
 | `register_endpoint` | `@abimethod` | USER_STATIC | Caller must have `allow_static == 1`. Stores endpoint string split across `static_endpoint` (≤64 bytes) and `static_endpoint_x` (overflow). Passing `""` clears both. |
+| `register_endpoint6` | `@abimethod` | USER_STATIC | Caller must have `allow_static == 1`. Stores the relay's signed IPv6 endpoint record (raw bytes, at most 119) in `rsvd_l_b0`. Passing empty bytes deletes it; revoking `allow_static` deletes it too (#500). |
 | `set_bingle_price` | `@abimethod` | APP_ADMIN   | Sets global `BinglePrice`. Admin operation                                                                 |
 
 ## Migration endpoints
@@ -58,7 +59,7 @@ permissions.
 | Endpoint | Method | Caller | Notes |
 |---|---|---|---|
 | `set_predecessor_app` | `@abimethod` | APP_CREATOR | Blesses `predecessor` (and its accumulated lineage) as migration sources; updates global `AncestorApps`. |
-| `migrate_local` | `@abimethod` | USER | Copies the caller's local state (`Handle`/`HandleTime`, `allow_relay`, `allow_static`, and `static_endpoint`/`static_endpoint_x` when `allow_static == 1`) from a blessed ancestor app into this app. Handle is first-write-wins; requires the caller opted in to this app. |
+| `migrate_local` | `@abimethod` | USER | Copies the caller's local state (`Handle`/`HandleTime`, `allow_relay`, `allow_static`) from a blessed ancestor app into this app. Static endpoints (IPv4 and IPv6) aren't copied: a relay registers them again when it restarts on the new app (#500). Handle is first-write-wins; requires the caller opted in to this app. |
 | `migrate_global` | `@abimethod` | APP_CREATOR | Copies global state (`BinglePrice`, `LastHandleTime`, `AppAdmin`, `AppWithdrawer`) from an old app. |
 | `migrate_reserve` | `@abimethod` | APP_CREATOR | Transfers the app account's spendable Algo and Bingle$ ASA holdings to a new app. |
 

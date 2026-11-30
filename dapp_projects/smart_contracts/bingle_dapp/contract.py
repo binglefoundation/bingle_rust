@@ -627,7 +627,10 @@ class BingleDapp(ARC4Contract):
         legacy scalars (existing apps) or the packed bitfield (a future app on this contract), and the
         sentinel-aware reader decodes whichever; the account converts to the packed form on its next
         set_allow_* write. So no fold is needed here.
-        static_endpoint / static_endpoint_x: only copied when the account is static-allowed.
+        Static endpoints (static_endpoint / static_endpoint_x, and the IPv6 record in rsvd_l_b0) are
+        not copied: moving to a new app needs a relay restart, and the restarted relay registers its
+        endpoints on this app (issue #500). A copy would point clients of this app at a relay still
+        running the old one.
         Sidewinder client bit: granted when the account has a handle here (issue #239), unless the
         copied state records an admin revoke.
         """
@@ -656,20 +659,9 @@ class BingleDapp(ARC4Contract):
         old_allow_relay, has_allow_relay = op.AppLocal.get_ex_uint64(sender, old_app, b"allow_relay")
         if has_allow_relay:
             self.legacy_allow_relay[sender] = old_allow_relay
-        # Copy the static endpoint only when the migrated account is static-allowed (sentinel-aware, so
-        # it holds whether the ancestor used the legacy scalar or the packed bit).
-        if (self._packed_allow_bits(sender) & UInt64(BIT_STATIC)) != UInt64(0):
-            old_endpoint, has_endpoint = op.AppLocal.get_ex_bytes(sender, old_app, b"static_endpoint")
-            if has_endpoint:
-                self.static_endpoint[sender] = String.from_bytes(old_endpoint)
-            old_endpoint_x, has_endpoint_x = op.AppLocal.get_ex_bytes(sender, old_app, b"static_endpoint_x")
-            if has_endpoint_x:
-                self.static_endpoint_x[sender] = String.from_bytes(old_endpoint_x)
-        # The IPv6 static endpoint (`rsvd_l_b0`) is not copied: moving to a new app needs a relay
-        # restart, which registers both records on this app (issue #500).
         # Copy the published Sidewinder endpoint only when the migrated account is a permitted node
-        # (sentinel-aware), mirroring the static-endpoint copy above. Older ancestors never wrote this
-        # reserved slot, so has_sw_endpoint is false there and nothing is copied.
+        # (sentinel-aware). Older ancestors never wrote this reserved slot, so has_sw_endpoint is
+        # false there and nothing is copied.
         if (self._packed_allow_bits(sender) & UInt64(BIT_SW_NODE)) != UInt64(0):
             old_sw_endpoint, has_sw_endpoint = op.AppLocal.get_ex_bytes(sender, old_app, b"rsvd_l_b1")
             if has_sw_endpoint:
