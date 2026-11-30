@@ -16,18 +16,38 @@ pub const TRIANGLE_TEST_1_DELAY: std::time::Duration = std::time::Duration::from
 /// the handler. Doesn't log: the caller reports once per message, so a message carrying many bad
 /// endpoints can't multiply log volume.
 ///
-/// IPv6 endpoints parse since issue #493, but are still refused here: the triangle test isn't
-/// IPv6-aware until bingle_rust #499, and this node may run with `ip_family` v4 (bingle_rust #494).
-/// An IPv4-mapped IPv6 endpoint is reduced to IPv4 and used.
+/// IPv6 is usable since issue #499 when it is an address a node may advertise (global unicast, or
+/// loopback for the test topologies; see `is_advertisable_ipv6`): link-local, unique local,
+/// multicast and unspecified addresses are refused. An IPv4-mapped IPv6 endpoint is reduced to
+/// IPv4 and used.
 pub fn usable_endpoint(endpoint: &InetSocketAddress) -> Option<std::net::SocketAddr> {
     std::net::SocketAddr::try_from(endpoint.clone())
         .ok()
-        .filter(|addr| addr.is_ipv4())
+        .filter(|addr| match addr.ip() {
+            std::net::IpAddr::V4(_) => true,
+            std::net::IpAddr::V6(v6) => crate::ddb::is_advertisable_ipv6(&v6),
+        })
 }
 
 /// The usable endpoints in `endpoints`, in order, skipping any that `usable_endpoint` rejects.
 pub fn usable_endpoints(endpoints: &[InetSocketAddress]) -> Vec<std::net::SocketAddr> {
     endpoints.iter().filter_map(usable_endpoint).collect()
+}
+
+/// The corner relay for a triangle test checking `checking`, skipping relays the client has sent
+/// to. An IPv6 test needs a corner that advertises a usable `endpoint6` (issue #499), since the
+/// corner sends `TriangleTest3` to the IPv6 address; an IPv4 test takes any relay, as before.
+pub fn find_triangle_corner(
+    finder: &dyn RelayFinderTrait,
+    my_id: &str,
+    checking: std::net::SocketAddr,
+    exclude: &[std::net::SocketAddr],
+) -> Result<crate::relay::relay_finder::RelayInfo, String> {
+    if checking.is_ipv6() {
+        finder.find_ipv6_corner_excluding(my_id, exclude)
+    } else {
+        finder.find_relay_excluding(my_id, exclude)
+    }
 }
 
 /// Send a TriangleTest1Response to the originator after an optional delay.
@@ -1449,7 +1469,8 @@ impl MessageHandler for DefaultPrintingHandler {
         // The checking endpoint is forwarded to the corner relay in TriangleTest2; drop a message
         // whose endpoint we can't use rather than pass it on. Unusable entries are reported in one
         // line per message, not one per endpoint, so a message can't multiply log volume.
-        let checking_usable = usable_endpoint(&msg.checking_endpoint).is_some();
+        let checking_addr = usable_endpoint(&msg.checking_endpoint);
+        let checking_usable = checking_addr.is_some();
         let exclusions = usable_endpoints(&msg.do_not_use_endpoints);
         let skipped_exclusions = msg.do_not_use_endpoints.len() - exclusions.len();
         if !checking_usable || skipped_exclusions > 0 {
@@ -1458,9 +1479,9 @@ impl MessageHandler for DefaultPrintingHandler {
                 from.id, checking_usable, skipped_exclusions
             );
         }
-        if !checking_usable {
+        let Some(checking_addr) = checking_addr else {
             return;
-        }
+        };
         // Run in a thread per requirements
         let checking = msg.checking_endpoint.clone();
         let api_for_thread = api.clone();
@@ -1510,22 +1531,23 @@ impl MessageHandler for DefaultPrintingHandler {
                 "[handlers::on_triangle_test1] call find_relay_excluding my_id = {}",
                 my_id
             );
-            let associated_relay = match finder.find_relay_excluding(&my_id, &exclusions) {
-                Ok(info) => info,
-                Err(e) => {
-                    warn!("[handlers::on_triangle_test1] find_relay failed: {}", e);
-                    // No corner node — respond immediately; can't validate full NAT config
-                    send_triangle_test1_response(
-                        &api_for_thread,
-                        &from_nsk,
-                        &from_user_id,
-                        msg_tag,
-                        true,
-                        std::time::Duration::ZERO,
-                    );
-                    return;
-                }
-            };
+            let associated_relay =
+                match find_triangle_corner(&finder, &my_id, checking_addr, &exclusions) {
+                    Ok(info) => info,
+                    Err(e) => {
+                        warn!("[handlers::on_triangle_test1] find_relay failed: {}", e);
+                        // No corner node — respond immediately; can't validate full NAT config
+                        send_triangle_test1_response(
+                            &api_for_thread,
+                            &from_nsk,
+                            &from_user_id,
+                            msg_tag,
+                            true,
+                            std::time::Duration::ZERO,
+                        );
+                        return;
+                    }
+                };
             tracing::info!(
                 "[handlers::on_triangle_test1] found relay: {:?}",
                 associated_relay

@@ -246,6 +246,16 @@ If we didn't receive this response in a reasonable interval, we can assume symme
 
 Otherwise, we have full cone NAT and our endpoint address and port are valid.
 
+The corner node must not be one the client's NAT may already admit: the relay skips any candidate whose endpoint shares an IP with an entry in `doNotUseEndpoints` (on any port), or, for Internet Protocol version 6 (IPv6), shares its /64 prefix, since hosts rotate privacy addresses within their /64.
+A relay's `endpoint6` counts as one of its endpoints for this check.
+
+### IPv6 triangle test (#499)
+
+The test runs per address family. Relays accept a `checkingEndpoint` that is a global IPv6 address (link-local, unique local, multicast and unspecified addresses are dropped, as are hostnames).
+For an IPv6 `checkingEndpoint`, the relay picks only a corner that advertises a usable `endpoint6` in its advert record: advertising `endpoint6` is how a relay says it can send `RelayTriangleTest3` to an IPv6 address, so no separate capability field is needed.
+If no such corner exists, the relay answers `noCornerNode` as for IPv4. The first relay need not have IPv6 itself; it forwards `RelayTriangleTest2` to the corner as usual.
+The client side (sending the IPv6 test, and publishing `endpoint6` only after it succeeds) follows in later changes.
+
 ## Advertising endpoints
 
 Once we have a relay or direct endpoint, we can advertise it to the distributed database.
