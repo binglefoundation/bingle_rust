@@ -80,10 +80,10 @@ fn port_of(db: &InMemoryDdbBackend, id: &str) -> Option<u16> {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn advert_date_is_rfc3339_utc_to_the_second() {
-    let date =
-        Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap() + chrono::Duration::milliseconds(750);
-    assert_eq!(advert_date(date), "2026-12-01T12:00:00Z");
+pub fn advert_date_is_rfc3339_utc_to_the_millisecond() {
+    let date = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap()
+        + chrono::Duration::microseconds(750_250);
+    assert_eq!(advert_date(date), "2026-12-01T12:00:00.750Z");
 }
 
 #[test]
@@ -278,6 +278,31 @@ pub fn an_upsert_dated_before_a_delete_does_not_bring_the_record_back() {
             false,
             2,
             made + chrono::Duration::seconds(1)
+        )),
+        UpsertOutcome::Stored
+    );
+    assert_eq!(port_of(&db, "CLIENT"), Some(2));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_new_advert_within_the_second_of_a_deleted_one_is_stored() {
+    // A node that advertises, is deleted and advertises again from a new port within the same
+    // second, as a quick restart does (seen in the localnet chat test).
+    let clocks = TestClocks::new();
+    let mut db = backend(&clocks);
+    let made = clocks.now() + chrono::Duration::milliseconds(300);
+    db.upsert(record("CLIENT", false, 1, made));
+    clocks.advance(Duration::from_millis(400));
+    db.delete_with_tombstone("CLIENT");
+    clocks.advance(Duration::from_millis(200));
+
+    assert_eq!(
+        db.upsert(record(
+            "CLIENT",
+            false,
+            2,
+            made + chrono::Duration::milliseconds(600)
         )),
         UpsertOutcome::Stored
     );

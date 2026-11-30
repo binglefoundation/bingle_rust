@@ -488,7 +488,7 @@ As with signon, this alters the relay graph configuration and increments the epo
 
 ## Advert dates, ordering and expiry (#434)
 
-Each advert record carries a signed `date`: the UTC time the node made it, in RFC 3339 form to the second (for example `2026-12-01T12:00:00Z`).
+Each advert record carries a signed `date`: the UTC time the node made it, in RFC 3339 form to the millisecond (for example `2026-12-01T12:00:00.250Z`), so two adverts made within the same second still order.
 A node dates every advert it signs, including each refresh, which it repeats every third of the advert time to live (TTL, default 10 minutes).
 A relay applies these rules to every upsert, direct or rippled, after checking the signature, and to records loaded from a peer:
 
