@@ -20,4 +20,21 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
-None at the moment.
+### #567 restarting a quiet session to a relay no longer fails its sends
+
+- **Merged in:** #570; first ships in the next release. The check runs on TestNet, after the release is rolled to both TestNet relays. Its result also decides #564.
+- **Needs:** both TestNet relays, signed in to the TestNet Amazon Web Services (AWS) account. No app build. Relay log groups are `/bingle/relay/<stack>`. Below, relay A is testnet-1 and relay B is testnet-2.
+- **Steps:**
+  1. Wait at least an hour after the roll, so that relay B has replaced its quiet session to relay A many times (about every 3 minutes, `silent for ... (limit 60s); starting a new one`).
+  2. Count relay B's session restarts to relay A in that hour, and its handshake and ripple failures:
+
+         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay B stack> --start-time <start ms> --filter-pattern '?"starting a new one" ?"verified as" ?"unexpected EOF" ?"ripple to relay"' --query 'events[].message' --output text
+
+  3. Check relay A for failed handshakes from relay B in the same hour:
+
+         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay A stack> --start-time <start ms> --filter-pattern '"accept handshake timeout"' --query 'events[].message' --output text
+
+- **Passes when:**
+  - step 2 shows session restarts to relay A, and no `verified as ''`, no `unexpected EOF`, and no `ripple to relay ... failed` for relay A;
+  - step 3 shows no `accept handshake timeout` from relay B.
+- **Then, for #564:** if it passes, close #564, or narrow it to fewer re-handshakes between servers if the MainNet gateway's handshake rate matters. If ripple failures to relay A remain, do #564's retry (part 3).
