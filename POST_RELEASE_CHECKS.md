@@ -91,6 +91,34 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 4's message and reply both arrive.
 - **Later:** once the minimum supported app version includes this change, add `--reject-legacy-advert-dates` to the relays' start command in a separate change. Step 3 shows when no legacy adverts remain.
 
+### #502 the roll gives an older ec2 relay instance its IPv6 address
+
+- **Merged in:** the PR for #502 slice 4; first ships in the next release. The check runs on TestNet, on the next roll from `staging` after it merges, and again on MainNet's first roll of the release that ships it. Together with the #500 check below it is #502's second acceptance criterion: a TestNet relay publishes an IPv6 endpoint on chain.
+- **Needs:** signed in to the TestNet AWS account; the ec2 relay testnet-1 (its stack and region are in the TestNet inventory). Its instance was launched before the stack became dual stack, so its network interface has no IPv6 address yet.
+- **Steps:**
+  1. Before the roll, note the instance's primary interface and its IPv6 addresses (expect none):
+
+         aws ec2 describe-instances --region <region> --filters Name=tag:aws:cloudformation:stack-name,Values=<stack> Name=instance-state-name,Values=running --query 'Reservations[].Instances[].[InstanceId, NetworkInterfaces[0].NetworkInterfaceId, NetworkInterfaces[0].Ipv6Addresses]' --output json
+
+  2. Run the dry run and check it prints `Dry run: would assign an IPv6 address to <eni>` for testnet-1 and no assignment for an express relay:
+
+         scripts/roll_relays.sh --dry-run
+
+  3. Roll (`scripts/roll_relays.sh`) and check its output for testnet-1 shows `assigning one` before `Executing change set`, then run step 1 again.
+  4. Check the new relay task found the address:
+
+         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<stack> --start-time <roll start ms> --filter-pattern '?"Detected external IPv6 address" ?"No external IPv6 address"' --query 'events[].message' --output text
+
+  5. Check the on-chain record carries it: steps 1 to 3 of the #500 check below, for testnet-1.
+  6. Roll again (`scripts/roll_relays.sh --force`) and check testnet-1's output says `already has an IPv6 address` and assigns nothing.
+- **Passes when:**
+  - step 3's second describe shows one IPv6 address on the interface, from the subnet's block;
+  - step 4 shows `Detected external IPv6 address <that address>` and no `No external IPv6 address` after the roll;
+  - step 5 passes for testnet-1 with that address;
+  - step 6 assigns nothing.
+- **If step 4 shows `No external IPv6 address`:** the instance had not configured the address when the task started. Follow `DEVELOPER.md`, "IPv6 (dual stack)", EC2 mode: check the address with `aws ssm send-command`, restart the relay with `--force-new-deployment`, and report the timing on #502 (`IPV6_SETTLE_SECONDS` may need raising).
+- **MainNet:** on the first MainNet roll of the release, check each ec2 relay's output the same way (step 3) and its log (step 4). MainNet app 3739092853 needs `register_endpoint6` first (see #500 below), or the relay registers its IPv4 endpoint alone.
+
 ### #500 a relay publishes and clears its IPv6 static endpoint
 
 - **Merged in:** #576 (slice 3); first ships in the next release. The check runs on TestNet, after the release is rolled to the TestNet relays.

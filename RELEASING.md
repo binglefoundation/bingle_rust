@@ -48,6 +48,7 @@ A roll applies the CloudFormation templates in the checkout (`aws/relay_stack.ya
 - The roll then prints each change set again before executing it. One with only the changes approved at the start runs without asking again. One with a change that was not approved stops at a y/N prompt for that stack; answering no fails the roll there, with the later stacks untouched.
 - `scripts/roll_relays.sh --yes` answers yes to every question, for an unattended roll whose dry run you have already read.
 - A template parameter that a stack lacks takes its default. One with no default stops the roll for that stack, which then needs a full deploy (`DEVELOPER.md`).
+- For an ec2 relay whose instance predates its subnet's IPv6 block, the roll first gives the instance's network interface an IPv6 address, before the relay restarts (issue #502); the dry run prints `Dry run: would assign an IPv6 address to <eni>`. An interface that already has one, or a subnet without IPv6, is left alone. Details: `DEVELOPER.md`, "IPv6 (dual stack)".
 
 So a template change ships with the next roll of each network and needs no step of its own. The roll records a successful `testnet` deployment of the commit on GitHub, and that record is what a release checks. Details: `DEVELOPER.md`, "Rolling every relay of a network".
 

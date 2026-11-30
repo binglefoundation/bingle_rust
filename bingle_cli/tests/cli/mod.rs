@@ -35,6 +35,8 @@ pub mod logging;
 pub mod maildir;
 #[path = "mailer.rs"]
 pub mod mailer;
+#[path = "relay_ipv6.rs"]
+pub mod relay_ipv6;
 #[path = "roll_guard.rs"]
 pub mod roll_guard;
 #[path = "roll_preflight.rs"]
