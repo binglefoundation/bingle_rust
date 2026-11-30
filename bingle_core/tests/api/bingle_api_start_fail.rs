@@ -34,6 +34,7 @@ pub fn start_returns_err_on_invalid_passphrase() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     let err = api

@@ -1249,6 +1249,7 @@ impl BingleJsiApiImpl {
             advert_ttl: None,
             ip_family,
             nat64_prefix: None,
+            reject_legacy_advert_dates: false,
         };
 
         // Install the callback log bridge (no-op if already installed by a prior init call)

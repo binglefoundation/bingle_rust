@@ -68,6 +68,7 @@ pub fn engine_basic_bingle_dtls_layer() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -88,6 +89,7 @@ pub fn engine_basic_bingle_dtls_layer() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     // Start both nodes (bound to OS-assigned loopback ports).

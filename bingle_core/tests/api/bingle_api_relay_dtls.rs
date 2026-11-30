@@ -275,6 +275,7 @@ pub fn bingle_api_send_via_relay() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let start_res = api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts));
     if let Err(e) = start_res {

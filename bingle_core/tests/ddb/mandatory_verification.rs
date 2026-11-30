@@ -27,6 +27,7 @@ pub fn test_ddb_upsert_record_mandatory_verification() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let api = BingleApiImpl::new(&opts);
     api.access_unsafe_for_tests(|a| a.start(&opts))
@@ -49,7 +50,7 @@ pub fn test_ddb_upsert_record_mandatory_verification() {
         Some(false),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
         &signing_key,
     );
     assert!(signed_record.verify(), "Signed record should verify");
@@ -65,7 +66,7 @@ pub fn test_ddb_upsert_record_mandatory_verification() {
         Some(false),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
     );
     assert!(
         !unsigned_record.verify(),

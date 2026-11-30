@@ -738,9 +738,12 @@ impl Engine {
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_responses: Arc::new(Mutex::new(HashMap::new())),
             issuer: std::sync::OnceLock::new(),
-            ddb_backend: Arc::new(Mutex::new(crate::ddb::InMemoryDdbBackend::with_advert_ttl(
-                crate::ddb::effective_advert_ttl(options.advert_ttl),
-            ))),
+            ddb_backend: Arc::new(Mutex::new(
+                crate::ddb::InMemoryDdbBackend::with_advert_ttl(crate::ddb::effective_advert_ttl(
+                    options.advert_ttl,
+                ))
+                .with_reject_legacy_dates(options.reject_legacy_advert_dates),
+            )),
             router: Mutex::new(Arc::new(crate::messages::router::Router::new(api.clone()))),
             ddb_client: Mutex::new(ddb),
             turn_handler_client: Mutex::new(if options.am_relay {
@@ -2054,7 +2057,7 @@ impl Engine {
                                     IpAddr::V4(v4) => v4.to_string(),
                                     IpAddr::V6(v6) => v6.to_string(),
                                 };
-                                let date = "1970-01-01T00:00:00Z".to_string();
+                                let date = crate::ddb::advert_date_now();
                                 let endpoint = Some(InetSocketAddress { host: self_host, port: self_addr.port() });
                                 let self_rec = if let Some(sk) = self.get_signing_key() {
                                     AdvertRecord::new(

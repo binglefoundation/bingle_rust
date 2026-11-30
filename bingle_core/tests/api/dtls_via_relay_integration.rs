@@ -127,6 +127,7 @@ pub fn dtls_send_via_relay_end_to_end() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let relay_api = BingleApiImpl::new(&relay_opts);
     relay_api.set_id_to_handle_lookup_mock_for_tests(Box::new(|user_id| {

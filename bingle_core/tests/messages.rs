@@ -99,6 +99,9 @@ pub mod marshalling_and_routing;
 #[path = "messages/ddb_delete_handler.rs"]
 pub mod ddb_delete_handler;
 
+#[path = "messages/ddb_upsert_handler.rs"]
+pub mod ddb_upsert_handler;
+
 #[path = "messages/ddb_signoff_handler.rs"]
 pub mod ddb_signoff_handler;
 

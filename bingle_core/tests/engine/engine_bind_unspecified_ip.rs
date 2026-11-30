@@ -38,6 +38,7 @@ pub fn engine_binds_to_unspecified_ip_when_static_addr_is_provided() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts))

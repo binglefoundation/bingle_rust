@@ -473,6 +473,25 @@ record it holds, and that the message arrived from the endpoint registered for t
 then removes the relay and ripples the "DdbSignoff" onward to all configured nodes in the graph.
 As with signon, this alters the relay graph configuration and increments the epoch number.
 
+## Advert dates, ordering and expiry (#434)
+
+Each advert record carries a signed `date`: the UTC time the node made it, in RFC 3339 form to the second (for example `2026-12-01T12:00:00Z`).
+A node dates every advert it signs, including each refresh, which it repeats every third of the advert time to live (TTL, default 10 minutes).
+A relay applies these rules to every upsert, direct or rippled, after checking the signature, and to records loaded from a peer:
+
+- **Clock skew:** nodes' clocks may differ by up to `ADVERT_CLOCK_SKEW`, 5 minutes.
+- **Future dates:** a record dated more than the skew ahead of the relay's clock is rejected.
+- **Expired client adverts:** a client advert dated longer ago than the TTL plus the skew is rejected. Relay adverts are exempt, since they don't expire.
+- **Ordering:** a record dated earlier than the record stored for the same id is rejected. A record with the same date and the same content is a no-op and is not rippled again; one with the same date and different content replaces the stored one.
+- **Expiry:** a client advert is live until the TTL has passed since the relay received it, or the TTL plus the skew has passed since its `date`, whichever comes first. Relay adverts and the relay's own advert never expire.
+- **Tombstones:** a "DdbDeleteResolve" or "DdbSignoff" leaves a tombstone for one TTL. An upsert for that id is rejected while the tombstone lasts if it is dated no later than the record that was deleted or, when no dated record was deleted, earlier than the delete time less the skew. Removing a relay locally, as when its on-chain permission is withdrawn, leaves no tombstone.
+- **Refusals:** a relay that refuses a direct upsert still answers with a "DdbUpdateResponse", whose `text` is `rejected: ` followed by the reason. A refused record is not rippled. The node logs the refusal and carries on, trying again at its next refresh.
+- **Static endpoints:** a static endpoint record read from the chain is used only if its signature verifies and its date is RFC 3339. Its age doesn't matter. One dated more than the skew ahead is logged but still used, since a node whose clock is behind would otherwise find no relay.
+
+Records made before these rules carry the legacy date `1970-01-01T00:00:00Z`.
+A relay accepts them by default, logs each one, and expires them by receipt time only, without ordering or tombstones.
+Once the minimum supported client version dates its adverts, relays are started with `--reject-legacy-advert-dates` (`StartOptions::reject_legacy_advert_dates`) and reject them.
+
 ## Relay Coordination (Distributed Mutex)
 
 To coordinate relay initialization and other cluster-wide operations, relays use a distributed mutex implementation based on Lamport timestamps.

@@ -33,6 +33,7 @@ pub fn bingle_api_relay_check_two_nodes() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let relay = BingleApiImpl::new(&relay_opts);
     relay.set_id_to_handle_lookup_mock_for_tests(Box::new(|user_id| {
@@ -103,6 +104,7 @@ pub fn bingle_api_relay_check_two_nodes() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     client.set_id_to_handle_lookup_mock_for_tests(Box::new(|user_id| {
         if user_id.is_empty() {

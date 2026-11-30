@@ -57,6 +57,7 @@ pub fn test_relay_start_fails_if_not_allowed_on_chain() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     let relay = BingleApiImpl::new(&r_opts);
@@ -133,6 +134,7 @@ pub fn test_relay_start_fails_if_not_opted_in() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     let relay = BingleApiImpl::new(&r_opts);
