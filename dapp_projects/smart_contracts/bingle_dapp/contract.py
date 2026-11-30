@@ -74,8 +74,9 @@ class BingleDapp(ARC4Contract):
         # source of truth for the reserved capacity. See the schema in BingleDapp.arc56.json.
         #
         # Reserved: 8 global slots (4 uint + 4 byte-slice), 4 local slots (2 uint + 2 byte-slice).
-        # One reserved local byte-slice (`rsvd_l_b1`) has since been repurposed as
-        # `sidewinder_endpoint` below, so 3 reserved local slots (2 uint + 1 byte-slice) remain.
+        # Both reserved local byte-slices have since been repurposed: `rsvd_l_b1` as
+        # `sidewinder_endpoint` and `rsvd_l_b0` as `static_endpoint6` below, so 2 reserved local
+        # slots (2 uint) remain.
         self.reserved_global_int_0 = GlobalState(UInt64, key="rsvd_g_i0")
         self.reserved_global_int_1 = GlobalState(UInt64, key="rsvd_g_i1")
         self.reserved_global_int_2 = GlobalState(UInt64, key="rsvd_g_i2")
@@ -86,7 +87,13 @@ class BingleDapp(ARC4Contract):
         self.reserved_global_bytes_3 = GlobalState(Bytes, key="rsvd_g_b3")
         self.reserved_local_int_0 = LocalState(UInt64, key="rsvd_l_i0")
         self.reserved_local_int_1 = LocalState(UInt64, key="rsvd_l_i1")
-        self.reserved_local_bytes_0 = LocalState(Bytes, key="rsvd_l_b0")
+
+        # Local state value: the caller's IPv6 static endpoint record (see register_endpoint6).
+        # Repurposes the reserved `rsvd_l_b0` byte-slice — same key and type, so the compiled schema is
+        # unchanged (issue #500). The value is a signed compact binary record (version byte, IPv6
+        # address, port, timestamp, Ed25519 signature) that readers verify; the contract stores it
+        # opaquely, beside the IPv4 CSV in static_endpoint, which old clients keep reading.
+        self.static_endpoint6 = LocalState(Bytes, key="rsvd_l_b0")
 
         # Local state value: the caller's published Sidewinder node endpoint record (see
         # register_sidewinder_endpoint). Repurposes the reserved `rsvd_l_b1` byte-slice — same key and
@@ -185,6 +192,13 @@ class BingleDapp(ARC4Contract):
         _cur_x, exists_x = self.static_endpoint_x.maybe(account)
         if exists_x:
             del self.static_endpoint_x[account]
+
+    @subroutine
+    def _clear_endpoint6(self, account: Account) -> None:
+        """Delete the IPv6 static-endpoint local-state key (`rsvd_l_b0`) for `account`, if present."""
+        _cur, exists = self.static_endpoint6.maybe(account)
+        if exists:
+            del self.static_endpoint6[account]
 
     @subroutine
     def _clear_sidewinder_endpoint(self, account: Account) -> None:
@@ -416,9 +430,11 @@ class BingleDapp(ARC4Contract):
         `_set_allow_bit`).
         """
         self._set_allow_bit(target_address, UInt64(BIT_STATIC), allow)
-        # The static bit now equals `allow`; if it was cleared, also clear any existing static_endpoint.
+        # The static bit now equals `allow`; if it was cleared, also clear any existing static_endpoint
+        # and its IPv6 record.
         if allow == UInt64(0):
             self._clear_endpoint(target_address)
+            self._clear_endpoint6(target_address)
 
     @abimethod()
     def set_allow_relay(self, target_address: Account, allow: UInt64) -> None:
@@ -611,7 +627,10 @@ class BingleDapp(ARC4Contract):
         legacy scalars (existing apps) or the packed bitfield (a future app on this contract), and the
         sentinel-aware reader decodes whichever; the account converts to the packed form on its next
         set_allow_* write. So no fold is needed here.
-        static_endpoint / static_endpoint_x: only copied when the account is static-allowed.
+        Static endpoints (static_endpoint / static_endpoint_x, and the IPv6 record in rsvd_l_b0) are
+        not copied: moving to a new app needs a relay restart, and the restarted relay registers its
+        endpoints on this app (issue #500). A copy would point clients of this app at a relay still
+        running the old one.
         Sidewinder client bit: granted when the account has a handle here (issue #239), unless the
         copied state records an admin revoke.
         """
@@ -640,18 +659,9 @@ class BingleDapp(ARC4Contract):
         old_allow_relay, has_allow_relay = op.AppLocal.get_ex_uint64(sender, old_app, b"allow_relay")
         if has_allow_relay:
             self.legacy_allow_relay[sender] = old_allow_relay
-        # Copy the static endpoint only when the migrated account is static-allowed (sentinel-aware, so
-        # it holds whether the ancestor used the legacy scalar or the packed bit).
-        if (self._packed_allow_bits(sender) & UInt64(BIT_STATIC)) != UInt64(0):
-            old_endpoint, has_endpoint = op.AppLocal.get_ex_bytes(sender, old_app, b"static_endpoint")
-            if has_endpoint:
-                self.static_endpoint[sender] = String.from_bytes(old_endpoint)
-            old_endpoint_x, has_endpoint_x = op.AppLocal.get_ex_bytes(sender, old_app, b"static_endpoint_x")
-            if has_endpoint_x:
-                self.static_endpoint_x[sender] = String.from_bytes(old_endpoint_x)
         # Copy the published Sidewinder endpoint only when the migrated account is a permitted node
-        # (sentinel-aware), mirroring the static-endpoint copy above. Older ancestors never wrote this
-        # reserved slot, so has_sw_endpoint is false there and nothing is copied.
+        # (sentinel-aware). Older ancestors never wrote this reserved slot, so has_sw_endpoint is
+        # false there and nothing is copied.
         if (self._packed_allow_bits(sender) & UInt64(BIT_SW_NODE)) != UInt64(0):
             old_sw_endpoint, has_sw_endpoint = op.AppLocal.get_ex_bytes(sender, old_app, b"rsvd_l_b1")
             if has_sw_endpoint:
@@ -691,6 +701,35 @@ class BingleDapp(ARC4Contract):
                     del self.static_endpoint_x[Txn.sender]
         else:
             self._clear_endpoint(Txn.sender)
+
+    @abimethod()
+    def register_endpoint6(self, endpoint_record: DynamicBytes) -> None:
+        """Publish or clear the caller's IPv6 static endpoint record.
+
+        `endpoint_record` is an opaque byte-slice: a signed compact binary record (version byte, IPv6
+        address, port, timestamp, Ed25519 signature) that readers verify against the account. The
+        contract stores it verbatim in the `rsvd_l_b0` local byte-slice (repurposed reserved slot, so no
+        schema change), beside the IPv4 CSV in static_endpoint, which stays unchanged so older clients
+        keep discovering the relay (issue #500).
+
+        Requirements:
+        - Caller must have the allow_static bit set (sentinel-aware decode), as for register_endpoint.
+        - If `endpoint_record` is non-empty, it must fit one local value (128 bytes less the 9-byte
+          key) and is stored under `rsvd_l_b0`.
+        - If `endpoint_record` is empty, delete the key (no IPv6, or clean shutdown).
+        """
+        # Reject once superseded: force the client to upgrade to the successor app.
+        assert not self._is_superseded()
+        # Ensure the caller is allowed to set a static endpoint (sentinel-aware decode).
+        assert (self._packed_allow_bits(Txn.sender) & UInt64(BIT_STATIC)) != UInt64(0)
+
+        # Non-empty record => store verbatim; empty => delete.
+        record = endpoint_record.native
+        if record.length != UInt64(0):
+            assert record.length <= UInt64(119)
+            self.static_endpoint6[Txn.sender] = record
+        else:
+            self._clear_endpoint6(Txn.sender)
 
     @abimethod()
     def register_sidewinder_endpoint(self, endpoint_record: DynamicBytes) -> None:

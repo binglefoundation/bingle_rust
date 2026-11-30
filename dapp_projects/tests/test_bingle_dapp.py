@@ -331,7 +331,7 @@ def test_migrate_local_skips_handle_if_already_registered(ctx: AlgopyTestContext
     assert contract.handle_time[user] == UInt64(500)
 
 
-def test_migrate_local_copies_allow_static_and_endpoint(ctx: AlgopyTestContext) -> None:
+def test_migrate_local_copies_allow_static_but_not_endpoint(ctx: AlgopyTestContext) -> None:
     contract, _, _ = _deploy(ctx)
     old_app = ctx.any.application()
     contract.set_predecessor_app(old_app)
@@ -340,26 +340,16 @@ def test_migrate_local_copies_allow_static_and_endpoint(ctx: AlgopyTestContext) 
     # account converts to packed on its next set_allow_* write — no migrate-time fold).
     ctx.ledger.set_local_state(old_app, user, b"allow_static", 1)
     ctx.ledger.set_local_state(old_app, user, b"static_endpoint", b"https://example.com/ep")
+    ctx.ledger.set_local_state(old_app, user, b"static_endpoint_x", b"-overflow")
     with ctx.txn.create_group(active_txn_overrides={"sender": user}):
         contract.migrate_local(old_app)
     assert contract.config_bitfield[user] == UInt64(1)
-    # Static-allowed (bit 0), so the endpoint is copied.
-    assert contract.static_endpoint[user] == String("https://example.com/ep")
-
-
-def test_migrate_local_does_not_copy_endpoint_when_allow_static_zero(ctx: AlgopyTestContext) -> None:
-    contract, _, _ = _deploy(ctx)
-    old_app = ctx.any.application()
-    contract.set_predecessor_app(old_app)
-    user = ctx.any.account()
-    ctx.ledger.set_local_state(old_app, user, b"allow_static", 0)
-    ctx.ledger.set_local_state(old_app, user, b"static_endpoint", b"https://example.com/ep")
-    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
-        contract.migrate_local(old_app)
-    assert contract.config_bitfield[user] == UInt64(0)
-    # Not static-allowed, so the endpoint is not copied.
+    # The relay registers its endpoint on the new app when it restarts there (issue #500), so even a
+    # static-allowed account's endpoint is not copied.
     _, exists = contract.static_endpoint.maybe(user)
     assert not exists
+    _, exists_x = contract.static_endpoint_x.maybe(user)
+    assert not exists_x
 
 
 def test_migrate_local_copies_allow_relay(ctx: AlgopyTestContext) -> None:
@@ -869,3 +859,131 @@ def test_migrate_local_keeps_an_ancestor_revoke(ctx: AlgopyTestContext) -> None:
     with ctx.txn.create_group(active_txn_overrides={"sender": user}):
         contract.migrate_local(old_app)
     assert contract.config_bitfield[user] == UInt64(BIT_MIGRATED | BIT_SW_CLIENT_REVOKED)
+
+
+# IPv6 static endpoint (issue #500): a signed compact record in the repurposed `rsvd_l_b0`, gated by
+# allow_static like register_endpoint. The contract stores it opaquely.
+ENDPOINT6_RECORD = b"\x81" + bytes(90)
+
+
+def test_register_endpoint6_allowed_via_static_bit(ctx: AlgopyTestContext) -> None:
+    from algopy import Bytes
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+    assert contract.static_endpoint6[user] == Bytes(ENDPOINT6_RECORD)
+
+
+def test_register_endpoint6_denied_without_static_bit(ctx: AlgopyTestContext) -> None:
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    # Granting only relay leaves the static bit clear, so publishing must be rejected.
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_relay(user, UInt64(1))
+    with pytest.raises(Exception):
+        with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+            contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+
+
+def test_register_endpoint6_accepts_119_bytes_and_rejects_120(ctx: AlgopyTestContext) -> None:
+    from algopy import Bytes
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(bytes(119)))
+    assert contract.static_endpoint6[user] == Bytes(bytes(119))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        with pytest.raises(AssertionError):
+            contract.register_endpoint6(DynamicBytes(bytes(120)))
+
+
+def test_register_endpoint6_empty_clears_key(ctx: AlgopyTestContext) -> None:
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(b""))
+    _, exists = contract.static_endpoint6.maybe(user)
+    assert not exists
+
+
+def test_register_endpoint6_leaves_the_ipv4_record(ctx: AlgopyTestContext) -> None:
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint(String("1.2.3.4:5678"))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint6(DynamicBytes(b""))
+    assert contract.static_endpoint[user] == String("1.2.3.4:5678")
+
+
+def test_set_allow_static_clear_deletes_endpoint6(ctx: AlgopyTestContext) -> None:
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.register_endpoint(String("1.2.3.4:5678"))
+        contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+    # Revoking the static permission clears both the IPv4 and the IPv6 record.
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(0))
+    _, exists6 = contract.static_endpoint6.maybe(user)
+    assert not exists6
+    _, exists4 = contract.static_endpoint.maybe(user)
+    assert not exists4
+
+
+def test_register_endpoint6_fails_when_superseded(ctx: AlgopyTestContext) -> None:
+    from algopy.arc4 import DynamicBytes
+
+    contract, admin, _ = _deploy(ctx)
+    user = ctx.any.account()
+    with ctx.txn.create_group(active_txn_overrides={"sender": admin}):
+        contract.set_allow_static(user, UInt64(1))
+    contract.set_successor_app(ctx.any.application())
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        with pytest.raises(AssertionError):
+            contract.register_endpoint6(DynamicBytes(ENDPOINT6_RECORD))
+
+
+def test_migrate_local_copies_neither_static_endpoint(ctx: AlgopyTestContext) -> None:
+    contract, _, _ = _deploy(ctx)
+    old_app = ctx.any.application()
+    contract.set_predecessor_app(old_app)
+    user = ctx.any.account()
+    # Static-allowed with both records on the old app: neither is copied (the relay restarts onto the
+    # new app and registers both again, issue #500).
+    ctx.ledger.set_local_state(old_app, user, b"allow_static", 1)
+    ctx.ledger.set_local_state(old_app, user, b"static_endpoint", b"1.2.3.4:5678")
+    ctx.ledger.set_local_state(old_app, user, b"rsvd_l_b0", ENDPOINT6_RECORD)
+    with ctx.txn.create_group(active_txn_overrides={"sender": user}):
+        contract.migrate_local(old_app)
+    _, exists4 = contract.static_endpoint.maybe(user)
+    assert not exists4
+    _, exists6 = contract.static_endpoint6.maybe(user)
+    assert not exists6

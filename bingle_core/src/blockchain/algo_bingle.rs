@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use crate::api::bingle_api::BingleApiBoth;
+use crate::blockchain::relay_endpoint6::SignedRelayEndpoint6;
 use crate::blockchain::sidewinder_endpoint::SidewinderEndpointRecord;
 use algo_ops::error::AlgoError;
 use algo_ops::{AccountScanCache, AlgoOps, AppArg, ScannedAccount, address_to_byte_key};
@@ -1021,6 +1022,83 @@ impl AlgoBingle {
     pub fn should_clear_static_endpoint(
         registered_record: Option<&str>,
         current_record: Option<&str>,
+    ) -> bool {
+        match (registered_record, current_record) {
+            (Some(ours), Some(current)) => ours == current,
+            _ => false,
+        }
+    }
+
+    /// Call `register_endpoint6(byte[])void` to publish (or clear) the caller's IPv6 static endpoint
+    /// record into its `rsvd_l_b0` local state (issue #500).
+    ///
+    /// `record` is signed by the caller's account key for `app_id`; `None` sends an empty byte-slice,
+    /// which clears the key (no IPv6, or clean shutdown). The write is gated on-chain to the caller's
+    /// `allow_static` bit, as for [`register_endpoint`](Self::register_endpoint). Returns the submitted
+    /// transaction id on success.
+    pub fn register_endpoint6(
+        &self,
+        app_id: u64,
+        record: Option<&SignedRelayEndpoint6>,
+    ) -> Result<String> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        // AlgoOps frames the `byte[]` argument (2-byte big-endian length prefix) from the method
+        // signature; an empty payload frames to `[0, 0]`, the empty byte-slice that clears the key.
+        let endpoint6_record_bytes = record.map(|r| r.to_bytes()).unwrap_or_default();
+        let (txid, _logs) = self.ops.call_app_arc4_args(
+            app_id,
+            None,
+            Some("register_endpoint6(byte[])void"),
+            &[AppArg::Bytes(endpoint6_record_bytes)],
+        )?;
+        Ok(txid)
+    }
+
+    /// Read the IPv6 static endpoint record currently registered on-chain by `address` (issue #500).
+    ///
+    /// Reads the `rsvd_l_b0` local-state byte-slice and returns the record only when it decodes and
+    /// its signature is by `address`'s key for `app_id`. Returns `Ok(None)` if the account is not
+    /// opted in, the key is absent, or the stored value is not a valid record for this account.
+    pub fn get_endpoint6(
+        &self,
+        app_id: u64,
+        address: &str,
+    ) -> Result<Option<SignedRelayEndpoint6>> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        let kvs = match self.ops.local_state_for_account(app_id, address)? {
+            Some(entries) => entries,
+            None => return Ok(None),
+        };
+        let Some(value) = kvs
+            .iter()
+            .find(|(k, _)| k == "rsvd_l_b0")
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
+        let record = SignedRelayEndpoint6::from_state_value(value)
+            .filter(|record| record.verify(app_id, address));
+        if record.is_none() {
+            tracing::debug!(
+                "[AlgoBingle::get_endpoint6] ignoring an invalid IPv6 endpoint record for {}",
+                address
+            );
+        }
+        Ok(record)
+    }
+
+    /// Decide whether shutdown should clear the on-chain IPv6 static endpoint record: the IPv6
+    /// counterpart of [`should_clear_static_endpoint`](Self::should_clear_static_endpoint). Only
+    /// clear when the record this process registered at startup is still the one on-chain, so a
+    /// replacement task's newer record is never cleared.
+    pub fn should_clear_endpoint6(
+        registered_record: Option<&SignedRelayEndpoint6>,
+        current_record: Option<&SignedRelayEndpoint6>,
     ) -> bool {
         match (registered_record, current_record) {
             (Some(ours), Some(current)) => ours == current,
