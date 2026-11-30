@@ -53,6 +53,9 @@ pub mod sidewinder_endpoint_test;
 #[path = "relay_endpoint6.rs"]
 pub mod relay_endpoint6;
 
+#[path = "relay_endpoint_lifecycle.rs"]
+pub mod relay_endpoint_lifecycle;
+
 #[path = "blockchain_ops_trait.rs"]
 pub mod blockchain_ops_trait;
 

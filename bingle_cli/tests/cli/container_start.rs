@@ -133,3 +133,78 @@ pub fn webserver_start_logs_the_command_without_the_passphrase() {
     );
     assert_eq!(value_of(&h.args(), "--passphrase"), Some(PHRASE));
 }
+
+#[test]
+pub fn relay_start_passes_a_global_ipv6_address_as_static_ip6() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("RELAY", "1"),
+            ("EXTERNAL_IP", "192.0.2.1"),
+            ("EXTERNAL_IP6", "2600:1f18::7"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    let args = h.args();
+    assert_eq!(value_of(&args, "--static-ip"), Some("192.0.2.1:12121"));
+    assert_eq!(value_of(&args, "--static-ip6"), Some("2600:1f18::7"));
+}
+
+#[test]
+pub fn relay_start_does_not_pass_a_non_global_ipv6_address() {
+    for addr in ["fd00::7", "fe80::7"] {
+        let h = Harness::new();
+        let out = h.run(
+            "docker_start.sh",
+            "BINGLE_CLI",
+            &[
+                ("RELAY", "1"),
+                ("EXTERNAL_IP", "192.0.2.1"),
+                ("EXTERNAL_IP6", addr),
+            ],
+        );
+        assert!(out.status.success(), "script failed: {}", printed(&out));
+        let args = h.args();
+        assert_eq!(value_of(&args, "--static-ip"), Some("192.0.2.1:12121"));
+        assert!(
+            !args.iter().any(|a| a == "--static-ip6"),
+            "{addr} passed as --static-ip6: {args:?}"
+        );
+    }
+}
+
+#[test]
+pub fn relay_start_needs_a_static_ip_to_pass_static_ip6() {
+    // --static-ip6 shares the --static-ip port, so without an IPv4 static endpoint it is not passed
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("RELAY", "1"),
+            ("STUN_ONLY", "1"),
+            ("EXTERNAL_IP6", "2600:1f18::7"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    let args = h.args();
+    assert!(!args.iter().any(|a| a == "--static-ip"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--static-ip6"), "{args:?}");
+}
+
+#[test]
+pub fn non_relay_start_does_not_pass_static_ip6() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("EXTERNAL_IP", "192.0.2.1"),
+            ("EXTERNAL_IP6", "2600:1f18::7"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    assert!(!h.args().iter().any(|a| a == "--static-ip6"));
+}

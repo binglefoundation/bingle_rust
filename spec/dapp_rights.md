@@ -83,8 +83,8 @@ Notes:
 | Method | Signer | On-chain auth / precondition | Foreign refs | Group the client builds | State read | State written |
 |---|---|---|---|---|---|---|
 | `register(handle)` | User | Must be **opted-in to app** | `assets[0]` = Bingle$ ASA | client opts app into ASA, opts sender into ASA, opts sender into app, then group **[axfer 1 unit sender→app] + [app call]** | `LastHandleTime` | `Handle`, `HandleTime` (local, **first-write-wins**); bumps `LastHandleTime` |
-| `register_endpoint(endpoint)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call | `allow_static` (local) | `static_endpoint` + `static_endpoint_x` (split at 64 bytes); empty string deletes both |
-| `register_endpoint6(record)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call | `allow_static` (local) | `rsvd_l_b0` (signed IPv6 endpoint record, at most 119 bytes); empty bytes delete it (#500) |
+| `register_endpoint(endpoint)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call; a relay groups it with `register_endpoint6` at start and shutdown (#500) | `allow_static` (local) | `static_endpoint` + `static_endpoint_x` (split at 64 bytes); empty string deletes both |
+| `register_endpoint6(record)` | User | Local `allow_static == 1` (must be opted-in) | — | single app call, or after `register_endpoint` in a relay's group (#500) | `allow_static` (local) | `rsvd_l_b0` (signed IPv6 endpoint record, at most 119 bytes); empty bytes delete it (#500) |
 
 Notes:
 - `register` (client) also runs an off-chain indexer uniqueness pre-check and a

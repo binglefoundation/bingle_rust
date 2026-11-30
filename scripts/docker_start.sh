@@ -8,8 +8,11 @@ set -euo pipefail
 #   PORT        - UDP/TCP port to bind/expose
 #   HANDLE      - User handle
 # Optional env vars:
-#   RELAY       - set to enable relay mode with --relay and --static-ip params
+#   RELAY       - set to enable relay mode with --relay, --static-ip and --static-ip6 params
 #   EXTERNAL_IP - externally reachable IP or DNS name; if blank, auto-detected (only used when RELAY is set)
+#   EXTERNAL_IP6 - the relay's global IPv6 address; if blank, auto-detected (only used when RELAY is
+#                  set). Passed as --static-ip6, on the --static-ip port, when it is a global unicast
+#                  address and a --static-ip is passed.
 #   EXTRA_ARGS  - any extra args to pass to the CLI
 #   STUN_FILE   - path to STUN servers file (default /app/stunservers.txt)
 #   NODE_FILE   - path to node configuration JSON (default /app/nodely_staging_testnet_node.json)
@@ -117,15 +120,21 @@ if [[ -n "${RELAY:-}" ]] && [[ -z "${EXTERNAL_IP:-}" ]] && [[ -z "${STUN_ONLY:-}
   fi
 fi
 
-# Report the external IPv6 address (#502). On a dual-stack AWS subnet it is the public address of
-# the instance's or task's network interface, with no NAT. Logged only: publishing it in the static
-# endpoint next to the IPv4 address is #500, so the relay's arguments are unchanged.
-if [[ -n "${RELAY:-}" ]] && command -v ip >/dev/null 2>&1; then
+# Find the external IPv6 address (#502) unless EXTERNAL_IP6 gives it. On a dual-stack AWS subnet it
+# is the public address of the instance's or task's network interface, with no NAT. The relay
+# publishes it on chain as its IPv6 static endpoint, beside the IPv4 one (#500).
+if [[ -n "${RELAY:-}" ]] && [[ -z "${EXTERNAL_IP6:-}" ]] && command -v ip >/dev/null 2>&1; then
   EXTERNAL_IP6=$(ip -o -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}') || true
-  if [[ -n "${EXTERNAL_IP6:-}" ]]; then
-    echo "Detected external IPv6 address ${EXTERNAL_IP6} (not yet published)"
-  else
+fi
+if [[ -n "${RELAY:-}" ]]; then
+  if [[ -z "${EXTERNAL_IP6:-}" ]]; then
     echo "No external IPv6 address (IPv4-only host or subnet)"
+  elif [[ ! "${EXTERNAL_IP6}" =~ ^[23][0-9a-fA-F]{3}: ]]; then
+    # Only global unicast (2000::/3) is published; bingle_cli refuses anything else.
+    echo "External IPv6 address ${EXTERNAL_IP6} is not global unicast; not publishing it"
+    EXTERNAL_IP6=""
+  else
+    echo "Detected external IPv6 address ${EXTERNAL_IP6}"
   fi
 fi
 
@@ -153,6 +162,10 @@ CMD=("$BINGLE_CLI" \
 if [[ -n "${RELAY:-}" ]]; then
   if [[ -n "${EXTERNAL_IP:-}" ]]; then
     CMD+=("--relay" "--echo" "--static-ip" "${EXTERNAL_IP}:${PORT}")
+    # The IPv6 static endpoint shares the --static-ip port, so it needs a --static-ip.
+    if [[ -n "${EXTERNAL_IP6:-}" ]]; then
+      CMD+=("--static-ip6" "${EXTERNAL_IP6}")
+    fi
   else
     CMD+=("--relay" "--echo")
   fi

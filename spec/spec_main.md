@@ -216,6 +216,19 @@ We can again use `RelayCheck` to check the relay is available, and if not try th
 
 This provides us with the IP address and id of the preferred relay server.
 
+### Root relay static endpoints on chain
+
+A root relay started with `--static-ip <ip:port>` publishes its static endpoints in its local state on the Bingle DApp (decentralised application):
+
+- IPv4: the compact `AdvertRecord` CSV (see [AdvertRecord compressed format](#advertrecord-compressed-format)) in `static_endpoint` / `static_endpoint_x`, written by `register_endpoint`.
+- IPv6: with `--static-ip6 <ipv6-addr>`, a signed record of that address on the `--static-ip` port in `rsvd_l_b0`, written by `register_endpoint6` (#500; layout in `bingle_core/src/blockchain/relay_endpoint6.rs`). The address must be global unicast (`2000::/3`); `bingle_cli` refuses anything else. `scripts/docker_start.sh` passes the IPv6 address it detects, when it is global unicast and a `--static-ip` is passed.
+
+Lifecycle (`bingle_core/src/blockchain/relay_endpoint_lifecycle.rs`):
+
+- **Start:** the relay writes both records in one atomic transaction group, so discovery never sees one without the other. Without `--static-ip6`, a valid IPv6 record already on chain for the account (left by an earlier run that was killed) is cleared in the same group. If a group with an IPv6 call fails (for example, an app that does not have `register_endpoint6` yet), the relay retries with the IPv4 record alone, so it stays discoverable over IPv4.
+- **Shutdown** (SIGINT or SIGTERM): each record is cleared only while it is still the one this process wrote, so a replacement task that has already registered newer records under the same account keeps them. The clears go in one group. If the on-chain state can't be read, the IPv4 record is cleared anyway (as before #500) and the IPv6 record is cleared if this process wrote one.
+- **Migration:** `migrate_local` copies no static endpoint; a relay on the new app registers both records when it starts.
+
 ## Finding internet connection
 
 This involves using STUN to determine which IP address and port an outgoing UDP packet is sent on, and then validating that this is the same for all other IP endpoints, not just the STUN server.

@@ -5,6 +5,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use crate::api::bingle_api::BingleApiBoth;
+use crate::blockchain::relay_endpoint_lifecycle::{
+    Endpoint6Write, OnChainEndpoints, endpoint_calls,
+};
 use crate::blockchain::relay_endpoint6::SignedRelayEndpoint6;
 use crate::blockchain::sidewinder_endpoint::SidewinderEndpointRecord;
 use algo_ops::error::AlgoError;
@@ -992,6 +995,50 @@ impl AlgoBingle {
         Ok(txid)
     }
 
+    /// Write a relay's static endpoint records in one atomic transaction group (issue #500):
+    /// `ipv4` through `register_endpoint` (`None` leaves it alone, `""` clears it), then `endpoint6`
+    /// through `register_endpoint6`. Either both writes happen or neither does. Returns the group's
+    /// transaction id, or `Ok(None)` when there is nothing to write.
+    pub fn write_relay_endpoints(
+        &self,
+        app_id: u64,
+        ipv4: Option<&str>,
+        endpoint6: &Endpoint6Write,
+    ) -> Result<Option<String>> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        let calls = endpoint_calls(ipv4, endpoint6);
+        if calls.is_empty() {
+            return Ok(None);
+        }
+        // AlgoOps frames each dynamic argument from its method signature, as for the single calls.
+        let group =
+            calls
+                .into_iter()
+                .fold(self.ops.transaction_group(), |group, (method, payload)| {
+                    group.call_app_arc4_args(app_id, Some(method), &[AppArg::Bytes(payload)])
+                });
+        Ok(Some(group.sign_and_send()?))
+    }
+
+    /// Read both static endpoint records of `address` (issue #500) from one read of its local
+    /// state: the IPv4 compact record and the validly signed IPv6 record. Empty when the account is
+    /// not opted in.
+    pub fn relay_endpoints(&self, app_id: u64, address: &str) -> Result<OnChainEndpoints> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        let kvs = match self.ops.local_state_for_account(app_id, address)? {
+            Some(entries) => entries,
+            None => return Ok(OnChainEndpoints::default()),
+        };
+        Ok(OnChainEndpoints {
+            ipv4: Self::static_endpoint_from_local_state(&kvs),
+            ipv6: Self::endpoint6_from_local_state(app_id, address, &kvs),
+        })
+    }
+
     /// Read the static endpoint record currently registered on-chain by `address`.
     /// The record may be split across the "static_endpoint" and "static_endpoint_x"
     /// local state keys; the parts are concatenated.
@@ -1004,22 +1051,7 @@ impl AlgoBingle {
             Some(entries) => entries,
             None => return Ok(None),
         };
-        let ep = kvs
-            .iter()
-            .find(|(k, _)| k == "static_endpoint")
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        let ep_x = kvs
-            .iter()
-            .find(|(k, _)| k == "static_endpoint_x")
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        let full = format!("{}{}", ep, ep_x);
-        if full.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(full))
-        }
+        Ok(Self::static_endpoint_from_local_state(&kvs))
     }
 
     /// Decide whether shutdown should clear the on-chain static endpoint record.

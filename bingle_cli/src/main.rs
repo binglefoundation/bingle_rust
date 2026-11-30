@@ -13,9 +13,13 @@ use bingle_core::api::bingle_api::{
 };
 use bingle_core::api::bingle_api_impl::BingleApiImpl;
 use bingle_core::blockchain::algo_bingle::AlgoBingle;
-use bingle_core::ddb::{AdvertRecord, InetSocketAddress};
+use bingle_core::blockchain::relay_endpoint_lifecycle::{
+    RegisteredEndpoints, RelayEndpointsAtStart, clear_at_shutdown, register_at_start,
+};
 use bingle_core::engine::BingleAccess;
-use bingle_core::util::cli_utils::{args_request_auto_migrate, parse_start_options_from_args};
+use bingle_core::util::cli_utils::{
+    args_request_auto_migrate, args_static_ip6, parse_start_options_from_args,
+};
 use bingle_core::util::config_utils::{
     load_config_and_resolve_ids, parse_algos_decimal_to_microalgos, parse_node_file_with_ids,
     resolve_app_asset_ids,
@@ -215,7 +219,7 @@ fn print_usage_and_exit(code: i32) -> ! {
         "  Common options (for all commands): -h|--help | -V|--version | --log-warn|--warn|-q | --log-info|--info | --log-debug|--debug|-v | --log-trace|--vv|-vv | --log-mode <Plain|ANSI|AWS|JS> | --stun-servers <list> | --stun-servers-file <file>\n",
         "  Note: chat and checkrelays default to WARN-level logs so their output isn't buried under engine tracing; use --info or --debug to see more (or --log-level error for just the result).\n",
         "  Note: HTTP client detail (h2, hyper, hyper_util, reqwest) is capped at WARN at every level; set RUST_LOG (which overrides the level flags) to see it.\n",
-        "  bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--ip-family <auto|v4|v6>] [--reject-legacy-advert-dates] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--sentinel-file <path>] [--echo] [--auto-migrate] [--log-mode <Plain|ANSI|AWS|JS>]\n",
+        "  bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--reject-legacy-advert-dates] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--sentinel-file <path>] [--echo] [--auto-migrate] [--log-mode <Plain|ANSI|AWS|JS>]\n",
         "  bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] [--to <handle> | --to-id <id>] [--state_file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--stun-servers <list>] [--stun-servers-file <file>] [--no-retries] [--store-forward <both|send|receive|none>] [--poll-interval <secs>] [--notify <url>] [--auto-migrate] [--plain] [--info|--debug]\n",
         "  bingle_cli logclient --state_file <file> [--maildir <dir> --from <address>] [--handle <handle>] [--passphrase <text>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--stun-servers <list>] [--stun-servers-file <file>] [--store-forward <receive|none>] [--poll-interval <secs>] [--auto-migrate]  (receive messages into a Maildir as emails, or as JSON lines on stdout; logs on stderr)\n",
         "  bingle_cli register --handle <handle> --passphrase <text> --app-id <id> --asset-id <id> --price-units <n> [--node-file <file>] [--stun-servers <list>] [--stun-servers-file <file>] [--log-mode <Plain|ANSI|AWS|JS>]\n",
@@ -260,7 +264,7 @@ fn cmd_run(mut args: Vec<String>) {
     // Support subcommand help
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--echo] [--auto-migrate]"
+            "Usage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--echo] [--auto-migrate]"
         );
         std::process::exit(0);
     }
@@ -299,9 +303,19 @@ fn cmd_run(mut args: Vec<String>) {
         Ok(o) => o,
         Err(e) => {
             warn!(
-                "Error: {}\nUsage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--auto-migrate]",
+                "Error: {}\nUsage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--auto-migrate]",
                 e
             );
+            std::process::exit(2);
+        }
+    };
+
+    // The relay's IPv6 static endpoint address (issue #500), validated by the parse above. Read from
+    // the raw args, like --auto-migrate, so it does not perturb the StartOptions constructions.
+    let static_ip6 = match args_static_ip6(&args) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("Error: {}", e);
             std::process::exit(2);
         }
     };
@@ -382,16 +396,17 @@ fn cmd_run(mut args: Vec<String>) {
         _ => {}
     }
 
-    // The compact record this process registered on-chain at startup; used on shutdown
-    // to make sure we only clear our own registration (see resolve_shutdown_action).
-    let mut registered_static_record: Option<String> = None;
+    // The records this process registered on-chain at startup; used on shutdown to make sure we
+    // only clear our own registrations (see resolve_shutdown_action).
+    let mut registered_endpoints = RegisteredEndpoints::default();
 
-    // If a static IP was provided, attempt to register it on-chain for discovery BEFORE starting the protocol
+    // If a static IP was provided, register it (and the --static-ip6 address, if any) on-chain for
+    // discovery BEFORE starting the protocol. Both records go in one atomic group (issue #500).
     if let Some(static_addr) = opts.static_ip {
         // Resolve app_id from StartOptions or APP_ID env
         warn!(
-            "Registering static IP {} for on-chain discovery, opts={}",
-            static_addr, opts
+            "Registering static IP {} (IPv6 {:?}) for on-chain discovery, opts={}",
+            static_addr, static_ip6, opts
         );
         let app_id_opt = opts.app_id.or_else(|| {
             std::env::var("APP_ID")
@@ -417,49 +432,33 @@ fn cmd_run(mut args: Vec<String>) {
                         .unwrap_or(0);
                     let bingle = AlgoBingle::new(ops.clone(), app_id, asset_id_for_ctor);
 
-                    // Create a compact, signed AdvertRecord for on-chain registration
                     let addr_opt = ops.address.clone();
                     let sk_res = ops.private_key_bytes();
 
-                    if let (Some(addr), Ok(sk_bytes)) = (addr_opt, sk_res) {
-                        let id = addr;
-                        let sk_arr: [u8; 32] =
-                            sk_bytes.try_into().expect("Secret key must be 32 bytes");
-                        let signing_key = SigningKey::from_bytes(&sk_arr);
-                        let date = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-
-                        let record = AdvertRecord::new(
-                            id,
-                            Some(InetSocketAddress::from(static_addr)),
-                            Some(opts.am_relay),
-                            None,
-                            None,
-                            date,
-                            &signing_key,
-                        );
-                        let compact = record.serialize_csv();
-
-                        match bingle.register_endpoint(app_id, &compact) {
-                            Ok(txid) => {
-                                tracing::info!(
-                                    "Registered static endpoint {} for app_id {} (tx: {})",
-                                    static_addr,
+                    match (addr_opt, sk_res) {
+                        (Some(addr), Ok(sk_bytes)) => {
+                            let sk_arr: [u8; 32] =
+                                sk_bytes.try_into().expect("Secret key must be 32 bytes");
+                            let signing_key = SigningKey::from_bytes(&sk_arr);
+                            let unix_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+                            registered_endpoints = register_at_start(
+                                &bingle,
+                                &RelayEndpointsAtStart {
                                     app_id,
-                                    txid
-                                );
-                                registered_static_record = Some(compact);
-                            }
-                            Err(e) => {
-                                warn!(
-                                    "Failed to register static endpoint '{}': {}",
-                                    static_addr, e
-                                );
-                            }
+                                    address: &addr,
+                                    signing_key: &signing_key,
+                                    static_ip: static_addr,
+                                    static_ip6,
+                                    am_relay: opts.am_relay,
+                                    unix_secs,
+                                },
+                            );
                         }
-                    } else {
-                        warn!(
-                            "--static-ip was provided but could not derive account from passphrase; skipping on-chain register_endpoint"
-                        );
+                        _ => {
+                            warn!(
+                                "--static-ip was provided but could not derive account from passphrase; skipping on-chain register_endpoint"
+                            );
+                        }
                     }
                 }
             }
@@ -604,57 +603,15 @@ fn cmd_run(mut args: Vec<String>) {
                 .or_else(|| algo_provider_config.as_ref().and_then(|c| c.asset_id))
                 .unwrap_or(0);
             let bingle = AlgoBingle::new(ops.clone(), app_id, asset_id_for_ctor);
-            // Guard against the redeploy race: a replacement task may already have
-            // registered a newer record under the same account, so only clear the
-            // record this process wrote at startup.
-            let proceed = match ops.address.clone() {
-                Some(addr) => match bingle.get_static_endpoint(app_id, &addr) {
-                    Ok(current) => {
-                        let clear = AlgoBingle::should_clear_static_endpoint(
-                            registered_static_record.as_deref(),
-                            current.as_deref(),
-                        );
-                        if !clear {
-                            tracing::info!(
-                                "[cmd_run] Skipping static endpoint unregistration: on-chain record {:?} is not the record registered by this process {:?}",
-                                current,
-                                registered_static_record
-                            );
-                        }
-                        clear
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "[cmd_run] Could not read current static endpoint ({}); unregistering anyway",
-                            e
-                        );
-                        true
-                    }
-                },
-                None => true,
-            };
-            if proceed {
-                tracing::info!(
-                    "[cmd_run] Unregistering static endpoint for app_id={}",
-                    app_id
-                );
-                match bingle.register_endpoint(app_id, "") {
-                    Ok(txid) => {
-                        tracing::info!(
-                            "[cmd_run] Unregistered static endpoint for app_id {} (tx: {})",
-                            app_id,
-                            txid
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "[cmd_run] Failed to unregister static endpoint for app_id {}: {}",
-                            app_id,
-                            e
-                        );
-                    }
-                }
-            }
+            // Guard against the redeploy race: a replacement task may already have registered
+            // newer records under the same account, so only clear the records this process wrote
+            // at startup.
+            clear_at_shutdown(
+                &bingle,
+                app_id,
+                ops.address.as_deref(),
+                &registered_endpoints,
+            );
         }
         ShutdownAction::NoStaticIp => {
             tracing::debug!("[cmd_run] No static IP configured; skipping endpoint unregistration");
@@ -1900,7 +1857,7 @@ fn cmd_checkrelays(mut args: Vec<String>) {
                     1.0
                 };
                 println!(
-                    "relay {} @ {} -> ok={} fail={} fail_rate={:.0}% avg={:.1}ms p50={}ms p95={}ms",
+                    "relay {} @ {} -> ok={} fail={} fail_rate={:.0}% avg={:.1}ms p50={}ms p95={}ms ipv6={}",
                     r.id(),
                     r.address(),
                     ok,
@@ -1908,7 +1865,11 @@ fn cmd_checkrelays(mut args: Vec<String>) {
                     rate * 100.0,
                     avg,
                     p50,
-                    p95
+                    p95,
+                    // the relay's discovered IPv6 static endpoint (#500), if any
+                    r.endpoint6
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "none".to_string())
                 );
             }
         }
