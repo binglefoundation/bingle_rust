@@ -31,6 +31,7 @@ impl CookieKey {
     }
 
     /// A key with the given secret (tests).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn with_secret(secret: [u8; 32]) -> Self {
         Self { secret }
     }

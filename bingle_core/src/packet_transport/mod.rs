@@ -189,6 +189,7 @@ impl DtlsReliablePacketTransport {
 
     /// Replaces the reassembly resource limits (spec §6.4); applies to fragments received from now
     /// on. Partial transfers already held are not trimmed until their next fragment arrives.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn set_reassembly_limits(&self, limits: ReassemblyLimits) {
         match self.reassembly.lock() {
             Ok(mut r) => r.set_limits(limits),
@@ -200,6 +201,7 @@ impl DtlsReliablePacketTransport {
     }
 
     /// `(partial transfers, bytes held)` in reassembly right now.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn reassembly_usage(&self) -> Result<(usize, usize), String> {
         let r = self.reassembly.lock().map_err(|e| {
             format!(
@@ -211,6 +213,7 @@ impl DtlsReliablePacketTransport {
     }
 
     /// Largest block passed to `send` so far (issue #518 diagnostics).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn largest_block_sent(&self) -> usize {
         self.largest_block_sent.load(Ordering::Relaxed)
     }
