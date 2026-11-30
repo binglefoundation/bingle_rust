@@ -26,9 +26,11 @@ pub const UPSERT_REJECTED_PREFIX: &str = "rejected: ";
 /// Wall clock used to judge advert dates. Injectable so tests can fix the time.
 pub type DdbWallClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
-/// The date to sign into an advert made at `now`: RFC 3339, UTC, second precision.
+/// The date to sign into an advert made at `now`: RFC 3339, UTC, to the millisecond. Second
+/// precision isn't enough: a node that re-advertises within the second of its previous advert, for
+/// example after a quick restart, would be refused by the delete check (issue #434).
 pub fn advert_date(now: DateTime<Utc>) -> String {
-    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+    now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// The date to sign into an advert made now.
