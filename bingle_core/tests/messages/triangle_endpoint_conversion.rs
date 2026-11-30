@@ -66,8 +66,8 @@ pub fn usable_endpoint_accepts_ipv4() {
 #[cfg(not(target_os = "ios"))]
 pub fn usable_endpoint_rejects_what_it_cannot_send_to() {
     for host in [
-        "2001:db8::1",
-        "[2001:db8::1]",
+        "fe80::1",
+        "[fd00::1]",
         "relay.example.com",
         "",
         "not an address",
@@ -81,7 +81,7 @@ pub fn usable_endpoint_rejects_what_it_cannot_send_to() {
 pub fn usable_endpoints_skips_unusable_entries_and_keeps_order() {
     let got = usable_endpoints(&[
         inet("192.0.2.1", 1),
-        inet("2001:db8::1", 2),
+        inet("fe80::1", 2),
         inet("garbage", 3),
         inet("192.0.2.4", 4),
     ]);
@@ -119,7 +119,7 @@ pub fn triangle_test2_sends_test3_to_a_usable_checking_endpoint() {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn triangle_test2_with_unusable_checking_endpoint_is_dropped() {
-    for host in ["2001:db8::1", "garbage"] {
+    for host in ["fe80::1", "garbage"] {
         let (capture, api, from) = setup();
         let t2 = RelayTriangleTest2 {
             app: None,
@@ -139,7 +139,7 @@ pub fn triangle_test1_with_unusable_checking_endpoint_is_dropped() {
     let (capture, api, from) = setup();
     let t1 = RelayTriangleTest1 {
         app: None,
-        checking_endpoint: inet("2001:db8::1", 5555),
+        checking_endpoint: inet("fe80::1", 5555),
         do_not_use_endpoints: Vec::new(),
         tag: Some("t".to_string()),
     };
@@ -182,8 +182,8 @@ pub fn triangle_test1_reports_unusable_endpoints_in_one_line() {
     let (capture, api, from) = setup();
     let t1 = RelayTriangleTest1 {
         app: None,
-        checking_endpoint: inet("2001:db8::1", 5555),
-        do_not_use_endpoints: (0..50).map(|i| inet("2001:db8::2", 6000 + i)).collect(),
+        checking_endpoint: inet("fe80::1", 5555),
+        do_not_use_endpoints: (0..50).map(|i| inet("fe80::2", 6000 + i)).collect(),
         tag: None,
     };
     let logs = LogCapture::default();
@@ -209,14 +209,11 @@ pub fn triangle_test1_reports_unusable_endpoints_in_one_line() {
     assert!(capture.sent.lock().unwrap().is_empty());
 }
 
-/// Issue #493: IPv6 endpoints now parse, but the triangle handlers keep refusing them until the
-/// dual-stack socket (#494) and the IPv6 triangle test (#499) reach staging. An IPv4-mapped
+/// Issue #499: global IPv6 endpoints are usable (see triangle_test1_ipv6.rs); an IPv4-mapped
 /// endpoint is reduced to IPv4 and used.
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn usable_endpoint_refuses_ipv6_but_unmaps_ipv4_mapped() {
-    assert_eq!(usable_endpoint(&inet("2001:db8::1", 3478)), None);
-    assert_eq!(usable_endpoint(&inet("::1", 3478)), None);
+pub fn usable_endpoint_unmaps_ipv4_mapped() {
     let addr: SocketAddr = "192.0.2.7:3478".parse().unwrap();
     assert_eq!(usable_endpoint(&inet("::ffff:192.0.2.7", 3478)), Some(addr));
 }

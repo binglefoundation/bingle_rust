@@ -330,7 +330,7 @@ pub fn relay_ping_handler_drops_triangle_test2_with_unusable_checking_endpoint()
         app: None,
         checking_id: "CHECKED".to_string(),
         checking_endpoint: bingle_core::messages::types::InetSocketAddress {
-            host: "2001:db8::1".to_string(),
+            host: "fe80::1".to_string(),
             port: 3478,
         },
     };

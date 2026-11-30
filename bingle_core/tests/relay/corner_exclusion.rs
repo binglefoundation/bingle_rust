@@ -1,15 +1,24 @@
 //! Triangle-test corner exclusion (issue #347): a corner candidate sharing an IP the client has
 //! sent to is skipped on any port, except between loopback endpoints (localnet), where the port
-//! tells nodes apart.
+//! tells nodes apart. IPv6 compares the /64 prefix (issue #499).
 
 use std::net::SocketAddr;
 
 use crate::util::test_util::signed_root_relay;
-use bingle_core::relay::corner_exclusion::is_excluded_corner;
-use bingle_core::relay::relay_finder::{RelayFinderTrait, RelayInfoCache};
+use bingle_core::ddb::InetSocketAddress;
+use bingle_core::relay::corner_exclusion::{is_excluded_corner, is_excluded_relay};
+use bingle_core::relay::relay_finder::{RelayFinderTrait, RelayInfo, RelayInfoCache};
 
 fn sa(text: &str) -> SocketAddr {
     text.parse().expect("socket address")
+}
+
+fn relay_with_endpoint6(id: &str, endpoint: &str, endpoint6: &str) -> RelayInfo {
+    let mut relay = signed_root_relay(id, sa(endpoint));
+    relay.advert_record = relay
+        .advert_record
+        .with_endpoint6(Some(InetSocketAddress::from(sa(endpoint6))));
+    relay
 }
 
 #[test]
@@ -46,7 +55,74 @@ pub fn nothing_is_excluded_by_an_empty_list() {
 pub fn ipv6_candidate_on_a_seen_ip_is_excluded_on_any_port() {
     let seen = [sa("[2001:db8::1]:9000")];
     assert!(is_excluded_corner(sa("[2001:db8::1]:9500"), &seen));
-    assert!(!is_excluded_corner(sa("[2001:db8::2]:9000"), &seen));
+    assert!(!is_excluded_corner(sa("[2001:db8:0:1::1]:9000"), &seen));
+}
+
+/// Issue #499: hosts rotate IPv6 privacy addresses within their /64, so a candidate anywhere in a
+/// /64 the client has sent to is skipped.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_candidate_in_a_seen_64_is_excluded() {
+    let seen = [sa("[2001:db8:1:2::1]:9000")];
+    assert!(is_excluded_corner(sa("[2001:db8:1:2::abcd]:9000"), &seen));
+    assert!(is_excluded_corner(
+        sa("[2001:db8:1:2:ffff:ffff:ffff:ffff]:9001"),
+        &seen
+    ));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_candidate_in_another_64_is_allowed() {
+    let seen = [sa("[2001:db8:1:2::1]:9000")];
+    assert!(!is_excluded_corner(sa("[2001:db8:1:3::1]:9000"), &seen));
+    assert!(!is_excluded_corner(sa("[2001:db8:2:2::1]:9000"), &seen));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv4_and_ipv6_never_match() {
+    assert!(!is_excluded_corner(
+        sa("[2001:db8::1]:9000"),
+        &[sa("203.0.113.5:9000")]
+    ));
+    assert!(!is_excluded_corner(
+        sa("203.0.113.5:9000"),
+        &[sa("[2001:db8::1]:9000")]
+    ));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_loopback_candidates_are_told_apart_by_port() {
+    let seen = [sa("[::1]:9000")];
+    assert!(is_excluded_corner(sa("[::1]:9000"), &seen));
+    assert!(!is_excluded_corner(sa("[::1]:9001"), &seen));
+}
+
+/// A relay's IPv6 endpoint counts too: a client that has sent to it over IPv6 has opened a path
+/// that relay's `TriangleTest3` could use.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn relay_is_excluded_through_its_endpoint6() {
+    let relay = relay_with_endpoint6("RID_A", "198.51.100.1:9000", "[2001:db8:5:6::1]:9000");
+    assert!(is_excluded_relay(&relay, &[sa("[2001:db8:5:6::99]:4000")]));
+    assert!(is_excluded_relay(&relay, &[sa("198.51.100.1:4000")]));
+    assert!(!is_excluded_relay(&relay, &[sa("[2001:db8:5:7::1]:9000")]));
+    assert!(!is_excluded_relay(&relay, &[]));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn cache_skips_a_corner_relay_whose_endpoint6_was_seen() {
+    let cache = RelayInfoCache::new(vec![
+        relay_with_endpoint6("RID_A", "198.51.100.1:9000", "[2001:db8:5:6::1]:9000"),
+        signed_root_relay("RID_B", sa("198.51.100.2:9000")),
+    ]);
+    let corner = cache
+        .find_relay_excluding("SELF", &[sa("[2001:db8:5:6::2]:9000")])
+        .expect("the other relay is left");
+    assert_eq!(corner.id(), "RID_B");
 }
 
 #[test]

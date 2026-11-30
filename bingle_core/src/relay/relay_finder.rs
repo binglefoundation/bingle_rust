@@ -85,6 +85,14 @@ pub trait RelayFinderTrait: Send + Sync {
         my_id: &str,
         exclude: &[SocketAddr],
     ) -> Result<RelayInfo, String>;
+    /// Like `find_relay_excluding`, but only a relay that advertises a usable `endpoint6` (issue
+    /// #499): the corner of an IPv6 triangle test sends `TriangleTest3` to an IPv6 address, and
+    /// advertising `endpoint6` is how a relay says it can.
+    fn find_ipv6_corner_excluding(
+        &self,
+        my_id: &str,
+        exclude: &[SocketAddr],
+    ) -> Result<RelayInfo, String>;
     fn list_root_relays(&self, my_id: &str, include_self: bool) -> Vec<RelayInfo>;
     fn clear_state_cache(&self);
     fn lookup_root_id(&self, id: &str) -> Option<NetworkEndpoint>;
@@ -163,7 +171,7 @@ impl RelayFinderTrait for RelayFinder {
     }
 
     fn find_relay(&self, my_id: &str) -> Result<RelayInfo, String> {
-        self.find_relay_excluding_internal(my_id, &[])
+        self.find_relay_excluding_internal(my_id, &[], false)
     }
 
     fn find_relay_excluding(
@@ -171,7 +179,15 @@ impl RelayFinderTrait for RelayFinder {
         my_id: &str,
         exclude: &[SocketAddr],
     ) -> Result<RelayInfo, String> {
-        self.find_relay_excluding_internal(my_id, exclude)
+        self.find_relay_excluding_internal(my_id, exclude, false)
+    }
+
+    fn find_ipv6_corner_excluding(
+        &self,
+        my_id: &str,
+        exclude: &[SocketAddr],
+    ) -> Result<RelayInfo, String> {
+        self.find_relay_excluding_internal(my_id, exclude, true)
     }
 
     fn list_root_relays(&self, my_id: &str, include_self: bool) -> Vec<RelayInfo> {
@@ -278,18 +294,21 @@ impl RelayFinder {
         updater
     }
 
-    /// Find any relay suitable for us (root or non-root), excluding specific addresses.
+    /// Find any relay suitable for us (root or non-root), excluding specific addresses, and with
+    /// `need_endpoint6` every relay without a usable `endpoint6`.
     /// Uses RelayUpdater::relay_select_and_query with an address-based exclusion list.
     /// Does not use the single-relay cache if exclusions are provided.
     fn find_relay_excluding_internal(
         &self,
         my_id: &str,
         exclude: &[SocketAddr],
+        need_endpoint6: bool,
     ) -> Result<RelayInfo, String> {
         tracing::info!(
-            "[RelayFinder] find_relay_excluding: my_id={} exclude={:?}",
+            "[RelayFinder] find_relay_excluding: my_id={} exclude={:?} need_endpoint6={}",
             my_id,
-            exclude
+            exclude,
+            need_endpoint6
         );
         let my_id_norm = my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
 
@@ -300,7 +319,7 @@ impl RelayFinder {
 
         // 3) Build exclusion id list from the excluded socket addresses, matching on IP so a
         // corner node sharing an IP the client has sent to is skipped too (#347).
-        let exclude_ids: Vec<String> = if exclude.is_empty() {
+        let exclude_ids: Vec<String> = if exclude.is_empty() && !need_endpoint6 {
             Vec::new()
         } else {
             updater
@@ -308,7 +327,8 @@ impl RelayFinder {
                 .list_all_relays(my_id_norm, true)
                 .into_iter()
                 .filter(|r| {
-                    crate::relay::corner_exclusion::is_excluded_corner(r.address(), exclude)
+                    crate::relay::corner_exclusion::is_excluded_relay(r, exclude)
+                        || (need_endpoint6 && r.advert_record.usable_endpoint6().is_none())
                 })
                 .map(|r| r.id().to_string())
                 .collect()

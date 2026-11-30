@@ -63,6 +63,26 @@ impl RelayInfoCache {
         }
     }
 
+    fn first_relay_excluding(
+        &self,
+        my_id: &str,
+        exclude: &[SocketAddr],
+        need_endpoint6: bool,
+    ) -> Result<RelayInfo, String> {
+        let my_id_norm = my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
+        let mut relays = self.snapshot_relays();
+        relays.retain(|relay| {
+            relay.id() != my_id_norm
+                && !crate::relay::corner_exclusion::is_excluded_relay(relay, exclude)
+                && (!need_endpoint6 || relay.advert_record.usable_endpoint6().is_some())
+        });
+        relays.sort_by(|left, right| left.id().cmp(right.id()));
+        if let Some(relay) = relays.into_iter().next() {
+            return Ok(relay);
+        }
+        Err("no relays discovered (after excluding self and specified endpoints)".to_string())
+    }
+
     fn snapshot_relays(&self) -> Vec<RelayInfo> {
         self.relays
             .lock()
@@ -91,17 +111,15 @@ impl RelayFinderTrait for RelayInfoCache {
         my_id: &str,
         exclude: &[SocketAddr],
     ) -> Result<RelayInfo, String> {
-        let my_id_norm = my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
-        let mut relays = self.snapshot_relays();
-        relays.retain(|relay| {
-            relay.id() != my_id_norm
-                && !crate::relay::corner_exclusion::is_excluded_corner(relay.address(), exclude)
-        });
-        relays.sort_by(|left, right| left.id().cmp(right.id()));
-        if let Some(relay) = relays.into_iter().next() {
-            return Ok(relay);
-        }
-        Err("no relays discovered (after excluding self and specified endpoints)".to_string())
+        self.first_relay_excluding(my_id, exclude, false)
+    }
+
+    fn find_ipv6_corner_excluding(
+        &self,
+        my_id: &str,
+        exclude: &[SocketAddr],
+    ) -> Result<RelayInfo, String> {
+        self.first_relay_excluding(my_id, exclude, true)
     }
 
     fn list_root_relays(&self, my_id: &str, include_self: bool) -> Vec<RelayInfo> {
