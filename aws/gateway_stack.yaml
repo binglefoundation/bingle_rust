@@ -53,9 +53,14 @@ Parameters:
     Type: String
     Default: 'bingle_dev'
     Description: 'Cost allocation tag'
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: 'Where the gateway alarms go (#487), through SNS rather than SES; empty for no alarms'
 
 Conditions:
   ImportAccount: !Not [ !Equals [ !Ref PassphraseSecretArn, '' ] ]
+  Alarms: !Not [ !Equals [ !Ref AlarmEmail, '' ] ]
 
 Resources:
   # Network: inbound UDP is open so peers reach logclient directly over DTLS, rather than through a
@@ -341,6 +346,148 @@ Resources:
         - Key: CostCenter
           Value: !Ref CostTag
 
+  # Alarms (#487): a quiet support inbox looks the same as a day with no reports, so these say when
+  # the gateway stops emailing. They notify through SNS, whose email doesn't go through SES, so an
+  # alarm still arrives when SES is what failed. Each also notifies when it clears. Created only
+  # with AlarmEmail set; AWS emails it a confirmation link that has to be clicked once.
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: Alarms
+    Properties:
+      DisplayName: Bingle gateway alarms
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+      Tags:
+        - Key: CostCenter
+          Value: !Ref CostTag
+
+  # logclient logs `logclient: heartbeat: listening, N message(s) delivered` every hour while it is
+  # listening. No heartbeat for two hours means the task is down or restarting, logclient has lost
+  # its relay, or logging is broken. Missing data is breaching, so a stopped task alarms too.
+  HeartbeatMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: Alarms
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '"logclient: heartbeat"'
+      MetricTransformations:
+        - MetricNamespace: Bingle/Gateway
+          MetricName: !Sub "${AWS::StackName}-Heartbeat"
+          MetricValue: '1'
+
+  HeartbeatAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Alarms
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-no-heartbeat"
+      AlarmDescription: !Sub "No logclient heartbeat for 2 hours: the gateway task is down or restarting, or logclient lost its relay. See SUPPORT_EMAIL.md (Alarms). aws logs tail /bingle/gateway/${AWS::StackName} --since 3h --region ${AWS::Region}"
+      Namespace: Bingle/Gateway
+      MetricName: !Sub "${AWS::StackName}-Heartbeat"
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [ !Ref AlarmTopic ]
+      OKActions: [ !Ref AlarmTopic ]
+
+  # mailer.sh logs `mailer: warning: could not send <file> (<reason>); will retry` for each email
+  # still waiting, on every pass (every 10 seconds). Thirty minutes of it is an outage (SES paused,
+  # throttling or refusing the identity); a single retry is not.
+  SendFailureMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: Alarms
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '"mailer: warning: could not send"'
+      MetricTransformations:
+        - MetricNamespace: Bingle/Gateway
+          MetricName: !Sub "${AWS::StackName}-SendFailures"
+          MetricValue: '1'
+
+  SendFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Alarms
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-send-failing"
+      AlarmDescription: !Sub "The mailer has failed to send for 30 minutes; emails are waiting on the volume. See SUPPORT_EMAIL.md (Alarms). aws logs filter-log-events --log-group-name /bingle/gateway/${AWS::StackName} --filter-pattern '\"mailer: warning\"' --region ${AWS::Region}"
+      Namespace: Bingle/Gateway
+      MetricName: !Sub "${AWS::StackName}-SendFailures"
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 6
+      DatapointsToAlarm: 6
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [ !Ref AlarmTopic ]
+      OKActions: [ !Ref AlarmTopic ]
+
+  # mailer.sh logs `mailer: error: SES rejected <file> (<reason>); moved to failed/` when SES rejects
+  # an email for good, so it is never sent. Its start-up errors (`mailer: error: SES_REGION is not
+  # set`, ...) match too, and are outages as well.
+  MailerErrorMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: Alarms
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '"mailer: error:"'
+      MetricTransformations:
+        - MetricNamespace: Bingle/Gateway
+          MetricName: !Sub "${AWS::StackName}-MailerErrors"
+          MetricValue: '1'
+
+  MailerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Alarms
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-mailer-error"
+      AlarmDescription: !Sub "The mailer logged an error: SES rejected an email (moved to failed/, never sent) or the mailer could not start. See SUPPORT_EMAIL.md (Alarms). aws logs filter-log-events --log-group-name /bingle/gateway/${AWS::StackName} --filter-pattern '\"mailer: error\"' --region ${AWS::Region}"
+      Namespace: Bingle/Gateway
+      MetricName: !Sub "${AWS::StackName}-MailerErrors"
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [ !Ref AlarmTopic ]
+      OKActions: [ !Ref AlarmTopic ]
+
+  # Every start of logclient logs `Bingle CLI starting. Version: ...` (the line a roll waits for).
+  # More than 3 in an hour is a restart loop, which the deployment circuit breaker stops but doesn't
+  # report.
+  RestartMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: Alarms
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '"Bingle CLI starting"'
+      MetricTransformations:
+        - MetricNamespace: Bingle/Gateway
+          MetricName: !Sub "${AWS::StackName}-Starts"
+          MetricValue: '1'
+
+  RestartAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: Alarms
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-restarting"
+      AlarmDescription: !Sub "logclient started more than 3 times in an hour: the gateway task is in a restart loop. See SUPPORT_EMAIL.md (Alarms). aws ecs describe-services --cluster ${ClusterName} --services ${Service.Name} --region ${AWS::Region} --query 'services[0].events[:5]'"
+      Namespace: Bingle/Gateway
+      MetricName: !Sub "${AWS::StackName}-Starts"
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [ !Ref AlarmTopic ]
+      OKActions: [ !Ref AlarmTopic ]
+
 Outputs:
   ServiceName:
     Value: !GetAtt Service.Name
@@ -348,3 +495,6 @@ Outputs:
     Value: !Ref FileSystem
   LogGroupName:
     Value: !Ref LogGroup
+  AlarmTopicArn:
+    Condition: Alarms
+    Value: !Ref AlarmTopic

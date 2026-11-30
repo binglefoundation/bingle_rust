@@ -22,6 +22,10 @@
 #   --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: 900; 0 reads it
 #                              only on start)
 #   --node-file <path>         Algorand node file in the image (default: the relay stack's)
+#   --alarm-email <email>      Turn on the gateway alarms (#487), sent to this address through SNS.
+#                              AWS emails it a confirmation link to click once. A full deploy of an
+#                              existing stack without it keeps the stack's current alarm address
+#   --no-alarms                Turn the alarms off (a full deploy)
 #   --stack-name <name>        Gateway stack name (default: bingle-gateway-<relay stack>)
 #   --region <region>          AWS region (default: from aws configure)
 #   --repo-name <name>         ECR repository name (default: bingle-gateway)
@@ -48,6 +52,8 @@ PASSPHRASE_SECRET=""
 SPAM_LIMIT="20"
 POLL_INTERVAL="900"
 NODE_FILE=""
+ALARM_EMAIL=""
+NO_ALARMS=0
 REGION=$(aws configure get region || true)
 REPO_NAME="bingle-gateway"
 COST_TAG="bingle_dev"
@@ -75,6 +81,8 @@ usage() {
   echo "  --spam-limit <n>           Per-sender daily limit (default: $SPAM_LIMIT)"
   echo "  --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: $POLL_INTERVAL; 0 only on start)"
   echo "  --node-file <path>         Algorand node file in the image (default: the relay stack's)"
+  echo "  --alarm-email <email>      Send the gateway alarms to this address through SNS (default: keep the stack's)"
+  echo "  --no-alarms                Turn the gateway alarms off"
   echo "  --stack-name <name>        Gateway stack name (default: bingle-gateway-<relay stack>)"
   echo "  --region <region>          AWS region (default: $REGION)"
   echo "  --repo-name <name>         ECR repository name (default: $REPO_NAME)"
@@ -97,6 +105,8 @@ while [[ $# -gt 0 ]]; do
     --spam-limit) SPAM_LIMIT="$2"; shift 2 ;;
     --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
     --node-file) NODE_FILE="$2"; shift 2 ;;
+    --alarm-email) ALARM_EMAIL="$2"; shift 2 ;;
+    --no-alarms) NO_ALARMS=1; shift ;;
     --stack-name) STACK_NAME="$2"; shift 2 ;;
     --region) REGION="$2"; shift 2 ;;
     --repo-name) REPO_NAME="$2"; shift 2 ;;
@@ -125,8 +135,14 @@ if [[ $REDEPLOY_ONLY -eq 0 ]]; then
   if [[ -n "$PASSPHRASE_SECRET" && -z "$HANDLE" ]] || [[ -z "$PASSPHRASE_SECRET" && -n "$HANDLE" ]]; then
     fail "--handle and --passphrase-secret go together"
   fi
-elif [[ -n "$TO_EMAIL$FROM_ADDRESS$HANDLE$PASSPHRASE_SECRET$NODE_FILE" ]]; then
+elif [[ -n "$TO_EMAIL$FROM_ADDRESS$HANDLE$PASSPHRASE_SECRET$NODE_FILE$ALARM_EMAIL" || $NO_ALARMS -eq 1 ]]; then
   fail "--redeploy-only keeps every setting but the image; drop the other settings or do a full deploy"
+fi
+if [[ -n "$ALARM_EMAIL" && $NO_ALARMS -eq 1 ]]; then
+  fail "--alarm-email and --no-alarms go separately"
+fi
+if [[ -n "$ALARM_EMAIL" && ! "$ALARM_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
+  fail "--alarm-email must be an address like ops@example.com, got '$ALARM_EMAIL'"
 fi
 if [[ $REDEPLOY_ONLY -eq 0 && ( $DRY_RUN -eq 1 || $YES -eq 1 ) ]]; then
   fail "--dry-run and --yes go with --redeploy-only"
@@ -169,6 +185,17 @@ if [[ $REDEPLOY_ONLY -eq 1 && $STACK_EXISTS -eq 0 ]]; then
 fi
 if [[ $STACK_EXISTS -eq 0 && -z "$PASSPHRASE_SECRET" ]]; then
   fail "a new gateway has an empty state file, so the first deploy needs --handle and --passphrase-secret"
+fi
+# A full deploy keeps the stack's alarm address unless told otherwise, so redeploying with other
+# settings never turns the alarms off unnoticed.
+if [[ $REDEPLOY_ONLY -eq 0 && $STACK_EXISTS -eq 1 && -z "$ALARM_EMAIL" && $NO_ALARMS -eq 0 ]]; then
+  ALARM_EMAIL=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='AlarmEmail'] | [0].ParameterValue" --output text)
+  if [[ "$ALARM_EMAIL" == None ]]; then
+    ALARM_EMAIL=""
+  fi
+  if [[ -n "$ALARM_EMAIL" ]]; then
+    echo "[gateway] Keeping the alarms, sent to $ALARM_EMAIL (--no-alarms turns them off)"
+  fi
 fi
 
 # 1) Build the image, unless the caller already built it
@@ -244,7 +271,7 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
   fi
 else
   echo "[gateway] Deploying CloudFormation stack '$STACK_NAME'..."
-  aws cloudformation deploy --stack-name "$STACK_NAME" --template-file aws/gateway_stack.yaml --capabilities CAPABILITY_IAM --region "$REGION" --tags CostCenter="$COST_TAG" --parameter-overrides ClusterName="$CLUSTER" VpcId="$VPC_ID" SubnetId="$SUBNET_ID" ImageUri="$IMAGE_REF" ToEmail="$TO_EMAIL" FromAddress="$FROM_ADDRESS" SpamLimit="$SPAM_LIMIT" PollInterval="$POLL_INTERVAL" Handle="$HANDLE" PassphraseSecretArn="$PASSPHRASE_SECRET" NodeFile="$NODE_FILE" CostTag="$COST_TAG" || { show_failure_logs; exit 1; }
+  aws cloudformation deploy --stack-name "$STACK_NAME" --template-file aws/gateway_stack.yaml --capabilities CAPABILITY_IAM --region "$REGION" --tags CostCenter="$COST_TAG" --parameter-overrides ClusterName="$CLUSTER" VpcId="$VPC_ID" SubnetId="$SUBNET_ID" ImageUri="$IMAGE_REF" ToEmail="$TO_EMAIL" FromAddress="$FROM_ADDRESS" SpamLimit="$SPAM_LIMIT" PollInterval="$POLL_INTERVAL" Handle="$HANDLE" PassphraseSecretArn="$PASSPHRASE_SECRET" NodeFile="$NODE_FILE" CostTag="$COST_TAG" AlarmEmail="$ALARM_EMAIL" || { show_failure_logs; exit 1; }
 fi
 
 # An unchanged stack leaves the old task running; restart it so a rebuild still takes effect.
@@ -276,6 +303,10 @@ echo "[gateway] Success: '$SERVICE' is running $IMAGE_REF."
 if [[ -n "$PASSPHRASE_SECRET" ]]; then
   echo "[gateway] Once the logs show 'logclient: receiving as', the account is in the state file on EFS:"
   echo "          redeploy without --handle/--passphrase-secret, then delete the secret."
+fi
+if [[ $REDEPLOY_ONLY -eq 0 && -n "$ALARM_EMAIL" ]]; then
+  echo "[gateway] Alarms go to $ALARM_EMAIL. On first turning them on, AWS emails it a confirmation link (from AWS Notifications): click it, or no alarm is delivered. To check:"
+  echo "  aws sns list-subscriptions-by-topic --topic-arn \"$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Outputs[?OutputKey=='AlarmTopicArn'] | [0].OutputValue" --output text)\" --region $REGION --query 'Subscriptions[].SubscriptionArn'"
 fi
 echo "[gateway] To follow the logs:"
 echo "  aws logs tail $LOG_GROUP_NAME --follow --region $REGION"

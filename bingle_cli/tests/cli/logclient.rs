@@ -1,13 +1,13 @@
 // Unit tests for the `logclient` subcommand (bingle_cli::logclient, issue #64).
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bingle_cli::chat::{StoreForwardMode, parse_chat_args};
 use bingle_cli::chat_receive::receive_message;
 use bingle_cli::chat_state::ChatState;
 use bingle_cli::logclient::{
-    JsonLinesSink, LogClient, MaildirSink, MessageSink, lock_within, parse_logclient_args,
-    with_client,
+    Heartbeat, JsonLinesSink, LogClient, MaildirSink, MessageSink, heartbeat_line, lock_within,
+    parse_logclient_args, with_client,
 };
 use bingle_cli::spam_limit::{SPAM_LIMIT_RECORD, SpamLimiter};
 use bingle_local::api::bingle_local_api::{BingleLocalApi, Message};
@@ -681,4 +681,80 @@ pub fn with_client_skips_a_poisoned_lock() {
     })
     .join();
     assert_eq!(with_client(&lock, "a test", |n| *n), None);
+}
+
+// ── Heartbeat (issue #487) ──────────────────────────────────────────────
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+#[test]
+pub fn heartbeat_is_never_due_while_not_listening() {
+    let mut heartbeat = Heartbeat::new(HOUR);
+    let start = Instant::now();
+    for hours in 0..5 {
+        assert!(!heartbeat.due(start + HOUR * hours));
+    }
+}
+
+#[test]
+pub fn heartbeat_is_due_on_first_listening_and_then_every_interval() {
+    let mut heartbeat = Heartbeat::new(HOUR);
+    let start = Instant::now();
+    heartbeat.set_listening(true);
+
+    assert!(heartbeat.due(start));
+    assert!(!heartbeat.due(start + Duration::from_secs(1)));
+    assert!(!heartbeat.due(start + HOUR - Duration::from_secs(1)));
+    assert!(heartbeat.due(start + HOUR));
+    assert!(!heartbeat.due(start + HOUR + Duration::from_secs(1)));
+    assert!(heartbeat.due(start + HOUR * 2));
+}
+
+#[test]
+pub fn heartbeat_stops_while_disconnected_and_resumes_on_reconnect() {
+    let mut heartbeat = Heartbeat::new(HOUR);
+    let start = Instant::now();
+    heartbeat.set_listening(true);
+    assert!(heartbeat.due(start));
+
+    heartbeat.set_listening(false);
+    for hours in 1..4 {
+        assert!(
+            !heartbeat.due(start + HOUR * hours),
+            "no heartbeat {hours}h into a disconnection"
+        );
+    }
+
+    // Back after more than an interval: due at once, then hourly again.
+    heartbeat.set_listening(true);
+    let back = start + HOUR * 4;
+    assert!(heartbeat.due(back));
+    assert!(!heartbeat.due(back + HOUR / 2));
+    assert!(heartbeat.due(back + HOUR));
+}
+
+#[test]
+pub fn a_flapping_connection_still_logs_one_heartbeat_an_interval() {
+    let mut heartbeat = Heartbeat::new(HOUR);
+    let start = Instant::now();
+    heartbeat.set_listening(true);
+    assert!(heartbeat.due(start));
+
+    for minutes in [10u64, 20, 30, 40, 50] {
+        heartbeat.set_listening(false);
+        heartbeat.set_listening(true);
+        assert!(!heartbeat.due(start + Duration::from_secs(minutes * 60)));
+    }
+    assert!(heartbeat.due(start + HOUR));
+}
+
+#[test]
+pub fn heartbeat_line_matches_the_gateway_metric_filter() {
+    let line = heartbeat_line(7);
+    assert_eq!(
+        line,
+        "logclient: heartbeat: listening, 7 message(s) delivered"
+    );
+    // aws/gateway_stack.yaml's HeartbeatMetricFilter pattern.
+    assert!(line.contains("logclient: heartbeat"));
 }

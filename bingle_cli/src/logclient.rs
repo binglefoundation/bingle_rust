@@ -182,6 +182,61 @@ pub fn with_client<T, R>(client: &Mutex<T>, what: &str, f: impl FnOnce(&mut T) -
     Some(result)
 }
 
+/// How often `logclient` logs a [`Heartbeat`] line while it is listening (issue #487).
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// The hourly heartbeat that shows the gateway is alive (issue #487). The gateway stack's alarm
+/// counts [`heartbeat_line`]s in the log and fires when there are none for two hours, which covers
+/// a stopped task, a restart loop and a logclient that has lost its relay: a heartbeat is due only
+/// while the engine reports it is listening.
+///
+/// The first heartbeat is due as soon as the client first listens, so a restart shows up at once.
+/// After that one is due every `interval`. While not listening none is due; on listening again one
+/// is due `interval` after the last, or at once if that has passed, so a connection that drops and
+/// comes back often does not log more than one an interval. Time is passed in, so tests drive it.
+pub struct Heartbeat {
+    interval: Duration,
+    listening: bool,
+    last_beat: Option<Instant>,
+}
+
+impl Heartbeat {
+    /// A heartbeat due every `interval` while listening; not listening yet.
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            listening: false,
+            last_beat: None,
+        }
+    }
+
+    /// Record whether the engine is listening.
+    pub fn set_listening(&mut self, listening: bool) {
+        self.listening = listening;
+    }
+
+    /// Whether a heartbeat is due at `now`. When it is, the heartbeat counts as logged at `now`.
+    pub fn due(&mut self, now: Instant) -> bool {
+        if !self.listening {
+            return false;
+        }
+        let due = match self.last_beat {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= self.interval,
+        };
+        if due {
+            self.last_beat = Some(now);
+        }
+        due
+    }
+}
+
+/// The heartbeat log line, with how many messages this session has handed on. The gateway stack's
+/// heartbeat metric filter matches its `logclient: heartbeat:` prefix.
+pub fn heartbeat_line(delivered: u64) -> String {
+    format!("logclient: heartbeat: listening, {delivered} message(s) delivered")
+}
+
 /// Where `logclient` hands each received message.
 pub trait MessageSink: Send {
     /// Deliver one received message, from the sender with Bingle id `sender_id` when it is known.
