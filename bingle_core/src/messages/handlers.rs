@@ -1,6 +1,6 @@
 use crate::api::bingle_api::{BingleApi, BingleApiBoth, BingleApiInternal, BingleError};
 use crate::blockchain::algo_bingle::RelayGate;
-use crate::ddb::DdbBackend;
+use crate::ddb::{DdbBackend, UpsertOutcome};
 use crate::engine::RelayState;
 use crate::messages::types::*;
 use crate::relay::relay_finder::RelayFinderTrait;
@@ -1100,14 +1100,16 @@ impl MessageHandler for DefaultPrintingHandler {
         {
             return;
         }
-        // Upsert to backend
+        // Upsert to backend. The backend applies the rules on the record's signed date (#434);
+        // a record it doesn't store is not rippled on.
+        let mut outcome = UpsertOutcome::Stored;
         if let Some(backend) = router.get_ddb_backend() {
             if let Ok(mut b) = backend.lock() {
                 tracing::info!(
                     "[handlers::on_ddb_upsert_resolve] Upserting record: {:?}",
                     up.record
                 );
-                b.upsert(up.record.clone());
+                outcome = b.upsert(up.record.clone());
             } else {
                 tracing::error!(
                     "[handlers::on_ddb_upsert_resolve] Could not lock DDB backend for upsert"
@@ -1118,6 +1120,23 @@ impl MessageHandler for DefaultPrintingHandler {
         }
 
         if !up.rippled {
+            // The node gets an answer either way; a refusal says why in `text`.
+            let text = match outcome {
+                UpsertOutcome::Rejected(reason) => {
+                    Some(format!("{}{}", crate::ddb::UPSERT_REJECTED_PREFIX, reason))
+                }
+                UpsertOutcome::Stored | UpsertOutcome::Unchanged => None,
+            };
+            let resp = Message::Ddb(DdbMessage::UpdateResponse(DdbUpdateResponse {
+                app: "ddb".to_string(),
+                response_tag: up.tag.clone(),
+                text,
+                data: None,
+            }));
+            from.push_response(crate::messages::marshal::to_json_value(&resp));
+        }
+
+        if !up.rippled && outcome.is_stored() {
             let mut rippled_up = up.clone();
             rippled_up.rippled = true;
             let ripple_msg = Message::Ddb(DdbMessage::UpsertResolve(rippled_up));
@@ -1127,18 +1146,6 @@ impl MessageHandler for DefaultPrintingHandler {
             {
                 api.ripple_message(ripple_json, up.start_id.clone(), &*b);
             }
-
-            // Prepare response JSON and stash on router for Engine/DTLS layer to send.
-            let response_tag = up.tag.clone();
-
-            let resp = Message::Ddb(DdbMessage::UpdateResponse(DdbUpdateResponse {
-                app: "ddb".to_string(),
-                response_tag,
-                text: None,
-                data: None,
-            }));
-            let json = crate::messages::marshal::to_json_value(&resp);
-            from.push_response(json);
         }
     }
 
@@ -1180,7 +1187,7 @@ impl MessageHandler for DefaultPrintingHandler {
                 );
                 return;
             }
-            b.delete(&msg.start_id);
+            b.delete_with_tombstone(&msg.start_id);
         }
 
         // Prepare response JSON and stash on router for Engine/DTLS layer to send.
@@ -1257,7 +1264,7 @@ impl MessageHandler for DefaultPrintingHandler {
                     return;
                 }
             }
-            b.delete(&msg.start_id);
+            b.delete_with_tombstone(&msg.start_id);
         }
 
         // Drop the node from the relay pool so it is no longer offered as a relay.

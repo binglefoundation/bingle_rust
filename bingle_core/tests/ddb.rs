@@ -12,6 +12,9 @@ pub mod relay_eviction;
 #[path = "ddb/advert_expiry.rs"]
 pub mod advert_expiry;
 
+#[path = "ddb/advert_dates.rs"]
+pub mod advert_dates;
+
 #[path = "ddb/client/register_ip.rs"]
 pub mod ddb_client_register_ip;
 

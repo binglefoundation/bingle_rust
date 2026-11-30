@@ -36,6 +36,7 @@ fn start_pair() -> (
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -56,6 +57,7 @@ fn start_pair() -> (
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
 
     let relay = BingleApiImpl::new(&relay_opts);

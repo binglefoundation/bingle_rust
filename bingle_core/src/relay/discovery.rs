@@ -47,7 +47,18 @@ pub fn indexer_discover_closure(
                         ))
                         .collect::<Vec<_>>()
                 );
-                let out = relay_infos_from_static_entries(list);
+                // A record whose signature doesn't verify is dropped (#434).
+                let now = chrono::Utc::now();
+                let out: Vec<RelayInfo> = relay_infos_from_static_entries(list)
+                    .into_iter()
+                    .filter(|r| {
+                        crate::ddb::static_record_usable(
+                            &r.advert_record,
+                            now,
+                            crate::ddb::ADVERT_CLOCK_SKEW,
+                        )
+                    })
+                    .collect();
                 if out.is_empty() {
                     tracing::warn!(
                         "[discovery] indexer discovery returned empty static endpoints list"

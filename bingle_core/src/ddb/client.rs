@@ -57,6 +57,20 @@ pub struct DdbClientImpl {
     discover: Arc<dyn Fn() -> Vec<RelayInfo> + Send + Sync>,
 }
 
+/// Log a relay's refusal of an advert (issue #434), from the `text` of its update response.
+///
+/// Not an error: the node stays up, so it can still send, and its next refresh tries again. A
+/// refusal usually means the node's clock is wrong, which the warning shows.
+fn warn_if_refused(resp: &JsonValue, context: &str) {
+    if let Some(text) = resp.get("text").and_then(|v| v.as_str())
+        && let Some(reason) = text.strip_prefix(crate::ddb::UPSERT_REJECTED_PREFIX)
+    {
+        tracing::warn!(
+            "[DdbClientImpl::{context}] relay refused the advert: {reason}; check this device's clock"
+        );
+    }
+}
+
 impl DdbClientImpl {
     /// Create a DdbClientImpl using indexer-based discovery (requires app_id configured on API or via env BINGLE_APP_ID).
     pub fn new(
@@ -488,7 +502,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(BingleError::Other(err));
             }
         };
-        let date = "1970-01-01T00:00:00Z".to_string();
+        let date = crate::ddb::advert_date_now();
         let record = if let Some(sk) = self.api()?.get_signing_key() {
             AdvertRecord::new(
                 my_id.clone(),
@@ -549,6 +563,7 @@ impl DdbClient for DdbClientImpl {
             "[DdbClientImpl::register_ip] received DdbUpdateResponse: {:?}",
             crate::messages::LogMessage(&resp)
         );
+        warn_if_refused(&resp, "register_ip");
 
         let app_ok = resp.get("app").and_then(|v| v.as_str()) == Some("ddb");
         let ty_ok = resp.get("type").and_then(|v| v.as_str()) == Some("updateResponse");
@@ -664,7 +679,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(BingleError::Other(err));
             }
         };
-        let date = "1970-01-01T00:00:00Z".to_string();
+        let date = crate::ddb::advert_date_now();
         let am_relay = self.api()?.is_relay();
         let record = if let Some(sk) = self.api()?.get_signing_key() {
             AdvertRecord::new(
@@ -726,6 +741,7 @@ impl DdbClient for DdbClientImpl {
             "[DdbClientImpl::register_relay] received DdbUpdateResponse: {:?}",
             crate::messages::LogMessage(&resp)
         );
+        warn_if_refused(&resp, "register_relay");
 
         let app_ok = resp
             .get("app")

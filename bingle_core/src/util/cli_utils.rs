@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 ///  --stun-servers-file <file>
 ///  --ip-family <auto|v4|v6>
 ///  --nat64-prefix <addr/len>
+///  --reject-legacy-advert-dates
 ///  --node-file <file>
 ///  --auto-migrate
 /// ```
@@ -47,6 +48,7 @@ where
     let mut log_mode = LogMode::Plain;
     let mut handle_cache_expiry: Option<std::time::Duration> = None;
     let mut ip_family = crate::api::bingle_api::IpFamily::Auto;
+    let mut reject_legacy_advert_dates = false;
     let dangerous_debug = false;
 
     while let Some(arg) = it.next() {
@@ -149,6 +151,9 @@ where
                     .parse::<crate::api::bingle_api::IpFamily>()
                     .map_err(|e| format!("Invalid --ip-family: {e}"))?;
             }
+            "--reject-legacy-advert-dates" => {
+                reject_legacy_advert_dates = true;
+            }
             "--debug" => {
                 // Accept a --debug flag. The binary may use this to enable verbose output.
                 // Intentionally no-op here to keep StartOptions stable for existing tests.
@@ -209,6 +214,7 @@ where
         advert_ttl: None,
         ip_family,
         nat64_prefix,
+        reject_legacy_advert_dates,
     })
 }
 

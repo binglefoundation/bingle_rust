@@ -2,9 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod advert_date;
 pub mod advert_record;
 pub mod client;
 
+pub use advert_date::{
+    ADVERT_CLOCK_SKEW, DdbWallClock, LEGACY_ADVERT_DATE, RecordDate, UPSERT_REJECTED_PREFIX,
+    advert_date, advert_date_now, static_record_usable,
+};
 pub use advert_record::{AdvertRecord, InetSocketAddress, canonical_ip, is_advertisable_ipv6};
 pub use client::{DdbClient, DdbClientImpl, NullDdbClient};
 
@@ -14,10 +19,16 @@ pub use client::{DdbClient, DdbClientImpl, NullDdbClient};
     reason = "public trait; adding a required is_empty() would break implementors (#16)"
 )]
 pub trait DdbBackend {
-    /// Insert or update an AdvertRecord, using its id as the key
-    fn upsert(&mut self, record: AdvertRecord);
-    /// Delete a record by id (no-op if missing)
+    /// Insert or update an AdvertRecord, using its id as the key, unless the rules on its signed
+    /// date (issue #434) refuse it. Only a [`UpsertOutcome::Stored`] record is rippled on.
+    fn upsert(&mut self, record: AdvertRecord) -> UpsertOutcome;
+    /// Delete a record by id (no-op if missing). Used for local removals, such as evicting a relay
+    /// no longer permitted on chain; it leaves no tombstone, so the record can be added back.
     fn delete(&mut self, id: &str);
+    /// Delete a record by id at a node's request (a delete or signoff message), and keep a
+    /// tombstone for one time to live so an older upsert that arrives afterwards doesn't bring the
+    /// record back (issue #434).
+    fn delete_with_tombstone(&mut self, id: &str);
     /// Lookup and return a copy of the record, if it exists
     fn lookup(&self, id: &str) -> Option<AdvertRecord>;
 
@@ -143,12 +154,15 @@ pub fn restore_missing_relays<B: DdbBackend + ?Sized>(
                 if b.lookup(r.id()).is_some() {
                     continue;
                 }
+                // As initialize_relay seeds the relay set from the discovered roots. A relay that
+                // signed off recently is held off by its tombstone until it advertises again (#434).
+                if !b.upsert(r.advert_record.clone()).is_stored() {
+                    continue;
+                }
                 tracing::info!(
-                    "[ddb::restore_missing_relays] adding relay id={} back to the relay set: allowed on chain but missing",
+                    "[ddb::restore_missing_relays] added relay id={} back to the relay set: allowed on chain but missing",
                     r.id()
                 );
-                // As initialize_relay seeds the relay set from the discovered roots.
-                b.upsert(r.advert_record.clone());
                 added.push(r.id().to_string());
             }
             added
@@ -222,24 +236,91 @@ impl AdvertRegistration {
     }
 }
 
+/// The result of [`DdbBackend::upsert`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpsertOutcome {
+    /// The record was stored (new, newer, or a legacy-dated record).
+    Stored,
+    /// The record is the one already stored, with the same date: nothing changed, and it is not
+    /// rippled again.
+    Unchanged,
+    /// The record was refused.
+    Rejected(UpsertRejection),
+}
+
+impl UpsertOutcome {
+    /// True when the record was stored, so it should be rippled on.
+    pub fn is_stored(&self) -> bool {
+        matches!(self, UpsertOutcome::Stored)
+    }
+}
+
+/// Why [`DdbBackend::upsert`] refused a record (issue #434).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpsertRejection {
+    /// The date isn't RFC 3339.
+    InvalidDate,
+    /// Dated more than the clock skew ahead of this relay's clock.
+    FutureDated,
+    /// A client advert dated longer ago than its time to live plus the clock skew.
+    Expired,
+    /// Dated earlier than the record already stored for the id.
+    OutOfOrder,
+    /// Dated before the id was deleted.
+    Deleted,
+    /// Carries the legacy date, and this relay no longer accepts legacy records.
+    Legacy,
+}
+
+impl std::fmt::Display for UpsertRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            UpsertRejection::InvalidDate => "date is not RFC 3339",
+            UpsertRejection::FutureDated => "dated in the future",
+            UpsertRejection::Expired => "dated longer ago than the advert time to live",
+            UpsertRejection::OutOfOrder => "older than the stored record",
+            UpsertRejection::Deleted => "dated before the record was deleted",
+            UpsertRejection::Legacy => "legacy date no longer accepted",
+        };
+        f.write_str(text)
+    }
+}
+
 /// A record held by [`InMemoryDdbBackend`] with the local time it was last written.
 struct StoredRecord {
     record: AdvertRecord,
     received: Instant,
+    date: RecordDate,
+}
+
+/// What a delete left behind: when it happened, and the date of the record it removed.
+struct Tombstone {
+    deleted: Instant,
+    deleted_wall: chrono::DateTime<chrono::Utc>,
+    record_date: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Simple in-memory DDB backend backed by a HashMap.
 ///
-/// With a time to live set, a client advert not rewritten within it is treated as absent and is
-/// removed by [`DdbBackend::sweep_expired`] (issue #280). Age is measured from when this node
-/// received the record, not from the record's `date`, which clients do not set and which would be
-/// exposed to clock skew between devices. Relay adverts and this node's own advert never expire:
-/// the relay set is kept in step with the chain by the permission refresh (issue #120), and a relay
-/// dropped from its peers' sets because one refresh was late would split the ripple set.
+/// With a time to live set, a client advert is treated as absent, and removed by
+/// [`DdbBackend::sweep_expired`], once either limit passes (issue #280, #434):
+/// - the time to live since this node received the record;
+/// - the time to live plus [`ADVERT_CLOCK_SKEW`] since the record's signed `date`.
+///
+/// A record carrying the legacy date ([`LEGACY_ADVERT_DATE`]) expires by receipt time only. Relay
+/// adverts and this node's own advert never expire: the relay set is kept in step with the chain
+/// by the permission refresh (issue #120), and a relay dropped from its peers' sets because one
+/// refresh was late would split the ripple set.
+///
+/// Upserts are checked against the signed date (issue #434): see [`UpsertRejection`].
 pub struct InMemoryDdbBackend {
     map: HashMap<String, StoredRecord>,
+    tombstones: HashMap<String, Tombstone>,
     advert_ttl: Option<Duration>,
     clock: DdbClock,
+    wall_clock: DdbWallClock,
+    clock_skew: Duration,
+    reject_legacy_dates: bool,
     own_id: Option<String>,
 }
 
@@ -254,8 +335,12 @@ impl InMemoryDdbBackend {
     pub fn new() -> Self {
         Self {
             map: HashMap::new(),
+            tombstones: HashMap::new(),
             advert_ttl: None,
             clock: Arc::new(Instant::now),
+            wall_clock: Arc::new(chrono::Utc::now),
+            clock_skew: ADVERT_CLOCK_SKEW,
+            reject_legacy_dates: false,
             own_id: None,
         }
     }
@@ -274,6 +359,20 @@ impl InMemoryDdbBackend {
         self
     }
 
+    /// Replace the wall clock used to judge advert dates (for tests).
+    pub fn with_wall_clock(mut self, wall_clock: DdbWallClock) -> Self {
+        self.wall_clock = wall_clock;
+        self
+    }
+
+    /// Refuse records carrying the legacy date (issue #434), once every supported client dates
+    /// its adverts. Off by default: legacy records are accepted, logged, and expire by receipt
+    /// time only.
+    pub fn with_reject_legacy_dates(mut self, reject: bool) -> Self {
+        self.reject_legacy_dates = reject;
+        self
+    }
+
     /// The configured time to live of client adverts, if any.
     pub fn advert_ttl(&self) -> Option<Duration> {
         self.advert_ttl
@@ -284,43 +383,163 @@ impl InMemoryDdbBackend {
         self.own_id = Some(own_id.to_string());
     }
 
-    fn is_expired(&self, stored: &StoredRecord, now: Instant) -> bool {
+    /// True when the record's advert may expire: a client advert, not this node's own.
+    fn can_expire(&self, record: &AdvertRecord) -> bool {
+        !(record.am_relay.unwrap_or(false) || self.own_id.as_deref() == Some(record.id.as_str()))
+    }
+
+    fn is_expired(
+        &self,
+        stored: &StoredRecord,
+        now: Instant,
+        wall_now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
         let Some(ttl) = self.advert_ttl else {
             return false;
         };
-        if stored.record.am_relay.unwrap_or(false)
-            || self.own_id.as_deref() == Some(stored.record.id.as_str())
-        {
+        if !self.can_expire(&stored.record) {
             return false;
         }
-        now.saturating_duration_since(stored.received) >= ttl
+        if now.saturating_duration_since(stored.received) >= ttl {
+            return true;
+        }
+        match stored.date {
+            RecordDate::Dated(date) => {
+                advert_date::is_past_ttl(date, wall_now, ttl, self.clock_skew)
+            }
+            RecordDate::Legacy | RecordDate::Invalid => false,
+        }
     }
 
     fn live_records(&self) -> impl Iterator<Item = &AdvertRecord> {
         let now = (self.clock)();
+        let wall_now = (self.wall_clock)();
         self.map
             .values()
-            .filter(move |s| !self.is_expired(s, now))
+            .filter(move |s| !self.is_expired(s, now, wall_now))
             .map(|s| &s.record)
+    }
+
+    /// How long a tombstone is kept: one time to live, or the default when adverts don't expire.
+    fn tombstone_ttl(&self) -> Duration {
+        self.advert_ttl.unwrap_or(DEFAULT_ADVERT_TTL)
+    }
+
+    /// Check a dated record against the date rules (issue #434), or say why it is refused.
+    fn check_dated(
+        &self,
+        record: &AdvertRecord,
+        date: chrono::DateTime<chrono::Utc>,
+        now: Instant,
+        wall_now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), UpsertRejection> {
+        if advert_date::is_future_dated(date, wall_now, self.clock_skew) {
+            return Err(UpsertRejection::FutureDated);
+        }
+        if let Some(ttl) = self.advert_ttl
+            && self.can_expire(record)
+            && advert_date::is_past_ttl(date, wall_now, ttl, self.clock_skew)
+        {
+            return Err(UpsertRejection::Expired);
+        }
+        if let Some(stored) = self.map.get(&record.id)
+            && let RecordDate::Dated(stored_date) = stored.date
+            && date < stored_date
+            && !self.is_expired(stored, now, wall_now)
+        {
+            return Err(UpsertRejection::OutOfOrder);
+        }
+        if let Some(tomb) = self.tombstones.get(&record.id)
+            && now.saturating_duration_since(tomb.deleted) < self.tombstone_ttl()
+        {
+            let before_delete = match tomb.record_date {
+                // Both dates come from the same node's clock, so compare them exactly.
+                Some(deleted_date) => date <= deleted_date,
+                // No dated record was removed: compare with this relay's clock, allowing for skew.
+                None => match chrono::Duration::from_std(self.clock_skew) {
+                    Ok(skew) => date < tomb.deleted_wall - skew,
+                    Err(_) => false,
+                },
+            };
+            if before_delete {
+                return Err(UpsertRejection::Deleted);
+            }
+        }
+        Ok(())
     }
 }
 
 impl DdbBackend for InMemoryDdbBackend {
-    fn upsert(&mut self, record: AdvertRecord) {
-        let received = (self.clock)();
-        self.map
-            .insert(record.id.clone(), StoredRecord { record, received });
+    fn upsert(&mut self, record: AdvertRecord) -> UpsertOutcome {
+        let now = (self.clock)();
+        let wall_now = (self.wall_clock)();
+        let date = RecordDate::of(&record);
+        let checked = match date {
+            RecordDate::Invalid => Err(UpsertRejection::InvalidDate),
+            RecordDate::Legacy if self.reject_legacy_dates => Err(UpsertRejection::Legacy),
+            RecordDate::Legacy => {
+                tracing::info!(
+                    "[InMemoryDdbBackend::upsert] accepting legacy advert date for id={}",
+                    record.id
+                );
+                Ok(())
+            }
+            RecordDate::Dated(d) => self.check_dated(&record, d, now, wall_now),
+        };
+        if let Err(reason) = checked {
+            tracing::warn!(
+                "[InMemoryDdbBackend::upsert] rejecting advert id={} date={}: {}",
+                record.id,
+                record.date,
+                reason
+            );
+            return UpsertOutcome::Rejected(reason);
+        }
+        if let RecordDate::Dated(_) = date
+            && let Some(stored) = self.map.get(&record.id)
+            && stored.record == record
+            && !self.is_expired(stored, now, wall_now)
+        {
+            return UpsertOutcome::Unchanged;
+        }
+        self.tombstones.remove(&record.id);
+        self.map.insert(
+            record.id.clone(),
+            StoredRecord {
+                record,
+                received: now,
+                date,
+            },
+        );
+        UpsertOutcome::Stored
     }
 
     fn delete(&mut self, id: &str) {
         let _ = self.map.remove(id);
     }
 
+    fn delete_with_tombstone(&mut self, id: &str) {
+        let removed = self.map.remove(id);
+        let record_date = match removed.map(|s| s.date) {
+            Some(RecordDate::Dated(date)) => Some(date),
+            _ => None,
+        };
+        self.tombstones.insert(
+            id.to_string(),
+            Tombstone {
+                deleted: (self.clock)(),
+                deleted_wall: (self.wall_clock)(),
+                record_date,
+            },
+        );
+    }
+
     fn lookup(&self, id: &str) -> Option<AdvertRecord> {
         let now = (self.clock)();
+        let wall_now = (self.wall_clock)();
         self.map
             .get(id)
-            .filter(|s| !self.is_expired(s, now))
+            .filter(|s| !self.is_expired(s, now, wall_now))
             .map(|s| s.record.clone())
     }
 
@@ -417,15 +636,19 @@ impl DdbBackend for InMemoryDdbBackend {
 
     fn sweep_expired(&mut self) -> Vec<String> {
         let now = (self.clock)();
+        let wall_now = (self.wall_clock)();
         let expired: Vec<String> = self
             .map
             .values()
-            .filter(|s| self.is_expired(s, now))
+            .filter(|s| self.is_expired(s, now, wall_now))
             .map(|s| s.record.id.clone())
             .collect();
         for id in &expired {
             self.map.remove(id);
         }
+        let tombstone_ttl = self.tombstone_ttl();
+        self.tombstones
+            .retain(|_, t| now.saturating_duration_since(t.deleted) < tombstone_ttl);
         expired
     }
 }

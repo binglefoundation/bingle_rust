@@ -79,6 +79,7 @@ pub fn make_start_options(
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     }
 }
 

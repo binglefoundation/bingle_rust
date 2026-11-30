@@ -166,7 +166,7 @@ pub fn test_ddb_upsert_relay_requires_blockchain_info() {
         Some(true),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
         &signing_key,
     );
 
@@ -216,7 +216,7 @@ pub fn test_ddb_upsert_relay_fails_on_blockchain_error() {
         Some(true),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
         &signing_key,
     );
 
@@ -254,7 +254,7 @@ pub fn test_ddb_upsert_non_relay_always_accepted() {
         Some(false),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
         &signing_key,
     );
 
@@ -304,7 +304,7 @@ pub fn test_evict_keeps_relay_when_blockchain_unreachable() {
         Some(true),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
     );
     engine.ddb_backend_upsert_for_tests(record);
 
@@ -342,7 +342,7 @@ fn record_with_endpoint6(
         Some(false),
         None,
         None,
-        "2025-01-01T00:00:00Z".into(),
+        bingle_core::ddb::advert_date_now(),
     )
     .with_endpoint6(Some(bingle_core::ddb::InetSocketAddress {
         host: host.to_string(),

@@ -291,6 +291,7 @@ pub fn engine_upserts_root_relays_into_backend() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let eng = Engine::new_with_dtls(
         &opts,

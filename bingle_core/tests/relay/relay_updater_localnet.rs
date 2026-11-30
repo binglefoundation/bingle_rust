@@ -134,6 +134,7 @@ fn relay_updater_localnet_e2e_matrix() {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let client1 = BingleApiImpl::new(&client1_opts);
     test_util::register_client_on_blockchain(
@@ -406,6 +407,7 @@ fn relay_start_options(
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     }
 }
 fn register_relay_static_endpoint(

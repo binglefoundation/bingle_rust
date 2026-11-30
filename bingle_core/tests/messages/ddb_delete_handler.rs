@@ -42,7 +42,7 @@ fn test_on_ddb_delete_resolve_auth() {
         None,
         None,
         None,
-        "2023-01-01T00:00:00Z".to_string(),
+        bingle_core::ddb::advert_date_now(),
     );
     let bob_record = AdvertRecord::new_unsigned(
         bob_id.clone(),
@@ -50,7 +50,7 @@ fn test_on_ddb_delete_resolve_auth() {
         None,
         None,
         None,
-        "2023-01-01T00:00:00Z".to_string(),
+        bingle_core::ddb::advert_date_now(),
     );
 
     backend.upsert(alice_record);
@@ -124,7 +124,8 @@ fn test_on_ddb_delete_resolve_auth() {
             None,
             None,
             None,
-            "2023-01-01T00:00:00Z".to_string(),
+            // Dated after the delete above, so its tombstone (#434) doesn't hold it off.
+            bingle_core::ddb::advert_date(chrono::Utc::now() + chrono::Duration::seconds(2)),
         );
         backend_arc.lock().unwrap().upsert(alice_record);
         ripple_count.store(0, Ordering::SeqCst);

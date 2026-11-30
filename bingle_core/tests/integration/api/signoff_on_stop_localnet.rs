@@ -136,6 +136,7 @@ fn run_signoff_on_stop_test(broken_nat: bool) {
         ip_family: Default::default(),
         stun_hosts: None,
         nat64_prefix: None,
+        reject_legacy_advert_dates: false,
     };
     let client = BingleApiImpl::new(&opts);
     client
