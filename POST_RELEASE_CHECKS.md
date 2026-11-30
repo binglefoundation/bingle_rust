@@ -38,3 +38,34 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 2 shows session restarts to relay A, and no `verified as ''`, no `unexpected EOF`, and no `ripple to relay ... failed` for relay A;
   - step 3 shows no `accept handshake timeout` from relay B.
 - **Then, for #564:** if it passes, close #564, or narrow it to fewer re-handshakes between servers if the MainNet gateway's handshake rate matters. If ripple failures to relay A remain, do #564's retry (part 3).
+
+### #487 the gateway alarms fire when emails stop, and clear
+
+- **Merged in:** the PR for #487; first ships in the next release. There is no TestNet gateway, so the check runs on the MainNet gateway (`bingle-gateway-relay-prod-1`, ca-central-1), after a roll has deployed the release to it. It stops the gateway for a few hours: messages sent meanwhile wait in the Sidewinder Mailbox and are emailed when it restarts.
+- **Needs:** signed in to the MainNet AWS account; an alarm address you can read; the gateway's cluster and service names (`aws cloudformation describe-stack-resource --stack-name bingle-gateway-relay-prod-1 --logical-resource-id Service --region ca-central-1`).
+- **Steps:**
+  1. Turn the alarms on with a full deploy (`SUPPORT_EMAIL.md`, *Alarms*), keeping the current `--to` and `--from`:
+
+         aws/deploy_gateway.sh --relay-stack relay-prod-1 --to <inbox> --from <verified address> --alarm-email <alarm address>
+
+  2. Click the confirmation link AWS Notifications sends to the alarm address. Then check the heartbeat is logged, within an hour of the deploy:
+
+         aws logs filter-log-events --log-group-name /bingle/gateway/bingle-gateway-relay-prod-1 --filter-pattern '"logclient: heartbeat"' --region ca-central-1 --query 'events[-3:].message' --output text
+
+  3. Stop the service, wait for the `no-heartbeat` alarm (2 to 3 hours after the last heartbeat), then start it again:
+
+         aws ecs update-service --cluster <cluster> --service <service> --desired-count 0 --region ca-central-1
+
+         aws ecs update-service --cluster <cluster> --service <service> --desired-count 1 --region ca-central-1
+
+  4. Pause SES sending for the account (it pauses every SES sender in the account's ca-central-1, so check nothing else sends from there first), send the gateway account a message from the app, and wait about 35 minutes; then resume sending:
+
+         aws sesv2 put-account-sending-attributes --no-sending-enabled --region ca-central-1
+
+         aws sesv2 put-account-sending-attributes --sending-enabled --region ca-central-1
+
+- **Passes when:**
+  - step 2 shows `logclient: heartbeat: listening, N message(s) delivered`;
+  - in step 3 the alarm address gets an ALARM email for `bingle-gateway-relay-prod-1-no-heartbeat`, and an OK email within about an hour of the restart;
+  - in step 4 it gets an ALARM email for `bingle-gateway-relay-prod-1-send-failing` about 30 minutes after the first `mailer: warning: could not send`, an OK email after sending resumes, and the queued message arrives in the inbox;
+  - no `mailer-error` or `restarting` alarm fires during the check.

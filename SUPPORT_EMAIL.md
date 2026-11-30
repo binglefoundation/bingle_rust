@@ -184,10 +184,43 @@ A MainNet release does this for you: list the gateway in the MainNet relay inven
 `GATEWAY=<gateway stack> <relay stack> <region>`, and `scripts/roll_relays.sh` deploys it onto the
 release after the relays (#489, `RELEASING.md`).
 
-To change `--to`, `--from` or `--spam-limit`, run a full deploy (without the phrase). The old task
+To change `--to`, `--from`, `--spam-limit` or `--alarm-email`, run a full deploy (without the phrase). The old task
 stops first, and `logclient` saves its state file on the way out, so nothing is lost or sent twice.
 While SES rejects sends (or is unreachable), messages wait in `/data/maildir/new/` and go out once
 it accepts them again.
+
+### Alarms
+
+A gateway that stops emailing is otherwise silent: a quiet inbox looks the same as a day with no
+reports. The stack can raise CloudWatch alarms for that (#487). They go to an address through
+Amazon Simple Notification Service (SNS), whose email doesn't go through SES, so an alarm still
+arrives when SES is what failed. Each alarm also emails when it clears.
+
+Turn them on with a full deploy:
+
+```bash
+aws/deploy_gateway.sh --relay-stack <relay stack> --to <inbox> --from <verified address> --alarm-email <alarm address>
+```
+
+AWS then emails the alarm address a confirmation link from AWS Notifications. **Click it**, or no
+alarm is delivered. A later full deploy keeps the alarm address unless given `--alarm-email` or
+`--no-alarms`, and a redeploy or a roll keeps it too. Without an alarm address the stack has no
+topic and no alarms.
+
+| Alarm | Fires when | Log line it counts | First thing to run |
+| --- | --- | --- | --- |
+| `<stack>-no-heartbeat` | no heartbeat for 2 hours: the task is stopped or restarting, `logclient` has lost its relay, or logging is broken | `logclient: heartbeat: listening, N message(s) delivered`, every hour while `logclient` is listening | `aws logs tail /bingle/gateway/<stack> --since 3h --region <region>` |
+| `<stack>-send-failing` | the mailer has failed to send for 30 minutes, for example SES paused, throttling or refusing the identity; the emails wait on the volume | `mailer: warning: could not send <file> (<reason>); will retry` | `aws logs filter-log-events --log-group-name /bingle/gateway/<stack> --filter-pattern '"mailer: warning"' --region <region> --query 'events[-5:].message'` |
+| `<stack>-mailer-error` | SES rejected an email for good (it is in `/data/maildir/failed/` and won't be sent), or the mailer couldn't start | `mailer: error: SES rejected <file> (<reason>); moved to failed/`, or a start-up `mailer: error: ...` | `aws logs filter-log-events --log-group-name /bingle/gateway/<stack> --filter-pattern '"mailer: error"' --region <region> --query 'events[-5:].message'` |
+| `<stack>-restarting` | `logclient` started more than 3 times in an hour: a restart loop, which the deployment circuit breaker stops but doesn't report | `Bingle CLI starting. Version: ...` | `aws ecs describe-services --cluster <cluster> --services <service> --region <region> --query 'services[0].events[:5]'` |
+
+The heartbeat alarm treats missing data as breaching, so it also fires while the service is
+stopped. It clears within about an hour of `logclient` listening again: the first heartbeat comes
+as soon as it listens.
+
+An end-to-end canary, a test message sent from another account and checked in the inbox, would
+also catch delivery problems after SES accepts the email (spam filtering, a full inbox). It is not
+part of the stack.
 
 ### Removing it
 

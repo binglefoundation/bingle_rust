@@ -1269,9 +1269,11 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
     // Shared with the engine callback and the poller: both deliver through the one client.
     let client = Arc::new(Mutex::new(client));
     let api = BingleApiImpl::new(&opts);
+    let heartbeat = Arc::new(Mutex::new(Heartbeat::new(HEARTBEAT_INTERVAL)));
 
     {
         let client_for_msg = client.clone();
+        let heartbeat_for_listening = heartbeat.clone();
         let listening_now = Arc::new(AtomicBool::new(false));
         api.access(|api_mut| {
             let on_message: Arc<OnMessageHandler> =
@@ -1287,6 +1289,9 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
                 Arc::new(move |listening, _nat_type, _nat6| {
                     if listening_now.swap(listening, Ordering::SeqCst) == listening {
                         return;
+                    }
+                    if let Ok(mut h) = heartbeat_for_listening.lock() {
+                        h.set_listening(listening);
                     }
                     if listening {
                         tracing::info!("logclient: listening for messages");
@@ -1317,6 +1322,8 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
         );
     }
 
+    spawn_heartbeat(heartbeat, client.clone(), stop_polling.clone());
+
     tracing::info!("logclient: receiving as '{}'", opts.handle);
 
     // Wait for SIGINT/SIGTERM. A second signal while shutting down exits immediately.
@@ -1341,6 +1348,37 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
     api.access(|api_mut| api_mut.stop());
     let delivered = save_for_shutdown(&client, &local, state_file.as_deref());
     tracing::info!("logclient: stopped after delivering {delivered} message(s)");
+}
+
+/// How long the heartbeat waits for the client lock, to read the delivered count, before it skips
+/// the beat (issue #487). A lock held that long means delivery is stuck, so no heartbeat is right.
+const HEARTBEAT_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Spawn the thread that logs the [`Heartbeat`] line while logclient is listening (issue #487),
+/// checking every second until `stop` is set.
+fn spawn_heartbeat(
+    heartbeat: Arc<Mutex<Heartbeat>>,
+    client: Arc<Mutex<LogClient>>,
+    stop: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            let due = heartbeat
+                .lock()
+                .map(|mut h| h.due(Instant::now()))
+                .unwrap_or(false);
+            if due {
+                match lock_within(&client, HEARTBEAT_LOCK_WAIT) {
+                    Some(c) => tracing::info!("{}", heartbeat_line(c.delivered())),
+                    None => warn!(
+                        "logclient: heartbeat skipped: the client lock was held for {:?}",
+                        HEARTBEAT_LOCK_WAIT
+                    ),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
 }
 
 /// How long shutdown waits for the client lock before saving without it (issue #481).
@@ -1480,8 +1518,8 @@ use bingle_cli::chat_state::ChatState;
 use bingle_cli::chat_state::RegisterError;
 use bingle_cli::checkrelays;
 use bingle_cli::logclient::{
-    JsonLinesSink, LogClient, MaildirSink, MessageSink, lock_within, parse_logclient_args,
-    with_client,
+    HEARTBEAT_INTERVAL, Heartbeat, JsonLinesSink, LogClient, MaildirSink, MessageSink,
+    heartbeat_line, lock_within, parse_logclient_args, with_client,
 };
 use bingle_cli::spam_limit::{SpamLimiter, SystemClock};
 use bingle_core::api::bingle_api::StartOptions;
