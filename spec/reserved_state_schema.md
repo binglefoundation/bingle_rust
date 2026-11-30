@@ -72,5 +72,15 @@ spent fee — for as long as they exist. Per Algorand mainnet MBR (uint = 28,500
 3. Populate the field in whatever method owns it; existing users already carry the MBR for the
    slot, so no additional funding step is needed.
 
+## Repurposed slots
+
+Both reserved local byte-slices are now in use, so any further per-account bytes field needs a box
+or a schema break. Free: local uint 2 (`rsvd_l_i0..1`), global uint 4, global byte-slice 4.
+
+| Key | Field | Written by | Issue |
+|-----|-------|------------|-------|
+| `rsvd_l_b1` | `sidewinder_endpoint`: the base64-wrapped Sidewinder node endpoint record | `register_sidewinder_endpoint` | #237 |
+| `rsvd_l_b0` | `static_endpoint6`: a relay's signed IPv6 static endpoint record, raw binary (see `bingle_core/src/blockchain/relay_endpoint6.rs`) | `register_endpoint6` (gated by `allow_static`; revoking it deletes the record; `migrate_local` doesn't copy it) | #500 |
+
 Do **not** change a reserved slot's type or exceed the reserved counts — either reintroduces a
 schema break and the full app-replacement migration this reservation exists to avoid.

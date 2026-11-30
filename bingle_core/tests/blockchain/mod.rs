@@ -50,6 +50,9 @@ pub mod static_endpoint_guard;
 #[path = "sidewinder_endpoint_test.rs"]
 pub mod sidewinder_endpoint_test;
 
+#[path = "relay_endpoint6.rs"]
+pub mod relay_endpoint6;
+
 #[path = "blockchain_ops_trait.rs"]
 pub mod blockchain_ops_trait;
 

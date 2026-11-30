@@ -16,6 +16,11 @@ pub mod account_status;
 /// byte-compatible with Sidewinder `sw-membership`'s `EndpointRecord` (issue #237).
 pub mod sidewinder_endpoint;
 
+/// A relay's signed IPv6 static endpoint record
+/// ([`SignedRelayEndpoint6`](crate::blockchain::relay_endpoint6::SignedRelayEndpoint6)), stored on
+/// chain beside its IPv4 CSV record (issue #500).
+pub mod relay_endpoint6;
+
 /// Checking and co-signing the registration service's unsigned registration and handle clash
 /// recovery groups (issue #344).
 pub mod registration_group;
