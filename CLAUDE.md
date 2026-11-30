@@ -9,9 +9,9 @@
 
 ## Security bugs
 
-- Track every security bug in a private bingle_admin issue: board status, milestone, attack details and the cross-repo plan. Never describe the attack in a public issue, pull request (PR) or commit message.
-- When a bug is in code that has shipped and users should be told, also open a draft security advisory in the affected public repo (Security → Advisories). Use its temporary private fork when the fix itself would reveal the bug, and publish the advisory with the release. Refer to it from the bingle_admin issue by its GHSA ID (GitHub Security Advisory).
-- Outside reports arrive through private vulnerability reporting (see `SECURITY.md`) as draft advisories. Open a bingle_admin issue to track each one, and keep the advisory as the thread with the reporter.
+- We track every security bug in a private issue: board status, milestone, attack details and the cross-repo plan. Never describe the attack in a public issue, pull request (PR) or commit message.
+- When a bug is in code that has shipped and users should be told, also open a draft security advisory in the affected public repo (Security → Advisories). Use its temporary private fork when the fix itself would reveal the bug, and publish the advisory with the release. Refer to it from the private issue by its GHSA ID (GitHub Security Advisory).
+- Outside reports arrive through private vulnerability reporting (see `SECURITY.md`) as draft advisories. Open a private issue to track each one, and keep the advisory as the thread with the reporter.
 
 ## Test structure (rust)
 
