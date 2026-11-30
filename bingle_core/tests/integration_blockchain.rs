@@ -34,6 +34,8 @@ pub mod deploy_app_and_asset_localnet;
 pub mod handle_lookup_partial;
 #[path = "integration/blockchain/migrate_local_localnet.rs"]
 pub mod migrate_local_localnet;
+#[path = "integration/blockchain/relay_endpoint6_discovery_localnet.rs"]
+pub mod relay_endpoint6_discovery_localnet;
 #[path = "integration/blockchain/relay_endpoint6_localnet.rs"]
 pub mod relay_endpoint6_localnet;
 #[path = "integration/blockchain/sidewinder_endpoint_localnet.rs"]

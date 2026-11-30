@@ -36,7 +36,6 @@ pub fn is_excluded_corner(candidate: SocketAddr, exclude: &[SocketAddr]) -> bool
 pub fn is_excluded_relay(relay: &RelayInfo, exclude: &[SocketAddr]) -> bool {
     is_excluded_corner(relay.address(), exclude)
         || relay
-            .advert_record
             .usable_endpoint6()
             .is_some_and(|endpoint6| is_excluded_corner(endpoint6, exclude))
 }

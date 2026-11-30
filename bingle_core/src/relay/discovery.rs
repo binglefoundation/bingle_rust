@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::relay::relay_finder::RelayInfo;
 
-use crate::blockchain::algo_bingle::{AccountsCache, AlgoBingle};
+use crate::blockchain::algo_bingle::{AccountsCache, AlgoBingle, StaticEndpointEntry};
 use algo_ops::{AlgoChainConfig, AlgoOps};
 use std::sync::Mutex;
 
@@ -32,20 +32,22 @@ pub fn indexer_discover_closure(
         );
 
         // Use the synchronous indexer call to ensure we block until results are ready
-        let closure_result = match algo_bingle_indexer.list_relay_endpoints_via_indexer_sync(app_id)
+        let closure_result = match algo_bingle_indexer
+            .list_relay_endpoint_entries_via_indexer_sync(app_id)
         {
             Ok(list) => {
+                // The IPv6 record is logged as its endpoint only; its signature would swamp the line.
                 tracing::info!(
                     "[discovery] indexer_discover_closure - indexer discovery returned list: {:?}",
-                    list
+                    list.iter()
+                        .map(|entry| (
+                            &entry.address,
+                            &entry.endpoint,
+                            entry.endpoint6.map(|record6| record6.endpoint)
+                        ))
+                        .collect::<Vec<_>>()
                 );
-                let mut out: Vec<RelayInfo> = Vec::new();
-                for (id, ep) in list {
-                    if let Some(record) = crate::ddb::AdvertRecord::deserialize_csv(id.clone(), &ep)
-                    {
-                        out.push(RelayInfo::root(record));
-                    }
-                }
+                let out = relay_infos_from_static_entries(list);
                 if out.is_empty() {
                     tracing::warn!(
                         "[discovery] indexer discovery returned empty static endpoints list"
@@ -77,4 +79,21 @@ pub fn indexer_discover_closure(
 
         closure_result
     })
+}
+
+/// Root relays from the static endpoint scan: each account's IPv4 CSV record becomes a root
+/// [`RelayInfo`], carrying its verified IPv6 static endpoint record (issue #500) as
+/// [`RelayInfo::endpoint6`]. An account whose CSV doesn't parse is skipped, as before; an IPv6
+/// record isn't grafted into the signed advert.
+pub fn relay_infos_from_static_entries(entries: Vec<StaticEndpointEntry>) -> Vec<RelayInfo> {
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let record = crate::ddb::AdvertRecord::deserialize_csv(entry.address, &entry.endpoint)?;
+            let endpoint6 = entry
+                .endpoint6
+                .map(|record6| std::net::SocketAddr::V6(record6.endpoint));
+            Some(RelayInfo::root(record).with_endpoint6(endpoint6))
+        })
+        .collect()
 }

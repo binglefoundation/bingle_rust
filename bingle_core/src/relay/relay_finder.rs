@@ -19,6 +19,9 @@ pub struct RelayInfo {
     pub state: Option<RelayState>, // Optional known state from RelayCheck
     pub ttl: Option<u64>,
     pub last_updated: Instant, // Time this entry was last created or updated
+    /// The relay's IPv6 static endpoint from its signed on-chain record (issue #500), verified when
+    /// discovery read it. Kept apart from `advert_record`, whose signature doesn't cover it.
+    pub endpoint6: Option<SocketAddr>,
 }
 
 impl RelayInfo {
@@ -49,6 +52,7 @@ impl RelayInfo {
             state,
             ttl,
             last_updated: Instant::now(),
+            endpoint6: None,
         }
     }
 
@@ -67,7 +71,26 @@ impl RelayInfo {
             state,
             ttl,
             last_updated: Instant::now(),
+            endpoint6: None,
         }
+    }
+
+    /// Set the IPv6 endpoint read from the relay's on-chain record, returning `self`.
+    pub fn with_endpoint6(mut self, endpoint6: Option<SocketAddr>) -> Self {
+        self.endpoint6 = endpoint6;
+        self
+    }
+
+    /// The relay's IPv6 endpoint as an address a peer may use: the on-chain record's (issue #500),
+    /// else the advert's own `endpoint6`. `None` when neither is usable (see
+    /// [`AdvertRecord::usable_endpoint6`]). Corner choice and exclusion read IPv6 through this.
+    pub fn usable_endpoint6(&self) -> Option<SocketAddr> {
+        self.endpoint6
+            .filter(|addr| match addr.ip() {
+                std::net::IpAddr::V6(v6) => crate::ddb::is_advertisable_ipv6(&v6),
+                std::net::IpAddr::V4(_) => false,
+            })
+            .or_else(|| self.advert_record.usable_endpoint6())
     }
 
     /// Refresh the `last_updated` timestamp to now, returning `self`.
@@ -328,7 +351,7 @@ impl RelayFinder {
                 .into_iter()
                 .filter(|r| {
                     crate::relay::corner_exclusion::is_excluded_relay(r, exclude)
-                        || (need_endpoint6 && r.advert_record.usable_endpoint6().is_none())
+                        || (need_endpoint6 && r.usable_endpoint6().is_none())
                 })
                 .map(|r| r.id().to_string())
                 .collect()

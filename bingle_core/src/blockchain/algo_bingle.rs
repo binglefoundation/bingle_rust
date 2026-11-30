@@ -66,6 +66,18 @@ pub struct AccountStanding {
     pub blocked: bool,
 }
 
+/// One account from the static endpoint scan: its address, its IPv4 static endpoint record (the
+/// six-field CSV), and its verified IPv6 static endpoint record if it has one (issue #500).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticEndpointEntry {
+    /// The account's address.
+    pub address: String,
+    /// The IPv4 static endpoint record, the six-field CSV `static_endpoint` + `static_endpoint_x`.
+    pub endpoint: String,
+    /// The IPv6 static endpoint record from `rsvd_l_b0`, when it decodes and verifies.
+    pub endpoint6: Option<SignedRelayEndpoint6>,
+}
+
 /// Lightweight helper around AlgoOps for calling the Bingle dApp.
 ///
 /// This module purposefully focuses only on building and submitting the minimal
@@ -1073,23 +1085,32 @@ impl AlgoBingle {
             Some(entries) => entries,
             None => return Ok(None),
         };
-        let Some(value) = kvs
+        Ok(Self::endpoint6_from_local_state(app_id, address, &kvs))
+    }
+
+    /// The IPv6 static endpoint record in an account's decoded local state (`rsvd_l_b0`), when it
+    /// decodes and its signature is by `address`'s key for `app_id`; `None` when the key is absent
+    /// or empty. An invalid record is ignored with one debug line, so a bad record can't fail the
+    /// read or the discovery scan it is part of.
+    pub fn endpoint6_from_local_state(
+        app_id: u64,
+        address: &str,
+        entries: &[(String, String)],
+    ) -> Option<SignedRelayEndpoint6> {
+        let value = entries
             .iter()
             .find(|(k, _)| k == "rsvd_l_b0")
             .map(|(_, v)| v.as_str())
-            .filter(|v| !v.is_empty())
-        else {
-            return Ok(None);
-        };
+            .filter(|v| !v.is_empty())?;
         let record = SignedRelayEndpoint6::from_state_value(value)
             .filter(|record| record.verify(app_id, address));
         if record.is_none() {
             tracing::debug!(
-                "[AlgoBingle::get_endpoint6] ignoring an invalid IPv6 endpoint record for {}",
+                "[AlgoBingle::endpoint6_from_local_state] ignoring an invalid IPv6 endpoint record for {}",
                 address
             );
         }
-        Ok(record)
+        record
     }
 
     /// Decide whether shutdown should clear the on-chain IPv6 static endpoint record: the IPv6
@@ -1245,11 +1266,15 @@ impl AlgoBingle {
         &self,
         app_id: u64,
     ) -> Result<Vec<(String, String)>> {
-        self.scan_static_endpoints_sync(
-            app_id,
-            "AlgoBingle::list_static_endpoints_via_indexer_sync",
-            |_| true,
-        )
+        Ok(self
+            .scan_static_endpoints_sync(
+                app_id,
+                "AlgoBingle::list_static_endpoints_via_indexer_sync",
+                |_| true,
+            )?
+            .into_iter()
+            .map(|entry| (entry.address, entry.endpoint))
+            .collect())
     }
 
     /// List `(address, static_endpoint)` pairs for the relays clients may use: accounts opted in
@@ -1267,6 +1292,24 @@ impl AlgoBingle {
         &self,
         app_id: u64,
     ) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .list_relay_endpoint_entries_via_indexer_sync(app_id)?
+            .into_iter()
+            .map(|entry| (entry.address, entry.endpoint))
+            .collect())
+    }
+
+    /// As [`AlgoBingle::list_relay_endpoints_via_indexer_sync`], with each relay's verified IPv6
+    /// static endpoint record (issue #500) where it has one. Relay discovery uses this; the IPv6
+    /// record comes from the same scan, so it costs no extra chain request.
+    ///
+    /// # Errors
+    ///
+    /// As for [`AlgoBingle::list_static_endpoints_via_indexer_sync`].
+    pub fn list_relay_endpoint_entries_via_indexer_sync(
+        &self,
+        app_id: u64,
+    ) -> Result<Vec<StaticEndpointEntry>> {
         self.scan_static_endpoints_sync(
             app_id,
             "AlgoBingle::list_relay_endpoints_via_indexer_sync",
@@ -1305,9 +1348,9 @@ impl AlgoBingle {
         app_id: u64,
         caller: &str,
         keep: impl Fn(&[(String, String)]) -> bool,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<StaticEndpointEntry>> {
         algo_log!("[{}] ops.config={:?}", caller, self.ops.config);
-        let mut results: Vec<(String, String)> = Vec::new();
+        let mut results: Vec<StaticEndpointEntry> = Vec::new();
         let indexer_query_result = self.indexer_query_opted_in_accounts_sync(
             app_id,
             QueryMode::Refresh,
@@ -1323,7 +1366,15 @@ impl AlgoBingle {
                 // `app_id`).
                 if let Some(endpoint) = Self::static_endpoint_from_local_state(&acct.local_state) {
                     if keep(&acct.local_state) {
-                        results.push((acct.address.clone(), endpoint));
+                        results.push(StaticEndpointEntry {
+                            endpoint6: Self::endpoint6_from_local_state(
+                                app_id,
+                                &acct.address,
+                                &acct.local_state,
+                            ),
+                            address: acct.address.clone(),
+                            endpoint,
+                        });
                     } else {
                         tracing::debug!(
                             "[{}] skipping {}: static endpoint set but not permitted",
