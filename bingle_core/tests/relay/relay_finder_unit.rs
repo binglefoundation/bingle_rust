@@ -145,3 +145,98 @@ pub fn select_indices_partitions_for_multiple_ids() {
         assert_eq!(alt, (idx + 1) % 4, "alt mismatch for id {}", id);
     }
 }
+
+mod usable_endpoint6 {
+    //! `RelayInfo::usable_endpoint6` (issue #500): the on-chain IPv6 record first, else the advert's
+    //! own `endpoint6`, and never an address a peer couldn't use.
+
+    use std::net::SocketAddr;
+
+    use crate::util::test_util::signed_root_relay;
+    use bingle_core::ddb::InetSocketAddress;
+
+    fn sa(text: &str) -> SocketAddr {
+        text.parse().expect("socket address")
+    }
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    pub fn the_on_chain_record_is_preferred_to_the_advert() {
+        let mut relay = signed_root_relay("R1", sa("198.51.100.1:9000"))
+            .with_endpoint6(Some(sa("[2001:db8:1::1]:9000")));
+        relay.advert_record = relay
+            .advert_record
+            .with_endpoint6(Some(InetSocketAddress::from(sa("[2001:db8:2::1]:9000"))));
+        assert_eq!(relay.usable_endpoint6(), Some(sa("[2001:db8:1::1]:9000")));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    pub fn the_advert_is_used_without_an_on_chain_record() {
+        let mut relay = signed_root_relay("R1", sa("198.51.100.1:9000"));
+        relay.advert_record = relay
+            .advert_record
+            .with_endpoint6(Some(InetSocketAddress::from(sa("[2001:db8:2::1]:9000"))));
+        assert_eq!(relay.usable_endpoint6(), Some(sa("[2001:db8:2::1]:9000")));
+        assert_eq!(
+            signed_root_relay("R2", sa("198.51.100.2:9000")).usable_endpoint6(),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    pub fn an_unusable_on_chain_address_is_ignored() {
+        for bad in ["[fd00::1]:9000", "[fe80::1]:9000", "198.51.100.9:9000"] {
+            let relay =
+                signed_root_relay("R1", sa("198.51.100.1:9000")).with_endpoint6(Some(sa(bad)));
+            assert_eq!(relay.usable_endpoint6(), None, "{bad}");
+        }
+    }
+}
+
+/// A relay-status refresh replaces the cache from the responding relay's rows, which carry only IPv4
+/// endpoints; each relay's IPv6 endpoint from its on-chain record must survive it (issue #500).
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_status_refresh_keeps_the_on_chain_endpoint6() {
+    let endpoint6: SocketAddr = "[2001:db8:7::1]:12346".parse().unwrap();
+    let discover = Arc::new(move || -> Vec<RelayInfo> {
+        vec![
+            test_util::signed_root_relay(
+                test_util::ADDRESS_SPEND,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
+            ),
+            test_util::signed_root_relay(
+                test_util::ADDRESS_RECEIVE,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12346),
+            )
+            .with_endpoint6(Some(endpoint6)),
+        ]
+    });
+    let api: Arc<dyn InnerBingleApi + Send + Sync> = Arc::new(MockApi);
+    let finder = RelayFinder::new(
+        to_weak_api_both(MockApiBoth::new_with_api_override(api)),
+        discover,
+    );
+    // Selecting a relay queries its status, which rebuilds the cache from the status rows.
+    let selected = finder
+        .find_root_relay(test_util::ADDRESS_SPEND)
+        .expect("other relay");
+    assert_eq!(selected.id(), test_util::ADDRESS_RECEIVE);
+    let relays = bingle_core::relay::relay_finder::RelayFinderTrait::list_all_relays(
+        &finder,
+        test_util::ADDRESS_SPEND,
+        true,
+    );
+    let receive = relays
+        .iter()
+        .find(|relay| relay.id() == test_util::ADDRESS_RECEIVE)
+        .expect("relay still cached");
+    assert_eq!(
+        receive.state,
+        Some(RelayState::Available),
+        "the status rows were applied"
+    );
+    assert_eq!(receive.endpoint6, Some(endpoint6));
+}

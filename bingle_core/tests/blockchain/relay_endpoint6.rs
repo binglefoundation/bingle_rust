@@ -220,3 +220,58 @@ pub fn shutdown_clears_only_the_record_this_process_registered() {
     assert!(!AlgoBingle::should_clear_endpoint6(Some(&ours), None));
     assert!(!AlgoBingle::should_clear_endpoint6(None, Some(&ours)));
 }
+
+/// Decoded local state holding `rsvd_l_b0` = `value` beside an IPv4 record, as the indexer scan and
+/// algod both return it.
+fn local_state(value: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "static_endpoint".to_string(),
+            "203.0.113.7:12121,T,,,2026-11-30T00:00:00Z,c2ln".to_string(),
+        ),
+        ("rsvd_l_b0".to_string(), value.to_string()),
+    ]
+}
+
+#[test]
+pub fn local_state_yields_a_record_signed_by_the_account_for_this_app() {
+    let state = local_state(&to_state_value(&signed().to_bytes()));
+    assert_eq!(
+        AlgoBingle::endpoint6_from_local_state(APP_ID, &address(&key(7)), &state),
+        Some(signed())
+    );
+}
+
+#[test]
+pub fn local_state_ignores_a_record_for_another_app_or_account() {
+    let state = local_state(&to_state_value(&signed().to_bytes()));
+    assert_eq!(
+        AlgoBingle::endpoint6_from_local_state(APP_ID + 1, &address(&key(7)), &state),
+        None,
+        "a record signed for another app"
+    );
+    assert_eq!(
+        AlgoBingle::endpoint6_from_local_state(APP_ID, &address(&key(8)), &state),
+        None,
+        "a record under an account that didn't sign it"
+    );
+}
+
+#[test]
+pub fn local_state_ignores_garbage_and_a_missing_or_empty_record() {
+    for value in ["0xzz", "0x81", "not hex", "", "0x"] {
+        assert_eq!(
+            AlgoBingle::endpoint6_from_local_state(APP_ID, &address(&key(7)), &local_state(value)),
+            None,
+            "value {value:?}"
+        );
+    }
+    let ipv4_only = vec![(
+        "static_endpoint".to_string(),
+        "203.0.113.7:12121,T,,,2026-11-30T00:00:00Z,c2ln".to_string(),
+    )];
+    assert_eq!(
+        AlgoBingle::endpoint6_from_local_state(APP_ID, &address(&key(7)), &ipv4_only),
+        None
+    );
+}

@@ -252,7 +252,7 @@ A relay's `endpoint6` counts as one of its endpoints for this check.
 ### IPv6 triangle test (#499)
 
 The test runs per address family. Relays accept a `checkingEndpoint` that is a global IPv6 address (link-local, unique local, multicast and unspecified addresses are dropped, as are hostnames).
-For an IPv6 `checkingEndpoint`, the relay picks only a corner that advertises a usable `endpoint6` in its advert record: advertising `endpoint6` is how a relay says it can send `RelayTriangleTest3` to an IPv6 address, so no separate capability field is needed.
+For an IPv6 `checkingEndpoint`, the relay picks only a corner that advertises a usable `endpoint6` in its advert record: advertising `endpoint6` is how a relay says it can send `RelayTriangleTest3` to an IPv6 address, so no separate capability field is needed. A root relay's `endpoint6` can also come from its signed IPv6 static endpoint record on chain (`rsvd_l_b0`, #500), which discovery reads and verifies beside its IPv4 record; that counts the same as the advert's, and is preferred when both are present.
 If no such corner exists, the relay answers `noCornerNode` as for IPv4. The first relay need not have IPv6 itself; it forwards `RelayTriangleTest2` to the corner as usual.
 The client side (sending the IPv6 test, and publishing `endpoint6` only after it succeeds) follows in later changes.
 

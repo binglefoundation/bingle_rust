@@ -74,7 +74,7 @@ impl RelayInfoCache {
         relays.retain(|relay| {
             relay.id() != my_id_norm
                 && !crate::relay::corner_exclusion::is_excluded_relay(relay, exclude)
-                && (!need_endpoint6 || relay.advert_record.usable_endpoint6().is_some())
+                && (!need_endpoint6 || relay.usable_endpoint6().is_some())
         });
         relays.sort_by(|left, right| left.id().cmp(right.id()));
         if let Some(relay) = relays.into_iter().next() {

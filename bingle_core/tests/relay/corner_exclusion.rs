@@ -158,3 +158,29 @@ pub fn cache_has_no_corner_when_every_relay_shares_a_seen_ip() {
         "no corner node rather than one the client's NAT may already admit"
     );
 }
+
+/// A relay whose IPv6 endpoint comes only from its on-chain record (issue #500), not its advert.
+fn relay_with_chain_endpoint6(id: &str, endpoint: &str, endpoint6: &str) -> RelayInfo {
+    signed_root_relay(id, sa(endpoint)).with_endpoint6(Some(sa(endpoint6)))
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv6_corner_can_come_from_the_on_chain_record_alone() {
+    let cache = RelayInfoCache::new(vec![
+        signed_root_relay("RID_A", sa("198.51.100.1:9000")),
+        relay_with_chain_endpoint6("RID_B", "198.51.100.2:9000", "[2001:db8:7::1]:9000"),
+    ]);
+    let corner = cache
+        .find_ipv6_corner_excluding("SELF", &[])
+        .expect("RID_B advertises IPv6 on chain");
+    assert_eq!(corner.id(), "RID_B");
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_relay_is_excluded_through_its_on_chain_endpoint6() {
+    let relay = relay_with_chain_endpoint6("RID_A", "198.51.100.1:9000", "[2001:db8:5:6::1]:9000");
+    assert!(is_excluded_relay(&relay, &[sa("[2001:db8:5:6::99]:4000")]));
+    assert!(!is_excluded_relay(&relay, &[sa("[2001:db8:5:7::1]:9000")]));
+}

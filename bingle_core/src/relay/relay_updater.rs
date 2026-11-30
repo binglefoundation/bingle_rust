@@ -549,6 +549,14 @@ impl RelayUpdater {
             return false;
         }
 
+        // A status row carries only the IPv4 endpoint. Keep each relay's IPv6 endpoint from its
+        // on-chain record (issue #500), which the cache got from discovery.
+        let known_endpoint6: std::collections::HashMap<String, std::net::SocketAddr> = self
+            .relay_info_cache
+            .list_all_relays(my_id_norm, true)
+            .into_iter()
+            .filter_map(|relay| Some((relay.id().to_string(), relay.endpoint6?)))
+            .collect();
         let mut updated = Vec::with_capacity(status.relay_ids.len());
         // the three vecs are the same length (checked above).
         let rows = status
@@ -576,11 +584,11 @@ impl RelayUpdater {
                 None,
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             );
-            updated.push(RelayInfo::root_with(
-                record,
-                Some(state),
-                Some(Self::ttl_for_state(state)),
-            ));
+            let endpoint6 = known_endpoint6.get(record.id.as_str()).copied();
+            updated.push(
+                RelayInfo::root_with(record, Some(state), Some(Self::ttl_for_state(state)))
+                    .with_endpoint6(endpoint6),
+            );
         }
 
         self.relay_info_cache.replace_relays(updated);
