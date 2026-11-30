@@ -90,3 +90,31 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 3 lists only nodes on earlier releases, such as the app before it picks up this release; neither relay, nor anything else rolled with them, appears;
   - step 4's message and reply both arrive.
 - **Later:** once the minimum supported app version includes this change, add `--reject-legacy-advert-dates` to the relays' start command in a separate change. Step 3 shows when no legacy adverts remain.
+
+### #500 a relay publishes and clears its IPv6 static endpoint
+
+- **Merged in:** PR_NUMBER_TBD (slice 3); first ships in the next release. The check runs on TestNet, after the release is rolled to the TestNet relays.
+- **Needs:** a TestNet relay on a dual-stack subnet (one whose `docker_start.sh` log shows `Detected external IPv6 address`), signed in to the TestNet Amazon Web Services (AWS) account; `curl`, `jq`, `base64` and `xxd`; a funded TestNet account file for `bingle_cli checkrelays`. TestNet app 771828003 already has the `register_endpoint6` contract method.
+- **Before MainNet:** MainNet app 3739092853 must get the contract update that adds `register_endpoint6` before this release is rolled to MainNet. Until then a MainNet relay with an IPv6 address fails its grouped registration, falls back to registering its IPv4 endpoint alone, and logs a warning, so it stays discoverable over IPv4 only.
+- **Steps:**
+  1. After the roll, find the relay's registration line in its log (log group `/bingle/relay/<stack>`):
+
+         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<stack> --start-time <roll start ms> --filter-pattern '"Registered static endpoints"' --query 'events[].message' --output text
+
+  2. Read the relay account's IPv6 record (`rsvd_l_b0`, base64 key `cnN2ZF9sX2Iw`) from the indexer:
+
+         curl -s "https://testnet-idx.4160.nodely.dev/v2/accounts/<relay address>?include-all=false" | jq -r '.account["apps-local-state"][] | select(.id==771828003) | .["key-value"][] | select(.key=="cnN2ZF9sX2Iw") | .value.bytes' | base64 -d | xxd | head -2
+
+  3. Check discovery reports it:
+
+         bingle_cli checkrelays --passphrase "<account passphrase>" --node-file nodely_staging_testnet_node.json --once
+
+  4. Stop the relay (scale its service to 0), wait a minute, run step 2 again, then scale it back to 1:
+
+         aws ecs update-service --region <region> --cluster <cluster> --service <service> --desired-count 0
+
+- **Passes when:**
+  - step 1 logs `Registered static endpoints` with the relay's IPv6 address and no `retrying with the IPv4 record alone`;
+  - step 2 prints a 91-byte record starting `81`, followed by the 16 bytes of the relay's IPv6 address and its port;
+  - step 3 shows the relay with `ipv6=[<its IPv6 address>]:<port>`;
+  - after the stop, step 2 prints nothing (the record is cleared), and the relay's log shows `Cleared static endpoints` with `IPv6 true`.

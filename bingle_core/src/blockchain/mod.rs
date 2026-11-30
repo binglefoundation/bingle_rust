@@ -21,6 +21,10 @@ pub mod sidewinder_endpoint;
 /// chain beside its IPv4 CSV record (issue #500).
 pub mod relay_endpoint6;
 
+/// A static relay's on-chain endpoint records over its lifetime: registered together at start in one
+/// atomic group, and cleared at shutdown only while still the relay's own (issue #500).
+pub mod relay_endpoint_lifecycle;
+
 /// Checking and co-signing the registration service's unsigned registration and handle clash
 /// recovery groups (issue #344).
 pub mod registration_group;

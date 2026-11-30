@@ -29,6 +29,9 @@ pub mod cli_ip_family_flag;
 #[path = "cli/auto_migrate_flag.rs"]
 pub mod cli_auto_migrate_flag;
 
+#[path = "cli/static_ip6_flag.rs"]
+pub mod cli_static_ip6_flag;
+
 #[path = "cli/node_file_ids.rs"]
 pub mod cli_node_file_ids;
 

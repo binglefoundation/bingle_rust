@@ -38,6 +38,8 @@ pub mod migrate_local_localnet;
 pub mod relay_endpoint6_discovery_localnet;
 #[path = "integration/blockchain/relay_endpoint6_localnet.rs"]
 pub mod relay_endpoint6_localnet;
+#[path = "integration/blockchain/relay_endpoint_lifecycle_localnet.rs"]
+pub mod relay_endpoint_lifecycle_localnet;
 #[path = "integration/blockchain/sidewinder_endpoint_localnet.rs"]
 pub mod sidewinder_endpoint_localnet;
 #[path = "integration/blockchain/unique_handle.rs"]

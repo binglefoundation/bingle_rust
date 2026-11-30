@@ -2,7 +2,7 @@ use crate::api::bingle_api::StartOptions;
 use crate::util::config_utils;
 use crate::util::logging::LogMode;
 use algo_ops::AlgoChainConfig;
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr};
 
 /// Parse command-line arguments into [`StartOptions`].
 ///
@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 ///  --passphrase <text>
 ///  --relay
 ///  --static-ip <ip:port>
+///  --static-ip6 <ipv6-addr>   (needs --static-ip, whose port it shares)
 ///  --stun-servers <list>
 ///  --stun-servers-file <file>
 ///  --ip-family <auto|v4|v6>
@@ -36,6 +37,7 @@ where
     let mut algo_passphrase: Option<String> = None;
     let mut am_relay = false;
     let mut static_ip: Option<SocketAddr> = None;
+    let mut static_ip6: Option<Ipv6Addr> = None;
     let mut stun_hosts: Option<Vec<String>> = None;
     let mut nat64_prefix: Option<String> = None;
     let mut algo_provider_config: Option<AlgoChainConfig> = None;
@@ -70,6 +72,13 @@ where
                     .parse()
                     .map_err(|e| format!("Invalid --static-ip '{}': {}", v, e))?;
                 static_ip = Some(addr);
+            }
+            "--static-ip6" => {
+                // Validated here; `bingle_cli run` reads it with args_static_ip6 (issue #500).
+                let v = it
+                    .next()
+                    .ok_or("--static-ip6 requires an <ipv6-addr> value")?;
+                static_ip6 = Some(parse_static_ip6(&v)?);
             }
             "--stun-servers" => {
                 let v = it.next().ok_or("--stun-servers requires a value")?;
@@ -180,6 +189,13 @@ where
     let handle =
         handle.ok_or("Missing handle: provide --handle <handle> or a positional <handle>")?;
 
+    if static_ip6.is_some() && static_ip.is_none() {
+        return Err(
+            "--static-ip6 requires --static-ip: the IPv6 static endpoint shares its port"
+                .to_string(),
+        );
+    }
+
     // A node file and a flag that disagree on an id is the user's error: report it (#315) rather
     // than dropping the ids and failing later on the first thing that needs one.
     config_utils::check_node_and_cli_ids(node_app_id, node_asset_id, cli_app_id, cli_asset_id)?;
@@ -216,6 +232,45 @@ where
         nat64_prefix,
         reject_legacy_advert_dates,
     })
+}
+
+/// Parse a `--static-ip6` value: an IPv6 address a relay may advertise (see
+/// [`is_advertisable_ipv6`](crate::ddb::is_advertisable_ipv6)), without brackets or port (the
+/// relay publishes it on its `--static-ip` port).
+pub fn parse_static_ip6(value: &str) -> Result<Ipv6Addr, String> {
+    let ip: Ipv6Addr = value.parse().map_err(|e| {
+        format!(
+            "Invalid --static-ip6 '{}': {} (expected an IPv6 address)",
+            value, e
+        )
+    })?;
+    if !crate::ddb::is_advertisable_ipv6(&ip) {
+        return Err(format!(
+            "Invalid --static-ip6 '{}': not a global IPv6 address (link-local, unique local, multicast, IPv4-mapped and unspecified addresses can't be advertised)",
+            value
+        ));
+    }
+    Ok(ip)
+}
+
+/// The `--static-ip6 <ipv6-addr>` value in the CLI args, if present (issue #500): the relay's
+/// IPv6 static endpoint address, which it publishes on chain beside its `--static-ip` endpoint.
+///
+/// Kept out of `StartOptions`, like [`args_request_auto_migrate`], since only `bingle_cli run`'s
+/// on-chain registration uses it. [`parse_start_options_from_args`] validates it too, so a bad
+/// value fails the parse with the same error.
+pub fn args_static_ip6(args: &[String]) -> Result<Option<Ipv6Addr>, String> {
+    let mut found = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--static-ip6" {
+            let v = it
+                .next()
+                .ok_or("--static-ip6 requires an <ipv6-addr> value")?;
+            found = Some(parse_static_ip6(v)?);
+        }
+    }
+    Ok(found)
 }
 
 /// True if `--auto-migrate` is present in the CLI args.
