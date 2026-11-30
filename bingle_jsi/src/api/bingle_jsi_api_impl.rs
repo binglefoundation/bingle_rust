@@ -886,7 +886,7 @@ impl BingleJsiApiImpl {
         tracing::info!(
             "[BingleJsiApiImpl][init handler] Received message from {}: {}",
             sender_handle,
-            message
+            bingle_core::util::logging::LogMessage(&message)
         );
         // Hearing from a peer means it is online: end any offline window so the next send to it
         // is attempted direct (issue #278).

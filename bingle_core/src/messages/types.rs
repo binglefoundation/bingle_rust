@@ -6,7 +6,8 @@ use std::collections::HashSet;
 pub use crate::ddb::{AdvertRecord, InetSocketAddress};
 
 // Core message enum representing all known classes we currently model from the OpenAPI
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// `Debug` is in `log_message`: it leaves out what the user wrote (issue #558).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Message {
     PlainText(PlainTextMessage),
@@ -19,7 +20,8 @@ pub enum Message {
     Unknown(serde_json::Value),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// `Debug` is in `log_message`: it leaves out what the user wrote (issue #558).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlainTextMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -565,7 +567,8 @@ pub enum PingMessage {
     Response(PingResponse),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// `Debug` is in `log_message`: it leaves out what the user wrote (issue #558).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PingPing {
     pub app: String, // must be "ping"
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -582,7 +585,8 @@ pub struct PingPing {
     pub data: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// `Debug` is in `log_message`: it leaves out what the user wrote (issue #558).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct PingResponse {
     pub app: String, // must be "ping"
     #[serde(rename = "verifiedId")]

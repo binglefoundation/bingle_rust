@@ -512,7 +512,7 @@ impl BingleApiImpl {
         tracing::info!(
             "[BingleApiImpl::send_over_dtls][enter] nsk={:?}, message={:?}",
             nsk,
-            message
+            crate::messages::LogMessage(&message)
         );
         // Guard: reject incomplete relay endpoints (missing channel); fully-configured
         // relay endpoints (with channel+address) are handled by the TURN layer in DTLS.
@@ -845,7 +845,7 @@ impl BingleApi for BingleApiImpl {
                         "[BingleApiImpl::start][sender_cb] nsk={} uid={} msg={}",
                         nsk,
                         uid,
-                        msg
+                        crate::messages::LogMessage(&msg)
                     );
                     let progress_cb = Arc::new(|percent: u8, message: String| {
                         tracing::info!(
@@ -884,7 +884,7 @@ impl BingleApi for BingleApiImpl {
                     "[BingleApiImpl::start][engine set send] nsk={} uid={} msg={}",
                     nsk,
                     uid,
-                    msg
+                    crate::messages::LogMessage(&msg)
                 );
                 let progress_cb = Arc::new(|percent: u8, message: String| {
                     tracing::info!(
@@ -1112,7 +1112,7 @@ impl BingleApi for BingleApiImpl {
             themes::API,
             "[BingleApiImpl::send_message_to_id][enter] user_id={} msg={} progress={}",
             user_id,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some()
         );
         if let Some(cb) = progress.as_ref() {
@@ -1207,7 +1207,7 @@ impl BingleApi for BingleApiImpl {
             themes::API,
             "[BingleApiImpl::send_message_to_handle][enter] handle={} msg={} progress={}",
             handle,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some()
         );
         let user_id_opt = match self.handle_lookup(handle) {
@@ -1276,7 +1276,7 @@ impl BingleApi for BingleApiImpl {
             "[BingleApiImpl::send_message_to_network][enter] nsk={} user_id={} msg={} progress={}",
             network_source_key,
             user_id,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some()
         );
         if let Some(cb) = progress.as_ref() {
@@ -1400,7 +1400,7 @@ impl BingleApi for BingleApiImpl {
             tracing::info!(
                 "[BingleApiImpl::send_message_to_network] send_over_dtls {:?}, {}",
                 effective_nsk,
-                message
+                crate::messages::LogMessage(&message)
             );
             self.send_over_dtls(&effective_nsk, user_id, message)
         } else {
@@ -1433,7 +1433,7 @@ impl BingleApi for BingleApiImpl {
         tracing::info!(
             "[BingleApiImpl::send_message_to_id_with_response][enter] user_id={} msg={} progress={}",
             user_id,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some()
         );
         // 1) Use the Engine-bound DDB client to resolve the destination NetworkSourceKey
@@ -1450,7 +1450,7 @@ impl BingleApi for BingleApiImpl {
         let res = self.send_message_to_network_with_response(&nsk, user_id, message, progress);
         tracing::info!(
             "[BingleApiImpl::send_message_to_id_with_response][exit] result={:?}",
-            res.as_ref().ok()
+            res.as_ref().ok().map(crate::messages::LogMessage)
         );
         res
     }
@@ -1464,7 +1464,7 @@ impl BingleApi for BingleApiImpl {
         tracing::info!(
             "[BingleApiImpl::send_message_to_handle_with_response][enter] handle={} msg={} progress={}",
             handle,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some()
         );
         let user_id = self
@@ -1476,7 +1476,7 @@ impl BingleApi for BingleApiImpl {
         let res = self.send_message_to_id_with_response(&user_id, message, progress);
         tracing::info!(
             "[BingleApiImpl::send_message_to_handle_with_response][exit] result={:?}",
-            res.as_ref().ok()
+            res.as_ref().ok().map(crate::messages::LogMessage)
         );
         res
     }
@@ -1513,7 +1513,7 @@ impl BingleApi for BingleApiImpl {
             "[BingleApiImpl::send_message_to_network_with_response][enter] nsk={} user_id={} msg={} progress={} timeout={:?}",
             network_source_key,
             user_id,
-            message,
+            crate::messages::LogMessage(&message),
             progress.is_some(),
             timeout
         );
@@ -1592,7 +1592,7 @@ impl BingleApi for BingleApiImpl {
                 "[BingleApiImpl::send_message_to_network_with_response][exit] nsk={} user_id={} msg={} Err({})",
                 network_source_key,
                 user_id,
-                msg_with_tag.clone(),
+                crate::messages::LogMessage(&msg_with_tag),
                 err
             );
             #[allow(unused)]
@@ -1669,7 +1669,7 @@ impl BingleApiImpl {
             "[BingleApiImpl::handle_incoming_network_message][enter] sender={} handle={} msg={}",
             sender,
             sender_handle,
-            message
+            crate::messages::LogMessage(&message)
         );
         #[allow(unused)]
         {}

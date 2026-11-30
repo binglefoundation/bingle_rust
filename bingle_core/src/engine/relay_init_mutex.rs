@@ -75,7 +75,7 @@ pub(super) fn build(
                     dest_id,
                     over_connection,
                     my_id_for_send,
-                    json_val
+                    crate::messages::LogMessage(&json_val)
                 );
             }
             ok

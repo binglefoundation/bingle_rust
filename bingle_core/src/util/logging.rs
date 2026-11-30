@@ -1,3 +1,5 @@
+pub use crate::messages::log_message::LogMessage;
+
 use std::fmt;
 use std::sync::OnceLock;
 use tracing::span::{Attributes, Id};

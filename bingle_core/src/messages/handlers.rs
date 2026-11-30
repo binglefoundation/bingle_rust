@@ -408,8 +408,8 @@ pub trait MessageHandler {
         }
         // Fallback to logging if no on_message callback is installed
         tracing::warn!(
-            "[MessageHandler::on_plain_text] No callback set up {}",
-            serde_json::to_string(&json).unwrap_or_else(|_| "<unprintable>".into())
+            "[MessageHandler::on_plain_text] No callback set up {:?}",
+            msg
         );
     }
 
@@ -460,7 +460,7 @@ pub trait MessageHandler {
             .to_string();
         tracing::info!(
             "[handlers::on_ping_ping] sending response {:?} to {:?}",
-            json_val,
+            crate::messages::LogMessage(&json_val),
             nsk
         );
         let ok = sender(&nsk, &user_id, json_val);
@@ -691,7 +691,7 @@ pub trait MessageHandler {
         tracing::info!(
             "[handlers::on_relay_check] Sending CheckResponse to {}: {}",
             user_id,
-            json_val
+            crate::messages::LogMessage(&json_val)
         );
         let _ok = sender(&nsk, &user_id, json_val);
     }
@@ -880,16 +880,15 @@ pub trait MessageHandler {
             }
             return;
         }
-        tracing::info!("[UNIMPLEMENTED] Unknown message: {}", raw);
+        tracing::info!(
+            "[UNIMPLEMENTED] Unknown message: {}",
+            crate::messages::LogMessage(raw)
+        );
     }
 
     // Default unimplemented handler: prints the message JSON
     fn on_unimplemented(&self, msg: &Message) {
-        tracing::warn!(
-            "[on_unimplemented] {}",
-            serde_json::to_string(&crate::messages::marshal::to_json_value(msg))
-                .unwrap_or_else(|_| "<unprintable>".into())
-        );
+        tracing::warn!("[on_unimplemented] {:?}", msg);
     }
 }
 

@@ -665,14 +665,14 @@ impl Router {
                 let outbound_responses = Self::dispatch_message(&handler, api, &msg, &from);
                 for outbound in outbound_responses {
                     tracing::info!(
-                        "[router::route_with_network] sending outbound response: {:?}",
-                        outbound
+                        "[router::route_with_network] sending outbound response: {}",
+                        crate::messages::LogMessage(&outbound)
                     );
                     let outbound2 = outbound.clone();
                     from.router.send_outbound_response(&from, outbound);
                     tracing::info!(
-                        "[router::route_with_network] sent outbound response: {:?}",
-                        outbound2
+                        "[router::route_with_network] sent outbound response: {}",
+                        crate::messages::LogMessage(&outbound2)
                     );
                 }
             })
