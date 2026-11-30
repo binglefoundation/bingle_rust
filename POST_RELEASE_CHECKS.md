@@ -93,7 +93,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #500 a relay publishes and clears its IPv6 static endpoint
 
-- **Merged in:** PR_NUMBER_TBD (slice 3); first ships in the next release. The check runs on TestNet, after the release is rolled to the TestNet relays.
+- **Merged in:** #576 (slice 3); first ships in the next release. The check runs on TestNet, after the release is rolled to the TestNet relays.
 - **Needs:** a TestNet relay on a dual-stack subnet (one whose `docker_start.sh` log shows `Detected external IPv6 address`), signed in to the TestNet Amazon Web Services (AWS) account; `curl`, `jq`, `base64` and `xxd`; a funded TestNet account file for `bingle_cli checkrelays`. TestNet app 771828003 already has the `register_endpoint6` contract method.
 - **Before MainNet:** MainNet app 3739092853 must get the contract update that adds `register_endpoint6` before this release is rolled to MainNet. Until then a MainNet relay with an IPv6 address fails its grouped registration, falls back to registering its IPv4 endpoint alone, and logs a warning, so it stays discoverable over IPv4 only.
 - **Steps:**
