@@ -84,6 +84,11 @@ impl ExpectedPeerIds {
         }
     }
 
+    /// Whether an id is expected at `key`.
+    pub(crate) fn is_expected(&self, key: &NetworkEndpointKey) -> bool {
+        self.ids.lock().is_ok_and(|m| m.contains_key(key))
+    }
+
     /// Fail when an id is expected at `key` and `verified` (the session's verified id) isn't it.
     pub(crate) fn check(
         &self,
