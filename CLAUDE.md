@@ -7,6 +7,12 @@
 - Do not reference (in a link) the bingle_admin repository, the bingle_notify repository or the user richdrich, you can reference by name here.
 - When creating a sub-issue (child of an epic or parent issue), set its milestone to match the parent issue's milestone.
 
+## Security bugs
+
+- We track every security bug in a private issue: board status, milestone, attack details and the cross-repo plan. Never describe the attack in a public issue, pull request (PR) or commit message.
+- When a bug is in code that has shipped and users should be told, also open a draft security advisory in the affected public repo (Security → Advisories). Use its temporary private fork when the fix itself would reveal the bug, and publish the advisory with the release. Refer to it from the private issue by its GHSA ID (GitHub Security Advisory).
+- Outside reports arrive through private vulnerability reporting (see `SECURITY.md`) as draft advisories. Open a private issue to track each one, and keep the advisory as the thread with the reporter.
+
 ## Test structure (rust)
 
 - Put Rust unit and integration tests in the `tests` directory, in a subfolder matching the `src` subfolder (e.g. tests for `src/api` go in `tests/api`).
