@@ -44,6 +44,20 @@
 2. Ensure `tests`, `bingle_jsi`, `bingle_local`, `bingle_cli`, and `bingle_webserver` trees all compile.
 3. Ensure `scripts/run_quality_checks.sh --strict` passes.
 
+## Dependency updates
+
+Dependabot security updates open PRs that bump a single package. Continuous integration (CI) doesn't cover two kinds of bump, so check these before merging one, whether Dependabot or a person made it.
+
+- **Native code in the bingle_jsi tree** (for example `aws-lc-sys`, `aws-lc-rs`, `ring`, `openssl-sys`, or any crate that compiles C): CI never builds for iOS or Android; the native builds first run in `deploy.yml` at release. Cross-compile bingle_jsi for both, which runs the C build scripts (about 6 minutes each from cold):
+  - iOS: `cargo check -p bingle_jsi --lib --target aarch64-apple-ios`
+  - Android: `NB=$(ls -d ~/Library/Android/sdk/ndk/* | sort -V | tail -1)/toolchains/llvm/prebuilt/darwin-x86_64/bin; PATH="$NB:$PATH" CC_aarch64_linux_android=aarch64-linux-android21-clang AR_aarch64_linux_android=$NB/llvm-ar CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NB/aarch64-linux-android21-clang cargo check -p bingle_jsi --lib --target aarch64-linux-android`
+  - If the full native build or its build-path leak scan then fails at release, look at that bump first.
+- **`dapp_projects/poetry.lock`**: the lockfile includes the puya compiler, so a bump can change the DApp's compiled TEAL, which CI doesn't compare. In `dapp_projects`, compile with the PR's lockfile and with `staging`'s, and check the outputs are identical:
+  1. `poetry install --sync && poetry run algokit --no-color compile python smart_contracts/bingle_dapp/contract.py --out-dir "$PWD/tmp/teal_new" && poetry run pytest -q tests`
+  2. `git show origin/staging:dapp_projects/poetry.lock > poetry.lock && poetry install --sync && poetry run algokit --no-color compile python smart_contracts/bingle_dapp/contract.py --out-dir "$PWD/tmp/teal_old"; git checkout poetry.lock && poetry install --sync`
+  3. `diff -r tmp/teal_old tmp/teal_new && echo identical`
+  - If the TEAL differs, the PR changes the contract: treat it as a DApp change and run the localnet integration suite before merging.
+
 ## Post-release checks
 
 - When a PR leaves a check that can only run after a release (on a device, in the app, or on MainNet), add an entry to `POST_RELEASE_CHECKS.md` in the same PR, and write "Part of #N" so the issue stays open.
