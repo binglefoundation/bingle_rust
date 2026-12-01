@@ -63,6 +63,7 @@ fn config(local: Option<String>, ids: Option<(u64, u64)>) -> BingleJsiConfig {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     }
 }
 

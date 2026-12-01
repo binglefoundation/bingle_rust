@@ -75,7 +75,8 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   reachability counts as `Open`, and publish its IPv6 address as `endpoint6` in its advert once the
   test passes (withdrawn when a later test fails or the IPv6 mapping changes; global unicast
   addresses only). Off by default, so no `endpoint6` is published; it is sent only to a relay that
-  advertises an IPv6 endpoint. Enabling it by default is tracked in #587.
+  advertises an IPv6 endpoint. Enabling it by default is tracked in #587. The app turns it on
+  with the `ipv6_triangle_test` key in its `react-native-bingle-jsi` configuration.
 - `--store-forward <both|send|receive|none>` — enable store-and-forward via the Sidewinder Mailbox
   (default `none`). `send` posts a message to the recipient's Mailbox when direct delivery gives up;
   `receive` polls your own Mailbox for messages left while you were offline; `both` does both. See

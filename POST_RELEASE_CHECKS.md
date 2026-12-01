@@ -79,6 +79,27 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **If step 4 shows `No external IPv6 address`:** the instance had not configured the address when the task started. Follow `DEVELOPER.md`, "IPv6 (dual stack)", EC2 mode: check the address with `aws ssm send-command`, restart the relay with `--force-new-deployment`, and report the timing on #502 (`IPV6_SETTLE_SECONDS` may need raising).
 - **MainNet:** on the first MainNet roll of the release, check each ec2 relay's output the same way (step 3) and its log (step 4). MainNet app 3739092853 needs `register_endpoint6` first (see #500 below), or the relay registers its IPv4 endpoint alone.
 
+### #587 a client with the IPv6 triangle test on gets an IPv6 result on TestNet
+
+- **Merged in:** the PR adding the `ipv6_triangle_test` app bridge key; first ships in the next release. The client code is in staging since #589, and the TestNet relays already run the relay side (#569) and publish IPv6 records (#500), so no relay roll is needed.
+- **Needs:** a `bingle_cli` built from the release, and a funded, registered TestNet account file (for example `SIDEWINDER_E2E_A.json`); one machine on a network with native IPv6 and no IPv6 NAT (most home broadband and mobile hotspots), and one on an IPv4-only network. The app check also needs an app build with `ipv6_triangle_test: true` in its bridge configuration.
+- **Steps:**
+  1. On the native IPv6 network, run the client for two minutes with the test on:
+
+         bingle_cli run --handle <handle> --passphrase "<account passphrase>" --node-file nodely_staging_testnet_node.json --ipv6-triangle-test --log-info 2>&1 | tee tmp/ipv6_triangle.log
+
+  2. Look for the IPv6 test's result and the advert re-publish:
+
+         grep -E "IPv6 triangle|endpoint6" tmp/ipv6_triangle.log
+
+  3. Repeat steps 1 and 2 on the IPv4-only network.
+  4. In the app build, repeat step 1's check on a native IPv6 network using a Debug build's log (Xcode or Metro).
+- **Passes when:**
+  - on the native IPv6 network, the log shows `IPv6 triangle: TriangleTest1 for [<its IPv6 address>]:<port> sent`, then `TriangleTest3 from [<corner IPv6>]:<port> reached ...; Succeeded`, then `advert re-published with endpoint6 Some([<its IPv6 address>]:<port>)`;
+  - on the IPv4-only network, no `TriangleTest1` is sent over IPv6 and no `endpoint6` is published;
+  - neither run shows `invalid responseTag`, and the IPv4 result (`FullCone`, `Restricted` and so on) is the same as without the flag;
+  - the app shows the same lines as step 2 on the native IPv6 network.
+
 ### #500 a relay publishes and clears its IPv6 static endpoint
 
 - **Merged in:** #576 (slice 3); first ships in the next release. The check runs on TestNet, after the release is rolled to the TestNet relays.

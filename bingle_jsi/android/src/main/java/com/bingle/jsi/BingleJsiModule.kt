@@ -72,7 +72,8 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
                     keyStorage = config.tryGetString("key_storage"),
                     encryptState = config.tryGetBoolean("encrypt_state"),
                     enableGlobalBlock = config.tryGetBoolean("enable_global_block"),
-                    ipFamily = config.tryGetString("ip_family")
+                    ipFamily = config.tryGetString("ip_family"),
+                    ipv6TriangleTest = config.tryGetBoolean("ipv6_triangle_test")
                 )
                 // Initialize the platform TLS verifier before any HTTPS to an Algorand node (#135).
                 BingleJsiTls.ensureInitialized(reactApplicationContext)

@@ -121,7 +121,8 @@ class BingleJsiBridge: RCTEventEmitter {
                     keyStorage: config["key_storage"] as? String,
                     encryptState: config["encrypt_state"] as? Bool,
                     enableGlobalBlock: config["enable_global_block"] as? Bool,
-                    ipFamily: config["ip_family"] as? String
+                    ipFamily: config["ip_family"] as? String,
+                    ipv6TriangleTest: config["ipv6_triangle_test"] as? Bool
                 )
                 let api = try createBingleApi(config: jsiConfig)
                 // A second initialize on this module replaces its engine: stop the old one (#455).
