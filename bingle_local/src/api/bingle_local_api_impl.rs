@@ -2,8 +2,8 @@
 //! [`LocalApiConfig`].
 
 use crate::api::notify::{
-    AlertPoster, RegisterPoster, build_fresh_register_request, encode_apns_token,
-    post_giveup_alerts,
+    AlertPoster, AlertRunner, RecipientLookup, RegisterPoster, build_fresh_register_request,
+    encode_apns_token, post_giveup_alerts,
 };
 use crate::api::sidewinder::MailboxConfig;
 use crate::api::{
@@ -350,6 +350,22 @@ impl BingleApiLocalImpl {
         }
     }
 
+    /// Override how the give-up nudge finds a recipient's address, and where it runs (issue #590).
+    /// Intended for tests, which need no chain and observe the `/alert` at once.
+    #[doc(hidden)]
+    pub fn set_alert_seams_for_tests(
+        &self,
+        lookup: Arc<dyn RecipientLookup>,
+        runner: Arc<dyn AlertRunner>,
+    ) {
+        if let Ok(mut guard) = self.recipient_lookup.write() {
+            *guard = lookup;
+        }
+        if let Ok(mut guard) = self.alert_runner.write() {
+            *guard = runner;
+        }
+    }
+
     /// The account's registered handle as recorded in local state (memoized once the account is
     /// ACTIVE, and restored by [`load`](BingleLocalApi::load)), or `None` if unknown. Reads the
     /// in-memory memo only — no blockchain access. Used by the `bingle_cli chat` state-file bridge
@@ -474,10 +490,10 @@ impl BingleApiLocalImpl {
     /// ([`nudge_recipients`](Self::nudge_recipients)) decides which recipients are due one.
     ///
     /// Gated on `notify_on_giveup` and a configured `notify_gateway_url`; when either is off this is
-    /// a no-op and sending behaves exactly as before. Resolves the local (sender) handle and the
-    /// active keypair, then delegates the per-recipient sign-and-post to
+    /// a no-op and sending behaves exactly as before. Binds the active keypair, then hands the
+    /// per-recipient lookup, signing and posting to
     /// [`post_giveup_alerts`](crate::api::notify::post_giveup_alerts). Never blocks or fails
-    /// delivery: a missing handle, signing failure, or transport error is logged and swallowed.
+    /// delivery: a failed lookup, signing failure, or transport error is logged and swallowed.
     fn notify_giveup(&self, recipient_handles: &[String]) {
         if !self.config().notify_on_giveup {
             return;
@@ -489,19 +505,8 @@ impl BingleApiLocalImpl {
             return;
         }
 
-        // The envelope issuer is the local (sender) handle. Use the cached handle so this needs no
-        // live blockchain read; if none is known we cannot sign a valid envelope, so skip.
-        let iss = match self.sender_handle() {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::warn!(
-                    "[notify_giveup] no local handle to sign alert ({}); skipping nudge",
-                    e
-                );
-                return;
-            }
-        };
-        // Bind the signer to the active keypair (no network). Without it we cannot sign; skip.
+        // Bind the signer to the active keypair (no network), whose address the alert is issued by.
+        // Without it we cannot sign; skip.
         let ops = match self.get_algo_ops() {
             Ok(o) => o,
             Err(e) => {
@@ -513,12 +518,22 @@ impl BingleApiLocalImpl {
             }
         };
 
+        let seams = (
+            self.recipient_lookup.read().map(|g| g.clone()),
+            self.alert_runner.read().map(|g| g.clone()),
+        );
+        let (Ok(lookup), Ok(runner)) = seams else {
+            tracing::error!("[notify_giveup] failed to lock the alert seams; skipping nudge");
+            return;
+        };
+        let bgl = AlgoBingle::new(ops, self.config().app_id, self.config().asset_id);
         post_giveup_alerts(
-            self.alert_poster().as_ref(),
-            &gateway_url,
-            &ops,
-            &iss,
-            recipient_handles,
+            runner.as_ref(),
+            lookup,
+            self.alert_poster(),
+            gateway_url,
+            bgl,
+            recipient_handles.to_vec(),
         );
     }
 
@@ -1454,18 +1469,18 @@ impl BingleLocalApi for BingleApiLocalImpl {
         };
         let env = self.config().notify_env.clone();
 
-        // The envelope issuer is the local handle; the signer binds to the active keypair (no
-        // network). Either missing means we cannot produce a valid envelope.
-        let iss = self.sender_handle()?;
+        // The envelope issuer is the active keypair's account (no network).
+        // The gateway refuses an account without a handle, so wait for one.
+        let handle = self.sender_handle()?;
         let ops = self.get_algo_ops()?;
 
         // No topic yet: the config has no field for it, so the gateway pushes to its default topic.
         // The RN app registers through bingle_jsi instead, which takes the topic (#372, #392).
-        let req = build_fresh_register_request(&ops, &iss, &token_hex, &env, None)?;
+        let req = build_fresh_register_request(&ops, &token_hex, &env, None)?;
 
         tracing::info!(
             "[notify][register] registering APNs token for '{}' (env {}) -> {}",
-            iss,
+            handle,
             env,
             gateway_url
         );

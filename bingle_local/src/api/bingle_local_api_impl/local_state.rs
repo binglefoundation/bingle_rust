@@ -5,7 +5,10 @@
 //! visible to that module and its other children (`store_and_forward`).
 
 use super::LocalApiConfig;
-use crate::api::notify::{AlertPoster, HttpAlertPoster, HttpRegisterPoster, RegisterPoster};
+use crate::api::notify::{
+    AlertPoster, AlertRunner, ChainLookup, HttpAlertPoster, HttpRegisterPoster, RecipientLookup,
+    RegisterPoster, ThreadRunner,
+};
 use crate::api::sealed_state::SealedState;
 use crate::api::{
     ContactSource, KeySlot, KeyStore, Keypair, KeypairStatus, Message, StateFileStatus,
@@ -59,6 +62,9 @@ pub struct LocalState {
     // Best-effort sender for the give-up nudge to the notify gateway (bingle_notify #11). Defaults
     // to the real HTTP poster; a seam so tests can observe the nudge without a live gateway.
     pub(super) alert_poster: RwLock<Arc<dyn AlertPoster>>,
+    // How the nudge finds a recipient's address, and where it runs (issue #590). Seams for tests.
+    pub(super) recipient_lookup: RwLock<Arc<dyn RecipientLookup>>,
+    pub(super) alert_runner: RwLock<Arc<dyn AlertRunner>>,
     // Synchronous sender for the `/register` envelope (bingle_notify #i). Defaults to the real HTTP
     // poster; a seam so tests can observe the registration without a live gateway.
     pub(super) register_poster: RwLock<Arc<dyn RegisterPoster>>,
@@ -115,6 +121,8 @@ impl LocalState {
             last_status: Mutex::new(None),
             last_network_check: Mutex::new(None),
             alert_poster: RwLock::new(Arc::new(HttpAlertPoster::new())),
+            recipient_lookup: RwLock::new(Arc::new(ChainLookup)),
+            alert_runner: RwLock::new(Arc::new(ThreadRunner)),
             register_poster: RwLock::new(Arc::new(HttpRegisterPoster::new())),
             nudged_recipients: Mutex::new(HashMap::new()),
             forwarded_messages: Mutex::new(HashSet::new()),

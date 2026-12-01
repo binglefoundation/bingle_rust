@@ -6,7 +6,7 @@
 //! every client built on the core gets it for free, including non-RN apps.
 //!
 //! The concerns are split across submodules:
-//! - [`envelope`] — the content-free `/alert` body, the shared signer, and freshness helpers.
+//! - [`envelope`] — the content-free `/alert` body, the canonical signer, and freshness helpers.
 //! - [`http_alert_poster`] — the default non-blocking HTTP poster.
 //! - [`nudge_helper`] — the per-recipient give-up orchestration.
 //!
@@ -20,11 +20,15 @@ pub mod register;
 
 pub use envelope::AlertRequest;
 #[doc(hidden)]
-pub use envelope::{alert_exp, alert_status_accepted, build_alert_request, fresh_nonce, now_secs};
+pub use envelope::{
+    ENVELOPE_VERSION, SignedEnvelope, alert_exp, alert_status_accepted, build_alert_request,
+    fresh_nonce, now_secs, sign_envelope,
+};
 pub use http_alert_poster::HttpAlertPoster;
 pub use http_register_poster::HttpRegisterPoster;
 #[doc(hidden)]
 pub use nudge_helper::post_giveup_alerts;
+pub use nudge_helper::{ChainLookup, ThreadRunner};
 pub use register::RegisterRequest;
 #[doc(hidden)]
 pub use register::{
@@ -41,6 +45,28 @@ pub trait AlertPoster: Send + Sync {
     /// Send `body` to `{gateway_url}/alert`. Best-effort: any non-2xx status or transport error is
     /// logged by the implementation and swallowed — never surfaced to the caller.
     fn post_alert(&self, gateway_url: &str, body: AlertRequest);
+}
+
+/// Finds the address an alert is sent to (issue #590). A seam so tests need no chain.
+pub trait RecipientLookup: Send + Sync {
+    /// The address of the account that holds `handle`, or `None` if there is none. May block on the
+    /// network: it is only called from an [`AlertRunner`] job.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the chain can't be read.
+    fn address_of(
+        &self,
+        bgl: &bingle_core::blockchain::algo_bingle::AlgoBingle,
+        handle: &str,
+    ) -> Result<Option<String>, bingle_core::api::bingle_api::BingleError>;
+}
+
+/// Runs the give-up nudge off the delivery path. The default [`ThreadRunner`] runs it on a detached
+/// thread. A seam so tests can run it at once.
+pub trait AlertRunner: Send + Sync {
+    /// Run `job` without making the caller wait for it.
+    fn run(&self, job: Box<dyn FnOnce() + Send>);
 }
 
 /// Synchronous delivery of a `/register` POST to the notify gateway.

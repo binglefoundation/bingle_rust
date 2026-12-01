@@ -285,25 +285,8 @@ impl BingleJsiApi for StubApi {
         })
     }
 
-    fn sign_notify_envelope(
-        &self,
-        _route: String,
-        _iss: String,
-        _audience: String,
-        _token: String,
-        _env: String,
-        _topic: Option<String>,
-        _nonce: String,
-        _exp: i64,
-    ) -> Result<String, BingleJsiError> {
-        Err(BingleJsiError::NotImplemented {
-            reason: "sign_notify_envelope".to_string(),
-        })
-    }
-
     fn build_notify_register_request(
         &self,
-        _iss: String,
         _token: String,
         _env: String,
         _topic: Option<String>,

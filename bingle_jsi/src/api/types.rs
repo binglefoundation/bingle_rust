@@ -85,6 +85,9 @@ pub struct HandleLookupMatch {
 /// field names are the gateway's; `topic` is omitted from the JSON when `None`.
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct NotifyRegisterRequest {
+    /// The envelope version the gateway checks (issue #590).
+    pub v: u32,
+    /// The registering account's address.
     pub iss: String,
     pub token: String,
     pub env: String,

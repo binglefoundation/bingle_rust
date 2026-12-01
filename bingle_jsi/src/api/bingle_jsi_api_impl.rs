@@ -34,7 +34,7 @@ use bingle_local::api::bingle_local_api::BingleLocalApi;
 use bingle_local::api::bingle_local_api_impl::{
     BingleApiLocalImpl, LocalApiConfig, validate_app_record,
 };
-use bingle_local::api::notify::{build_fresh_register_request, sign_register_envelope};
+use bingle_local::api::notify::build_fresh_register_request;
 use bingle_local::api::pending_sender::{
     LocalOutboundStore, MessageDelivery, PendingSender, PendingSenderOptions,
 };
@@ -2269,41 +2269,8 @@ impl BingleJsiApi for BingleJsiApiImpl {
         Ok(())
     }
 
-    fn sign_notify_envelope(
-        &self,
-        route: String,
-        iss: String,
-        audience: String,
-        token: String,
-        env: String,
-        topic: Option<String>,
-        nonce: String,
-        exp: i64,
-    ) -> Result<String, BingleJsiError> {
-        let guard = local_api_guard(&self.local_api)?;
-        // get_algo_ops binds to the active keypair (no network); it errors if none is set, which
-        // maps to a typed jsi error rather than signing with a bogus key.
-        let ops = guard.get_algo_ops().map_err(bingle_error_to_jsi)?;
-        drop(guard);
-        if route == "register" {
-            // The register preimage, with or without a topic, is built in one place (#372).
-            return sign_register_envelope(&ops, &iss, &token, &env, topic.as_deref(), &nonce, exp)
-                .map_err(bingle_error_to_jsi);
-        }
-        if topic.is_some() {
-            return Err(BingleJsiError::InvalidRequest {
-                reason: format!("a topic applies only to the register route, not '{route}'"),
-            });
-        }
-        ops.sign_notify_envelope(&route, &iss, &audience, &token, &env, &nonce, exp)
-            .map_err(|e| BingleJsiError::InternalError {
-                reason: e.to_string(),
-            })
-    }
-
     fn build_notify_register_request(
         &self,
-        iss: String,
         token: String,
         env: String,
         topic: Option<String>,
@@ -2313,9 +2280,10 @@ impl BingleJsiApi for BingleJsiApiImpl {
         drop(guard);
         // The nonce and exp are set only now, with the signing ops in hand, so time spent waiting
         // for the lock can't eat the envelope's freshness window (#392).
-        let req = build_fresh_register_request(&ops, &iss, &token, &env, topic.as_deref())
+        let req = build_fresh_register_request(&ops, &token, &env, topic.as_deref())
             .map_err(bingle_error_to_jsi)?;
         Ok(NotifyRegisterRequest {
+            v: req.v,
             iss: req.iss,
             token: req.token,
             env: req.env,

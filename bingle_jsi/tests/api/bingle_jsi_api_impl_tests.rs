@@ -11,7 +11,9 @@ use bingle_jsi::api::types::{
 };
 use bingle_local::api::bingle_local_api::BingleLocalApi;
 use bingle_local::api::bingle_local_api_impl::BingleApiLocalImpl;
-use bingle_local::api::notify::{AlertPoster, AlertRequest};
+use bingle_local::api::notify::{
+    AlertPoster, AlertRequest, AlertRunner, RecipientLookup, sign_register_envelope,
+};
 use bingle_test::temp_file_helpers::project_tmp_file_path;
 
 /// Throwaway test account (the committed cross-impl vector's key) used to give the give-up nudge a
@@ -36,6 +38,32 @@ impl AlertPoster for RecordingPoster {
             .lock()
             .expect("calls lock")
             .push((gateway_url.to_string(), body));
+    }
+}
+
+/// The address of the parity vector's account, and one for `bob`.
+const VECTOR_ADDRESS: &str = "JH2CPATVR25EJ4B2CQD7P5436MHXJOU2MZGIWPFPAB3JBNVX3CGQDLDENU";
+const BOB_ADDRESS: &str = "ERZEFYRWRF7VRTOMO3TZGU4MBSKCHKA4FE4EZD7OPDTO2UIZV4YQVF4F2U";
+
+struct FakeLookup;
+
+impl RecipientLookup for FakeLookup {
+    fn address_of(
+        &self,
+        bgl: &bingle_core::blockchain::algo_bingle::AlgoBingle,
+        handle: &str,
+    ) -> Result<Option<String>, bingle_core::api::bingle_api::BingleError> {
+        let _ = bgl;
+        Ok((handle == "bob").then(|| BOB_ADDRESS.to_string()))
+    }
+}
+
+/// Runs the nudge at once, so a test sees it.
+struct InlineRunner;
+
+impl AlertRunner for InlineRunner {
+    fn run(&self, job: Box<dyn FnOnce() + Send>) {
+        job();
     }
 }
 
@@ -225,6 +253,7 @@ fn end_to_end_giveup_via_jsi_fires_alert_to_configured_gateway() {
             .downcast_mut::<BingleApiLocalImpl>()
             .expect("local api is BingleApiLocalImpl");
         concrete.set_alert_poster(recording.clone());
+        concrete.set_alert_seams_for_tests(Arc::new(FakeLookup), Arc::new(InlineRunner));
         concrete
             .import_keypair(TEST_MNEMONIC.to_string())
             .expect("import test keypair");
@@ -246,8 +275,8 @@ fn end_to_end_giveup_via_jsi_fires_alert_to_configured_gateway() {
     );
     let (gateway_url, req) = &calls[0];
     assert_eq!(gateway_url, "https://gw.example");
-    assert_eq!(req.iss, "alice");
-    assert_eq!(req.audience, "bob");
+    assert_eq!(req.iss, VECTOR_ADDRESS);
+    assert_eq!(req.audience, BOB_ADDRESS);
     assert!(!req.sig.is_empty(), "the alert must carry a signature");
 
     let _ = std::fs::remove_file(&tmp);
@@ -273,6 +302,7 @@ fn end_to_end_giveup_via_jsi_is_silent_when_disabled() {
             .downcast_mut::<BingleApiLocalImpl>()
             .expect("local api is BingleApiLocalImpl");
         concrete.set_alert_poster(recording.clone());
+        concrete.set_alert_seams_for_tests(Arc::new(FakeLookup), Arc::new(InlineRunner));
         concrete
             .import_keypair(TEST_MNEMONIC.to_string())
             .expect("import test keypair");
@@ -558,88 +588,8 @@ fn api_with_vector_keypair() -> std::sync::Arc<BingleJsiApiImpl> {
     let imported = api
         .import_keypair(mnemonic.to_string())
         .expect("import_keypair should succeed for the vector mnemonic");
-    assert_eq!(
-        imported.id,
-        "JH2CPATVR25EJ4B2CQD7P5436MHXJOU2MZGIWPFPAB3JBNVX3CGQDLDENU"
-    );
+    assert_eq!(imported.id, VECTOR_ADDRESS);
     api
-}
-
-/// Sign the vector's register envelope (token `device-token-abc`, env `sandbox`) with `topic`.
-fn sign_vector_register(
-    api: &BingleJsiApiImpl,
-    topic: Option<&str>,
-) -> Result<String, BingleJsiError> {
-    api.sign_notify_envelope(
-        "register".to_string(),
-        "alice".to_string(),
-        "".to_string(),
-        "device-token-abc".to_string(),
-        "sandbox".to_string(),
-        topic.map(str::to_string),
-        "BBBBBBBBBBBBBBBBBBBBBB".to_string(),
-        1893456000,
-    )
-}
-
-#[test]
-fn sign_notify_envelope_matches_the_committed_parity_vector() {
-    // Full-stack parity check: import the test-vector account, then sign the register envelope
-    // through the JSI primitive. Ed25519 is deterministic, so the signature must be byte-for-byte
-    // identical to the committed vector (bingle_notify/test/fixtures/verify-vector.json) — which is
-    // exactly what the notify gateway's algosdk.verifyBytes accepts.
-    let api = api_with_vector_keypair();
-    let sig = sign_vector_register(&api, None)
-        .expect("sign_notify_envelope should succeed with an imported keypair");
-    assert_eq!(
-        sig,
-        "x/Xuu41OFj2kEqfos74PuFcrXrjfWW14ys8lYxyX+e9F7D8Q0iUwE+82ayIRPXFN4IfzwNDK+flzHRvkwxfwBA=="
-    );
-}
-
-#[test]
-fn sign_notify_envelope_signs_the_register_topic() {
-    // With a topic, the gateway's register preimage is token\nenv\ntopic (bingle_notify #36). The
-    // expected signatures were computed independently with algosdk.signBytes over the gateway's own
-    // bodyHash and buildSignedMessage, with the vector key (#372). An empty topic still appends the
-    // delimiter, so it differs from no topic.
-    let api = api_with_vector_keypair();
-    assert_eq!(
-        sign_vector_register(&api, Some("com.creatotronik.bingler")).expect("sign with topic"),
-        "84j9avKnz5r7dnpqq11vjbpI7xJ7Nh7oqQSW9zWtNnPJ4qvnpKghAsr16Q9cMOjJqZg5LFIJyhsx5rHuqrAdAA=="
-    );
-    assert_eq!(
-        sign_vector_register(&api, Some("")).expect("sign with an empty topic"),
-        "rnro0UmYJf7j9bC8fxqB91N6hu1oEU7RRLNYRDtOed/PqVcAHnxYFO0Sc9hhQ66nhsIq/qCD8HNU1L+NetX4BA=="
-    );
-}
-
-#[test]
-fn sign_notify_envelope_refuses_a_topic_on_an_alert() {
-    let api = api_with_vector_keypair();
-    let result = api.sign_notify_envelope(
-        "alert".to_string(),
-        "alice".to_string(),
-        "bob".to_string(),
-        "".to_string(),
-        "".to_string(),
-        Some("com.creatotronik.bingler".to_string()),
-        "AAAAAAAAAAAAAAAAAAAAAA".to_string(),
-        1893456000,
-    );
-    assert!(
-        matches!(result, Err(BingleJsiError::InvalidRequest { .. })),
-        "a topic on an alert must be refused, got {result:?}"
-    );
-}
-
-#[test]
-fn sign_notify_envelope_fails_without_a_keypair() {
-    // With no keypair set there is no signing key, so the primitive must error rather than
-    // fabricate a signature.
-    let api = init_with_local_helper();
-    let result = sign_vector_register(&api, None);
-    assert!(result.is_err(), "signing without a keypair must fail");
 }
 
 fn unix_now() -> i64 {
@@ -656,29 +606,32 @@ fn build_notify_register_request_signs_its_own_fields() {
     let api = api_with_vector_keypair();
     let req = api
         .build_notify_register_request(
-            "alice".to_string(),
             "device-token-abc".to_string(),
             "production".to_string(),
             Some("com.creatotronik.bingler".to_string()),
         )
         .expect("build with an imported keypair");
-    assert_eq!(req.iss, "alice");
+    assert_eq!(req.v, 2);
+    assert_eq!(req.iss, VECTOR_ADDRESS);
     assert_eq!(req.token, "device-token-abc");
     assert_eq!(req.env, "production");
     assert_eq!(req.topic.as_deref(), Some("com.creatotronik.bingler"));
-    let expected = api
-        .sign_notify_envelope(
-            "register".to_string(),
-            req.iss.clone(),
-            "".to_string(),
-            req.token.clone(),
-            req.env.clone(),
-            req.topic.clone(),
-            req.nonce.clone(),
-            req.exp,
-        )
-        .expect("re-sign the same fields");
-    assert_eq!(req.sig, expected);
+    let local = api.local_api_for_tests().expect("local api present");
+    let ops = local
+        .lock()
+        .expect("local api lock")
+        .get_algo_ops()
+        .expect("ops");
+    let expected = sign_register_envelope(
+        &ops,
+        &req.token,
+        &req.env,
+        req.topic.as_deref(),
+        &req.nonce,
+        req.exp,
+    )
+    .expect("re-sign the same fields");
+    assert_eq!(req.sig, expected.sig);
 }
 
 #[test]
@@ -686,7 +639,6 @@ fn build_notify_register_request_sets_a_fresh_exp_and_nonce() {
     let api = api_with_vector_keypair();
     let build = || {
         api.build_notify_register_request(
-            "alice".to_string(),
             "device-token-abc".to_string(),
             "sandbox".to_string(),
             None,
@@ -711,7 +663,6 @@ fn build_notify_register_request_sets_a_fresh_exp_and_nonce() {
 fn build_notify_register_request_fails_without_a_keypair() {
     let api = init_with_local_helper();
     let result = api.build_notify_register_request(
-        "alice".to_string(),
         "device-token-abc".to_string(),
         "sandbox".to_string(),
         None,

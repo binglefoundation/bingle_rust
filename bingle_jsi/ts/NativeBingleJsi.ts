@@ -123,6 +123,9 @@ export interface HandleLookupMatch {
 
 /** A signed notify-gateway `POST /register` body (#392), ready to send as JSON. */
 export interface NotifyRegisterRequest {
+  /** The envelope version. */
+  v: number;
+  /** The registering account's address. */
   iss: string;
   /** Lowercase-hex APNs device token. */
   token: string;
@@ -419,18 +422,7 @@ export interface BingleJsiApi {
    */
   inspectPassphrase(passphrase: string): KeypairStatusResponse;
   registerKeypair(handle: string): boolean;
-  signNotifyEnvelope(
-    route: string,
-    iss: string,
-    audience: string,
-    token: string,
-    env: string,
-    topic: string | null,
-    nonce: string,
-    exp: number,
-  ): string;
   buildNotifyRegisterRequest(
-    iss: string,
     token: string,
     env: string,
     topic: string | null,

@@ -417,31 +417,16 @@ class BingleJsiBridge: RCTEventEmitter {
     }
 
     @objc
-    func signNotifyEnvelope(_ route: String, iss: String, audience: String, token: String, env: String, topic: String?, nonce: String, exp: NSNumber, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    func buildNotifyRegisterRequest(_ token: String, env: String, topic: String?, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let api = apiInstance else {
             reject("BINGLE_NOT_INITIALIZED", "BingleJsi not initialized. Call init first.", nil)
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let sig = try api.signNotifyEnvelope(route: route, iss: iss, audience: audience, token: token, env: env, topic: topic, nonce: nonce, exp: exp.int64Value)
-                resolve(sig)
-            } catch {
-                self.rejectBingle(error, reject)
-            }
-        }
-    }
-
-    @objc
-    func buildNotifyRegisterRequest(_ iss: String, token: String, env: String, topic: String?, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        guard let api = apiInstance else {
-            reject("BINGLE_NOT_INITIALIZED", "BingleJsi not initialized. Call init first.", nil)
-            return
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let req = try api.buildNotifyRegisterRequest(iss: iss, token: token, env: env, topic: topic)
+                let req = try api.buildNotifyRegisterRequest(token: token, env: env, topic: topic)
                 var body: [String: Any] = [
+                    "v": NSNumber(value: req.v),
                     "iss": req.iss,
                     "token": req.token,
                     "env": req.env,

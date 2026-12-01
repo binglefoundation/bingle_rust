@@ -11,7 +11,8 @@ use bingle_local::api::notify::register::{
 use bingle_local::api::{BingleApiLocalImpl, BingleLocalApi, LocalApiConfig};
 
 const TEST_MNEMONIC: &str = "square flat curtain negative three april hobby culture unit fit drip bronze cactus stage vault pluck captain nation pond pizza grief domain coin abstract path";
-const ISS: &str = "alice";
+const OWN_HANDLE: &str = "alice";
+const ISS: &str = "JH2CPATVR25EJ4B2CQD7P5436MHXJOU2MZGIWPFPAB3JBNVX3CGQDLDENU";
 const GATEWAY: &str = "https://gw.example";
 
 /// Test poster: records every `/register` it is handed and reports acceptance, instead of hitting a
@@ -53,7 +54,7 @@ fn register_api(
     api.set_register_poster(poster.clone());
     api.import_keypair(TEST_MNEMONIC.to_string())
         .expect("import test keypair");
-    api.seed_own_handle_for_tests(ISS.to_string());
+    api.seed_own_handle_for_tests(OWN_HANDLE.to_string());
     (api, poster)
 }
 
@@ -113,13 +114,16 @@ fn register_posts_signed_envelope_with_hex_token() {
     );
 
     // The posted signature is a valid register envelope for the recorded token/env/nonce/exp.
-    let expected = api
-        .get_algo_ops()
-        .expect("ops")
-        .sign_notify_envelope(
-            "register", ISS, "", &req.token, &req.env, &req.nonce, req.exp,
-        )
-        .expect("re-sign");
+    let expected = sign_register_envelope(
+        &api.get_algo_ops().expect("ops"),
+        &req.token,
+        &req.env,
+        None,
+        &req.nonce,
+        req.exp,
+    )
+    .expect("re-sign")
+    .sig;
     assert_eq!(
         req.sig, expected,
         "posted signature must be a valid register envelope"
@@ -184,8 +188,7 @@ fn fresh_register_request_expires_within_the_gateway_window() {
     let (api, _poster) = register_api(Some(GATEWAY), "production");
     let ops = api.get_algo_ops().expect("ops");
     let before = now_secs();
-    let req =
-        build_fresh_register_request(&ops, ISS, "abcd", "production", Some(TOPIC)).expect("build");
+    let req = build_fresh_register_request(&ops, "abcd", "production", Some(TOPIC)).expect("build");
     let after = now_secs();
     assert!(
         req.exp > after && req.exp <= before + 60,
@@ -204,9 +207,8 @@ fn fresh_register_request_expires_within_the_gateway_window() {
 fn fresh_register_requests_have_distinct_nonces() {
     let (api, _poster) = register_api(Some(GATEWAY), "production");
     let ops = api.get_algo_ops().expect("ops");
-    let first = build_fresh_register_request(&ops, ISS, "abcd", "production", None).expect("first");
-    let second =
-        build_fresh_register_request(&ops, ISS, "abcd", "production", None).expect("second");
+    let first = build_fresh_register_request(&ops, "abcd", "production", None).expect("first");
+    let second = build_fresh_register_request(&ops, "abcd", "production", None).expect("second");
     assert_ne!(first.nonce, second.nonce);
     assert!(!first.nonce.is_empty());
 }
@@ -217,11 +219,9 @@ fn fresh_register_requests_have_distinct_nonces() {
 fn fresh_register_request_signature_covers_its_fields() {
     let (api, _poster) = register_api(Some(GATEWAY), "production");
     let ops = api.get_algo_ops().expect("ops");
-    let req =
-        build_fresh_register_request(&ops, ISS, "abcd", "production", Some(TOPIC)).expect("build");
+    let req = build_fresh_register_request(&ops, "abcd", "production", Some(TOPIC)).expect("build");
     let expected = sign_register_envelope(
         &ops,
-        ISS,
         &req.token,
         &req.env,
         req.topic.as_deref(),
@@ -229,5 +229,66 @@ fn fresh_register_request_signature_covers_its_fields() {
         req.exp,
     )
     .expect("re-sign");
-    assert_eq!(req.sig, expected);
+    assert_eq!(req.sig, expected.sig);
+    assert_eq!(req.iss, expected.iss);
+    assert_eq!(req.v, 2);
+}
+
+/// Byte-for-byte the v2 parity vector (#590). The expected signatures were computed independently,
+/// with `algosdk.signBytes`.
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn register_envelope_matches_cross_impl_vector() {
+    let (api, _poster) = register_api(Some(GATEWAY), "sandbox");
+    let ops = api.get_algo_ops().expect("ops");
+    let sign = |topic| {
+        sign_register_envelope(
+            &ops,
+            "device-token-abc",
+            "sandbox",
+            topic,
+            "BBBBBBBBBBBBBBBBBBBBBB",
+            1893456000,
+        )
+        .expect("sign")
+        .sig
+    };
+    assert_eq!(
+        sign(None),
+        "dqsdhHG0TM+wDzwvhVB0er+i+62LpWN2Y8IAWkhu2SMN5N+aT1WaAF1jozKqC7ckgc5fJfOyjwfo61kWYDxlDg=="
+    );
+    assert_eq!(
+        sign(Some("com.example.app")),
+        "GKogw4TQlaoa0Gd13PZ30oda0/l0XlNecznAZUIJYkzNZwJi65A44kaPCIdNnLc3hNlgRHw1ICbh0e1NHwYUBQ=="
+    );
+    // An empty topic still appends the delimiter, so it differs from no topic.
+    assert_eq!(
+        sign(Some("")),
+        "GIir+xQJ+YsGeaCSTcUqCkYcLz3+7HlXHe+j6AG/ZNedCLJw0IoItm222oNjS8ITHitlYo70eH6GKhUxJVRcDw=="
+    );
+}
+
+/// No handle reaches the gateway (#590), but a registration still waits for one.
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn the_registration_names_no_handle() {
+    let (api, poster) = register_api(Some(GATEWAY), "sandbox");
+    api.register_apns_token(ascending_token())
+        .expect("register");
+    let body = serde_json::to_value(&poster.calls()[0].1).expect("serialize");
+    assert_eq!(body["v"], 2);
+    assert!(!body.to_string().contains(OWN_HANDLE), "{body}");
+}
+
+/// The gateway refuses an account without a handle, so nothing is posted until there is one (#590).
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn register_without_a_handle_posts_nothing() {
+    let (api, poster) = register_api(Some(GATEWAY), "sandbox");
+    // Importing clears the memoized handle, and the default config has no app to read one from.
+    api.clone()
+        .import_keypair(TEST_MNEMONIC.to_string())
+        .expect("import again");
+    assert!(api.register_apns_token(ascending_token()).is_err());
+    assert!(poster.calls().is_empty());
 }

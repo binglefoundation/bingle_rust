@@ -378,35 +378,7 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun signNotifyEnvelope(
-        route: String,
-        iss: String,
-        audience: String,
-        token: String,
-        env: String,
-        topic: String?,
-        nonce: String,
-        exp: Double,
-        promise: Promise,
-    ) {
-        val api = apiInstance
-        if (api == null) {
-            promise.reject("BINGLE_NOT_INITIALIZED", "BingleJsi not initialized. Call init first.")
-            return
-        }
-        Thread {
-            try {
-                val sig = api.signNotifyEnvelope(route, iss, audience, token, env, topic, nonce, exp.toLong())
-                promise.resolve(sig)
-            } catch (e: Exception) {
-                rejectBingle(promise, e)
-            }
-        }.start()
-    }
-
-    @ReactMethod
     fun buildNotifyRegisterRequest(
-        iss: String,
         token: String,
         env: String,
         topic: String?,
@@ -419,8 +391,9 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
         }
         Thread {
             try {
-                val req = api.buildNotifyRegisterRequest(iss, token, env, topic)
+                val req = api.buildNotifyRegisterRequest(token, env, topic)
                 val map = Arguments.createMap()
+                map.putInt("v", req.v.toInt())
                 map.putString("iss", req.iss)
                 map.putString("token", req.token)
                 map.putString("env", req.env)
