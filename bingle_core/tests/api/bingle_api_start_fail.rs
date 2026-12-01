@@ -35,6 +35,7 @@ pub fn start_returns_err_on_invalid_passphrase() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
 
     let err = api

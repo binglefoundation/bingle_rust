@@ -200,6 +200,7 @@ pub fn client_reaches_live_relay_past_two_dead_ones() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
     let client = BingleApiImpl::new(&opts);
     let listening = Arc::new(AtomicBool::new(false));

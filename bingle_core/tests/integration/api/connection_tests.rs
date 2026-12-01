@@ -257,6 +257,7 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
     let client = bingle_core::api::bingle_api_impl::BingleApiImpl::new(&opts);
     client
@@ -396,6 +397,7 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
     let client = bingle_core::api::bingle_api_impl::BingleApiImpl::new(&opts2);
     client

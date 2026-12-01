@@ -184,6 +184,7 @@ pub fn engine_static_ip_triggers_on_listening_handler() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
 
     // Start should cause Engine::start_with_addr to notify listening=true via EngineInternalPtr

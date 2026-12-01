@@ -32,6 +32,7 @@ pub fn ddb_client_lookup_returns_endpoint() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -53,6 +54,7 @@ pub fn ddb_client_lookup_returns_endpoint() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
     let relay = BingleApiImpl::new(&relay_opts);
     let client = BingleApiImpl::new(&client_opts);

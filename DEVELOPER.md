@@ -71,6 +71,9 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   dual-stack where the host has IPv6).
 - `--nat64-prefix <addr/len>` — NAT64 prefix to use instead of discovering one, e.g. `64:ff9b::/96`,
   for test networks without DNS64.
+- `--ipv6-triangle-test` — run the IPv6 triangle test (#499), which a node must pass before its IPv6
+  reachability counts as `Open`. Off by default; it is sent only to a relay that advertises an IPv6
+  endpoint.
 - `--store-forward <both|send|receive|none>` — enable store-and-forward via the Sidewinder Mailbox
   (default `none`). `send` posts a message to the recipient's Mailbox when direct delivery gives up;
   `receive` polls your own Mailbox for messages left while you were offline; `both` does both. See
