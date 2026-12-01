@@ -41,6 +41,8 @@ pub mod handle_lookup_localnet;
 pub mod relay_permission_eviction_localnet;
 #[path = "../integration/engine/route_incoming_sender_auth_localnet.rs"]
 pub mod route_incoming_sender_auth_localnet;
+#[path = "../integration/engine/triangle_v6_localnet.rs"]
+pub mod triangle_v6_localnet;
 // Relay localnet test
 #[path = "../integration/relay/relay_discovery_allow_relay_localnet.rs"]
 pub mod relay_discovery_allow_relay_localnet;

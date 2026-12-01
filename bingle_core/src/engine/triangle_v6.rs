@@ -28,6 +28,13 @@ use crate::stun::StunState;
 /// the client tells the IPv6 test's response from the IPv4 one's without a new message field.
 pub const IPV6_TRIANGLE_TAG_PREFIX: &str = "v6-";
 
+/// Whether `tag` is an IPv6 triangle test's tag. The DTLS handler routes a message whose
+/// `responseTag` is one of these to the triangle handler instead of treating it as the answer to a
+/// request/response waiter, whose tags are UUIDs.
+pub fn is_ipv6_triangle_tag(tag: &str) -> bool {
+    tag.starts_with(IPV6_TRIANGLE_TAG_PREFIX)
+}
+
 /// How long the client waits for test 3 after the relay's response. The relay sends its response
 /// `TRIANGLE_TEST_1_DELAY` after test 2, so test 3 has normally arrived by then; this matches the
 /// wait the IPv4 path allows after the response before falling back.
@@ -162,7 +169,7 @@ impl Engine {
         if !self.opts().ipv6_triangle_test {
             return Ipv6TriangleResponse::NotIpv6;
         }
-        let Some(tag) = response_tag.filter(|t| t.starts_with(IPV6_TRIANGLE_TAG_PREFIX)) else {
+        let Some(tag) = response_tag.filter(|t| is_ipv6_triangle_tag(t)) else {
             return Ipv6TriangleResponse::NotIpv6;
         };
         let Ok(mut guard) = self.ipv6_triangle_run.lock() else {

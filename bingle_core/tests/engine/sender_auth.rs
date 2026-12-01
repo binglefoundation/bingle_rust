@@ -772,3 +772,62 @@ pub fn refusal_from_peer_is_recorded_once_per_peer() {
         }]
     );
 }
+
+// ---------------------------------------------------------------------------
+// IPv6 triangle test response tag (issue #499)
+// ---------------------------------------------------------------------------
+
+/// The IPv6 triangle test's `TriangleTest1Response` echoes the `v6-<nonce>` tag as `responseTag`.
+/// That tag belongs to the triangle handler, not to a request/response waiter, so the response is
+/// routed to the handler rather than dropped as an unparseable or late waiter response. Without
+/// this, a client never starts the test 3 deadline and a failed IPv6 test stays `Untested`.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_triangle_response_tag_is_routed_not_taken_as_a_waiter_response() {
+    init_test_logging();
+    let (engine, handler, called, router) =
+        build_engine_keeping_engine(AlwaysAuthApi::new(Arc::new(AtomicU32::new(0))));
+    engine.set_relay_origin_lookup(Arc::new(|_id: &str| Some(true)));
+    let response = serde_json::json!({
+        "app": null, "type": "TriangleTest1Response", "noCornerNode": false,
+        "responseTag": format!(
+            "{}1342d48934114277a0e699a62c746e17",
+            bingle_core::engine::triangle_v6::IPV6_TRIANGLE_TAG_PREFIX
+        ),
+    });
+    fire_raw(
+        &handler,
+        router,
+        "RELAY_ONE.",
+        &serde_json::to_vec(&response).expect("json"),
+    );
+    assert!(
+        called.load(Ordering::SeqCst),
+        "the IPv6 triangle response must reach on_triangle_test1_response"
+    );
+}
+
+/// A `responseTag` that is a waiter's UUID with no waiter left is still a late response, and is
+/// dropped as before (issue #278); only the IPv6 triangle tag is routed.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn late_waiter_response_is_still_dropped() {
+    init_test_logging();
+    let (engine, handler, called, router) =
+        build_engine_keeping_engine(AlwaysAuthApi::new(Arc::new(AtomicU32::new(0))));
+    engine.set_relay_origin_lookup(Arc::new(|_id: &str| Some(true)));
+    let response = serde_json::json!({
+        "app": null, "type": "TriangleTest1Response", "noCornerNode": false,
+        "responseTag": "6f1c1a4e-5b8e-4a62-9d1e-2f5b7c9a0b11",
+    });
+    fire_raw(
+        &handler,
+        router,
+        "RELAY_ONE.",
+        &serde_json::to_vec(&response).expect("json"),
+    );
+    assert!(
+        !called.load(Ordering::SeqCst),
+        "a late waiter response is not routed"
+    );
+}

@@ -1754,7 +1754,11 @@ impl Engine {
                             if tag_str_opt.is_some() {
                                 Engine::record_peer_refusal(&peer_refusals, &sender_id, &v);
                             }
-                            if let Some(tag_str) = tag_str_opt {
+                            // The IPv6 triangle test's response echoes its own tag, which no waiter
+                            // holds; it goes on to the triangle handler (issue #499).
+                            if let Some(tag_str) = tag_str_opt
+                                && !crate::engine::triangle_v6::is_ipv6_triangle_tag(tag_str)
+                            {
                                 if let Ok(tag_uuid) = Uuid::parse_str(tag_str) {
                                     if let Ok(map) = pending_responses.lock() {
                                         if let Some(wait) = map.get(&tag_uuid) {
