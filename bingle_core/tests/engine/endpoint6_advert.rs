@@ -301,11 +301,12 @@ pub fn a_relays_own_advert_never_carries_endpoint6() {
     assert_eq!(ddb.endpoint6s(), vec![None]);
 }
 
-/// Signs each advert as `DdbClientImpl` does (dated `advert_date_now()` when called, with
+/// Signs each advert as `DdbClientImpl` does (dated from an `AdvertDateSource` when called, with
 /// endpoint6 when given) and upserts it into a relay's backend, recording the outcome.
 struct SigningRelayClient {
     key: ed25519_dalek::SigningKey,
     id: String,
+    dates: bingle_core::ddb::AdvertDateSource,
     backend: Mutex<bingle_core::ddb::InMemoryDdbBackend>,
     upserts: Mutex<
         Vec<(
@@ -322,6 +323,7 @@ impl SigningRelayClient {
         Self {
             key,
             id,
+            dates: bingle_core::ddb::AdvertDateSource::new(),
             backend: Mutex::new(bingle_core::ddb::InMemoryDdbBackend::with_advert_ttl(Some(
                 bingle_core::ddb::DEFAULT_ADVERT_TTL,
             ))),
@@ -352,7 +354,7 @@ impl DdbClient for SigningRelayClient {
             Some(false),
             Some(relay_id),
             relay_sig,
-            bingle_core::ddb::advert_date_now(),
+            self.dates.next_date(),
         )
         .with_endpoint6(endpoint6.map(Into::into))
         .signed(&self.key);

@@ -4,7 +4,7 @@
 //! adverts dated in the future or already expired, to keep the newest record for an id, and to
 //! expire a client advert counted from when it was made rather than when it arrived.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -33,9 +33,96 @@ pub fn advert_date(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// The date to sign into an advert made now.
+/// The date to sign into an advert made now. A node signs its own adverts through an
+/// [`AdvertDateSource`] instead, so their dates are strictly increasing (issue #583).
 pub fn advert_date_now() -> String {
     advert_date(Utc::now())
+}
+
+/// The dates a node signs into its own adverts (issue #583).
+///
+/// A relay refuses an advert dated before the stored record for its id, or before the record was
+/// deleted (issue #434), and compares those dates exactly. A clock that steps backwards, for
+/// example when NTP corrects a clock that ran fast, would date the next advert before the previous
+/// one, and relays would refuse the node's adverts until the clock caught up. So each date is the
+/// later of the wall clock and the last date this source gave plus 1 millisecond: strictly
+/// increasing, even for two adverts made in the same millisecond.
+///
+/// One source is shared by every place a node signs an advert (the DDB client's `register_ip` and
+/// `register_relay`, and a relay's self-advert after a DDB load). The last date is kept in memory
+/// only: a restarted node starts again from its clock.
+pub struct AdvertDateSource {
+    wall_clock: DdbWallClock,
+    last_signed: Mutex<Option<DateTime<Utc>>>,
+}
+
+impl std::fmt::Debug for AdvertDateSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdvertDateSource")
+            .field("last_signed", &self.last_signed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for AdvertDateSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdvertDateSource {
+    /// A source reading the system clock.
+    pub fn new() -> Self {
+        Self::with_wall_clock(Arc::new(Utc::now))
+    }
+
+    /// A source reading `wall_clock` (tests use it to step the clock).
+    pub fn with_wall_clock(wall_clock: DdbWallClock) -> Self {
+        Self {
+            wall_clock,
+            last_signed: Mutex::new(None),
+        }
+    }
+
+    /// The date to sign into the next advert, as [`advert_date`] formats it: the wall clock, or
+    /// 1 millisecond after the last date given when the clock is not past it. A clock behind the
+    /// last date is logged at info, with by how much, so a clock step shows in the log.
+    pub fn next_date(&self) -> String {
+        let now = truncate_to_millis((self.wall_clock)());
+        let mut last = match self.last_signed.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                tracing::error!("[AdvertDateSource] lock poisoned; continuing with its last date");
+                poisoned.into_inner()
+            }
+        };
+        let date = match *last {
+            Some(prev) if now <= prev => {
+                if now < prev {
+                    tracing::info!(
+                        "[AdvertDateSource] clock is {} ms behind the last advert date {}; dating this advert 1 ms after it",
+                        (prev - now).num_milliseconds(),
+                        advert_date(prev)
+                    );
+                }
+                prev + chrono::Duration::milliseconds(1)
+            }
+            _ => now,
+        };
+        *last = Some(date);
+        advert_date(date)
+    }
+}
+
+/// `t` without its sub-millisecond part, so 1 millisecond later formats as a later date.
+fn truncate_to_millis(t: DateTime<Utc>) -> DateTime<Utc> {
+    match DateTime::from_timestamp_millis(t.timestamp_millis()) {
+        Some(truncated) => truncated,
+        None => {
+            tracing::warn!("[AdvertDateSource] clock reading {t} out of range; using it as is");
+            t
+        }
+    }
 }
 
 /// The signed date of a record, as the backend reads it.

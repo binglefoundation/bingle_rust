@@ -370,6 +370,9 @@ pub struct Engine {
     advert_registration: Mutex<Option<crate::ddb::AdvertRegistration>>,
     // The endpoint6 this node's advert carries (#499), shared by the threads that sign adverts.
     endpoint6_advert: Arc<endpoint6_advert::Endpoint6Advert>,
+    // Dates every advert this node signs, shared with its DDB client, so they strictly increase
+    // even if the clock steps back (#583).
+    advert_dates: Arc<crate::ddb::AdvertDateSource>,
     // Background endpoint6 re-publishes still running (#499), joined by tests.
     endpoint6_publishers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     // On a client: re-registers the advert every third of advert_ttl so relays keep it (#280).
@@ -694,6 +697,7 @@ impl Engine {
         tracing::info!("[Engine::new] options={}", options);
         #[allow(unused)]
         {}
+        let advert_dates = Arc::new(crate::ddb::AdvertDateSource::new());
         // Build a DDB client now (always present); choose real or null implementation
         let ddb: Arc<dyn crate::ddb::DdbClient> = {
             let have_app = options.app_id.or_else(|| {
@@ -705,11 +709,14 @@ impl Engine {
                 tracing::error!("[Engine::new] no BINGLE_APP_ID set will use NullDdbClient");
             }
             if let Some(app_id) = have_app {
-                Arc::new(crate::ddb::DdbClientImpl::new(
-                    api.clone(),
-                    app_id,
-                    options.algo_provider_config.clone(),
-                ))
+                Arc::new(
+                    crate::ddb::DdbClientImpl::new(
+                        api.clone(),
+                        app_id,
+                        options.algo_provider_config.clone(),
+                    )
+                    .with_advert_dates(advert_dates.clone()),
+                )
             } else {
                 Arc::new(crate::ddb::NullDdbClient::new())
             }
@@ -799,6 +806,7 @@ impl Engine {
             advert_ttl: crate::ddb::effective_advert_ttl(options.advert_ttl),
             advert_registration: Mutex::new(None),
             endpoint6_advert: Arc::new(endpoint6_advert::Endpoint6Advert::new()),
+            advert_dates,
             endpoint6_publishers: Mutex::new(Vec::new()),
             advert_refresher: Mutex::new(None),
             advert_sweeper: Mutex::new(None),
@@ -1250,11 +1258,14 @@ impl Engine {
                 .and_then(|s| s.parse::<u64>().ok())
         });
         let new_client: Arc<dyn crate::ddb::DdbClient> = if let Some(app_id) = have_app {
-            Arc::new(crate::ddb::DdbClientImpl::new(
-                api.clone(),
-                app_id,
-                self.opts().algo_provider_config.clone(),
-            ))
+            Arc::new(
+                crate::ddb::DdbClientImpl::new(
+                    api.clone(),
+                    app_id,
+                    self.opts().algo_provider_config.clone(),
+                )
+                .with_advert_dates(self.advert_dates.clone()),
+            )
         } else {
             Arc::new(crate::ddb::NullDdbClient::new())
         };
@@ -2075,7 +2086,7 @@ impl Engine {
                                     IpAddr::V4(v4) => v4.to_string(),
                                     IpAddr::V6(v6) => v6.to_string(),
                                 };
-                                let date = crate::ddb::advert_date_now();
+                                let date = self.advert_dates.next_date();
                                 let endpoint = Some(InetSocketAddress { host: self_host, port: self_addr.port() });
                                 let self_rec = if let Some(sk) = self.get_signing_key() {
                                     AdvertRecord::new(

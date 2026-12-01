@@ -10,8 +10,8 @@
 //!
 //! Every client advert (the first registration, a re-registration after a relay switch, the
 //! refresh, and the `endpoint6` re-publish) is signed through [`Endpoint6Advert::register`](crate::engine::endpoint6_advert::Endpoint6Advert::register), so
-//! they all carry the current `endpoint6` and run one at a time. Running one at a time keeps the
-//! signed dates in order (issue #434): see [`Endpoint6Advert::register`](crate::engine::endpoint6_advert::Endpoint6Advert::register).
+//! they all carry the current `endpoint6` and run one at a time. Running one at a time means the
+//! latest-dated advert carries the latest `endpoint6`: see [`Endpoint6Advert::register`](crate::engine::endpoint6_advert::Endpoint6Advert::register).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -27,9 +27,6 @@ struct Endpoint6State {
     desired: Option<SocketAddr>,
     /// The `endpoint6` the last advert a relay accepted carried.
     published: Option<SocketAddr>,
-    /// The advert date read just after the last registration returned; the next advert is dated
-    /// after it.
-    last_signed: Option<String>,
 }
 
 /// The `endpoint6` state of this node's advert, shared by the threads that register it.
@@ -91,11 +88,11 @@ impl Endpoint6Advert {
     }
 
     /// Sign and register `registration` through `client`, carrying the current `endpoint6`
-    /// (none on a relay's own advert). Adverts are made one at a time, and each is dated after the
-    /// previous one returned: the client dates an advert with `advert_date_now()` (to the
-    /// millisecond), and a relay orders a node's adverts by that date (issue #434), so a withdraw
-    /// made in the same millisecond as the publish it replaces would not order after it. Issue
-    /// #583 will make the date source itself strictly increasing.
+    /// (none on a relay's own advert). Adverts are made one at a time. The client dates each
+    /// advert from the node's strictly increasing date source (issue #583), and a relay keeps the
+    /// latest-dated one (issue #434). Reading the `endpoint6` and dating the advert under one lock
+    /// keeps them in the same order: without it, an advert that read an older `endpoint6` could be
+    /// dated after one carrying the newer `endpoint6`, and the relay would keep the stale one.
     pub fn register(
         &self,
         registration: &AdvertRegistration,
@@ -150,8 +147,8 @@ impl Endpoint6Advert {
         registration: &AdvertRegistration,
         client: &dyn DdbClient,
     ) -> Result<(), BingleError> {
-        let (desired, last_signed) = match self.state.lock() {
-            Ok(g) => (g.desired, g.last_signed.clone()),
+        let desired = match self.state.lock() {
+            Ok(g) => g.desired,
             Err(_) => {
                 tracing::error!("[Endpoint6Advert] state lock poisoned; advert not registered");
                 return Err(BingleError::Other("advert state lock poisoned".to_string()));
@@ -162,28 +159,13 @@ impl Endpoint6Advert {
         } else {
             desired
         };
-        if let Some(last) = last_signed {
-            wait_for_later_date(&last);
-        }
         let result = registration.register(client, endpoint6);
-        if let Ok(mut g) = self.state.lock() {
-            g.last_signed = Some(crate::ddb::advert_date_now());
-            if result.is_ok() {
-                g.published = endpoint6;
-            }
+        if result.is_ok()
+            && let Ok(mut g) = self.state.lock()
+        {
+            g.published = endpoint6;
         }
         result
-    }
-}
-
-/// Wait until `advert_date_now()` is later than `last`, at most a few milliseconds when the clock
-/// runs forward. A clock that stepped back is not waited for (issue #583 covers that).
-fn wait_for_later_date(last: &str) {
-    for _ in 0..5 {
-        if crate::ddb::advert_date_now().as_str() > last {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

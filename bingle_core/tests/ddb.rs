@@ -50,3 +50,6 @@ pub mod advert_record_endpoint6;
 
 #[path = "ddb/client/lookup_fallthrough.rs"]
 pub mod ddb_client_lookup_fallthrough;
+
+#[path = "ddb/advert_date_source.rs"]
+pub mod advert_date_source;
