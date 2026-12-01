@@ -10,7 +10,7 @@ use crate::api::bingle_jsi_api::BingleJsiApi;
 use crate::api::callback::{
     ListeningCallback, LogCallback, MailboxCheckCallback, MessageCallback, PushRegistrationCallback,
 };
-use crate::api::debounce::{Debounce, NETWORK_CHANGE_DEBOUNCE};
+use crate::api::debounce::{Debounce, DebounceCall, NETWORK_CHANGE_DEBOUNCE};
 use crate::api::error::BingleJsiError;
 use crate::api::types::{
     BingleJsiConfig, BingleMessage, Contact, ContactSource, DeliveryRoute, FailureKind,
@@ -97,7 +97,7 @@ pub struct BingleJsiApiImpl {
     /// `enable_global_block` is on.
     global_blocklist: Option<Arc<GlobalBlocklist>>,
     /// Collapses a burst of `network_change` calls into one rediscovery (issue #526).
-    network_change_debounce: Debounce,
+    network_change_debounce: Arc<Debounce>,
 }
 
 /// Default period of the store-and-forward backstop Mailbox poll when the JSI config does not set
@@ -1376,7 +1376,7 @@ impl BingleJsiApiImpl {
             send_pending_messages: config.send_pending_messages.unwrap_or(false),
             pending_sender: pending_sender.clone(),
             global_blocklist,
-            network_change_debounce: Debounce::new(NETWORK_CHANGE_DEBOUNCE),
+            network_change_debounce: Arc::new(Debounce::new(NETWORK_CHANGE_DEBOUNCE)),
         });
 
         // Output INFO with version information as early as possible
@@ -1889,7 +1889,7 @@ impl BingleJsiApiImpl {
         let Some(this) = Arc::get_mut(&mut built) else {
             panic!("a freshly built instance is not shared");
         };
-        this.network_change_debounce = Debounce::new(window);
+        this.network_change_debounce = Arc::new(Debounce::new(window));
         built
     }
 
@@ -1984,7 +1984,7 @@ impl BingleJsiApiImpl {
             send_pending_messages,
             pending_sender: Arc::new(Mutex::new(None)),
             global_blocklist,
-            network_change_debounce: Debounce::new(NETWORK_CHANGE_DEBOUNCE),
+            network_change_debounce: Arc::new(Debounce::new(NETWORK_CHANGE_DEBOUNCE)),
         })
     }
 
@@ -3136,16 +3136,41 @@ impl BingleJsiApi for BingleJsiApiImpl {
             tracing::debug!("[BingleJsiApiImpl] network_change(): engine not started, ignored");
             return Ok(());
         }
-        if !self
-            .network_change_debounce
-            .should_fire(std::time::Instant::now())
-        {
-            tracing::debug!("[BingleJsiApiImpl] network_change(): within the debounce window");
-            return Ok(());
+        match self.network_change_debounce.call(std::time::Instant::now()) {
+            DebounceCall::Fire => {
+                tracing::info!("[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN");
+                // Returns at once: the engine rediscovers and re-resolves on its own threads
+                // (issue #496).
+                self.api.network_change();
+            }
+            DebounceCall::ScheduleTrailing(delay) => {
+                // A later event of the same burst, often the network the device settled on (NetInfo
+                // can report "none" before "cellular"): rediscover again at the window's end, so
+                // that state is picked up too.
+                tracing::debug!(
+                    "[BingleJsiApiImpl] network_change(): within the debounce window; again in {:?}",
+                    delay
+                );
+                let debounce = self.network_change_debounce.clone();
+                let api = self.api.clone();
+                let started = self.started.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    let running = started.lock().map(|g| *g).unwrap_or(false);
+                    if running && debounce.fire_trailing(std::time::Instant::now()) {
+                        tracing::info!(
+                            "[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN (end of burst)"
+                        );
+                        api.network_change();
+                    }
+                });
+            }
+            DebounceCall::Pending => {
+                tracing::debug!(
+                    "[BingleJsiApiImpl] network_change(): within the debounce window; already due again"
+                );
+            }
         }
-        tracing::info!("[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN");
-        // Returns at once: the engine rediscovers and re-resolves on its own threads (issue #496).
-        self.api.network_change();
         Ok(())
     }
 }

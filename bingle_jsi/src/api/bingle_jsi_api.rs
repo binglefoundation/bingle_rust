@@ -470,9 +470,10 @@ pub trait BingleJsiApi: Send + Sync {
     /// was routable and re-resolves the STUN servers (issues #496, #526). Call it from the host
     /// app's connectivity listener.
     ///
-    /// Returns at once: the work runs on the engine's own threads. A call within
-    /// [`NETWORK_CHANGE_DEBOUNCE`](crate::api::debounce::NETWORK_CHANGE_DEBOUNCE) of the last one
-    /// acted on is ignored, since one switch fires several connectivity events. With no engine
-    /// running it does nothing and returns `Ok`.
+    /// Returns at once: the work runs on the engine's own threads. One switch fires several
+    /// connectivity events, so the first call acts at once and further calls within
+    /// [`NETWORK_CHANGE_DEBOUNCE`](crate::api::debounce::NETWORK_CHANGE_DEBOUNCE) of it act once
+    /// more at the end of that window, picking up the network the device settled on. With no
+    /// engine running it does nothing and returns `Ok`.
     fn network_change(&self) -> Result<(), BingleJsiError>;
 }

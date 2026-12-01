@@ -151,6 +151,6 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   3. Send a message to another account after each switch.
   4. Repeat on the other platform.
 - **Passes when:**
-  - each switch logs `[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN` once, followed by `[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers`, even when the connectivity listener reports several events for it;
+  - each switch logs `[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN` once, plus at most one `... (end of burst)` line about 2 seconds later when the connectivity listener reports several events for it, each followed by `[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers`;
   - the app stays responsive during the switch (the call returns at once), and no `networkChange` rejection is logged;
   - the messages in step 3 are delivered.
