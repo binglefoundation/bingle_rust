@@ -6,7 +6,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use bingle_core::api::bingle_api::{NetworkEndpoint, StartOptions, UserId};
-use bingle_core::engine::triangle_v6::{IPV6_TRIANGLE_TAG_PREFIX, Ipv6Test3, Ipv6TriangleResponse};
+use bingle_core::engine::triangle_v6::{Ipv6Test3, Ipv6TriangleResponse};
 use bingle_core::engine::{Engine, EngineState, Ipv6Triangle, NatType, NatTypeV6};
 use bingle_core::relay::relay_finder::RelayInfo;
 use bingle_core::stun::StunState;
@@ -76,16 +76,22 @@ fn rotated_mapped() -> SocketAddr {
     SocketAddr::new(ROTATED.into(), 40000)
 }
 
-/// The IPv6 triangle tests the engine has sent: TriangleTest1 messages with a `v6-` tag.
+/// The IPv6 triangle tests the engine has sent: TriangleTest1 messages checking an IPv6 address.
 fn ipv6_tests(sent: &Sent) -> Vec<(SocketAddr, String, serde_json::Value)> {
     sent.lock()
         .unwrap()
         .iter()
         .filter(|(_, _, m)| {
             m.get("type").and_then(|t| t.as_str()) == Some("TriangleTest1")
-                && m.get("tag")
-                    .and_then(|t| t.as_str())
-                    .is_some_and(|t| t.starts_with(IPV6_TRIANGLE_TAG_PREFIX))
+                && m.get("checkingEndpoint")
+                    .and_then(|v| {
+                        serde_json::from_value::<bingle_core::messages::types::InetSocketAddress>(
+                            v.clone(),
+                        )
+                        .ok()
+                    })
+                    .and_then(|ep| SocketAddr::try_from(ep).ok())
+                    .is_some_and(|a| a.is_ipv6())
         })
         .cloned()
         .collect()
@@ -188,11 +194,7 @@ pub fn with_the_option_off_no_ipv6_triangle_is_sent() {
         sent.lock().unwrap()
     );
 
-    // Responses and test 3 are left to the IPv4 path, as before the option existed.
-    assert_eq!(
-        eng.on_ipv6_triangle_response(Some("v6-abc"), false),
-        Ipv6TriangleResponse::NotIpv6
-    );
+    // Test 3 is left to the IPv4 path, as before the option existed.
     assert_eq!(
         eng.on_ipv6_triangle_test3(Some(v6_corner())),
         Ipv6Test3::Ipv4Path
@@ -234,19 +236,31 @@ pub fn the_test_waits_for_a_relay_and_is_sent_once_per_address() {
 pub fn only_the_matching_tag_is_taken_as_the_ipv6_response() {
     let (eng, _sent, tag) = engine_with_test_sent();
     assert_eq!(
-        eng.on_ipv6_triangle_response(None, false),
-        Ipv6TriangleResponse::NotIpv6,
-        "an untagged response is the IPv4 test's"
-    );
-    assert_eq!(
-        eng.on_ipv6_triangle_response(Some("v6-someone-else"), false),
+        eng.on_ipv6_triangle_response(&uuid::Uuid::new_v4().to_string(), false),
         Ipv6TriangleResponse::Ignore
     );
     assert_eq!(
-        eng.on_ipv6_triangle_response(Some(&tag), false),
-        Ipv6TriangleResponse::AwaitTest3 { tag: tag.clone() }
+        eng.on_ipv6_triangle_response(&tag, false),
+        Ipv6TriangleResponse::AwaitTest3
     );
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
+}
+
+/// The test's tag is an ordinary request/response UUID with a waiter registered, so the DTLS
+/// handler hands the relay's response to that waiter rather than to the `TriangleTest1Response`
+/// handler, which would run the IPv4 registration fallback.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_test_is_tagged_with_a_registered_response_waiter() {
+    let (eng, _sent, tag) = engine_with_test_sent();
+    let tag = uuid::Uuid::parse_str(&tag).expect("the tag is a UUID");
+    assert!(
+        eng.pending_responses_arc()
+            .lock()
+            .unwrap()
+            .contains_key(&tag),
+        "a waiter is registered for the tag"
+    );
 }
 
 #[test]
@@ -276,7 +290,7 @@ pub fn ipv6_test3_sets_the_ipv6_result_without_touching_ipv4() {
 
     // The response that follows (the relay sends it after test 2) is a no-op.
     assert_eq!(
-        eng.on_ipv6_triangle_response(Some(&tag), false),
+        eng.on_ipv6_triangle_response(&tag, false),
         Ipv6TriangleResponse::Ignore
     );
     eng.ipv6_triangle_deadline(&tag);
@@ -315,8 +329,8 @@ pub fn an_unrequested_ipv6_test3_is_ignored() {
 pub fn no_test3_by_the_deadline_is_failed() {
     let (eng, _sent, tag) = engine_with_test_sent();
     assert!(matches!(
-        eng.on_ipv6_triangle_response(Some(&tag), false),
-        Ipv6TriangleResponse::AwaitTest3 { .. }
+        eng.on_ipv6_triangle_response(&tag, false),
+        Ipv6TriangleResponse::AwaitTest3
     ));
     eng.ipv6_triangle_deadline(&tag);
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Failed);
@@ -349,7 +363,7 @@ pub fn no_response_at_all_stays_untested() {
 pub fn no_corner_node_stays_untested_and_is_not_re_sent() {
     let (eng, sent, tag) = engine_with_test_sent();
     assert_eq!(
-        eng.on_ipv6_triangle_response(Some(&tag), true),
+        eng.on_ipv6_triangle_response(&tag, true),
         Ipv6TriangleResponse::Ignore
     );
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
@@ -389,7 +403,7 @@ pub fn a_mapping_change_resets_the_result_and_re_runs_the_test() {
 
     // The old run's messages no longer match.
     assert_eq!(
-        eng.on_ipv6_triangle_response(Some(&old_tag), false),
+        eng.on_ipv6_triangle_response(&old_tag, false),
         Ipv6TriangleResponse::Ignore
     );
 }
@@ -400,7 +414,7 @@ pub fn losing_the_ipv6_mapping_forgets_the_run() {
     let (eng, sent, tag) = engine_with_test_sent();
     eng.test_stun_v6_process(StunState::Blocked, None);
     assert_eq!(
-        eng.on_ipv6_triangle_response(Some(&tag), false),
+        eng.on_ipv6_triangle_response(&tag, false),
         Ipv6TriangleResponse::Ignore
     );
     assert_eq!(

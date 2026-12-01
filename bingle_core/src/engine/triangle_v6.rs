@@ -2,10 +2,14 @@
 //! `StartOptions::ipv6_triangle_test`.
 //!
 //! When the IPv6 STUN result shows no NAT (the mapped address is one of the host's own), the client
-//! sends `TriangleTest1 {checkingEndpoint: <IPv6 mapped>, doNotUseEndpoints: <IPv6 seen>, tag:
-//! "v6-<nonce>"}` to its registration relay, but only to a relay that advertises an IPv6 endpoint:
-//! that is the capability signal (#499 decision 1). The relay has a corner relay send
-//! `TriangleTest3` to the IPv6 address and answers with a `TriangleTest1Response` echoing the tag.
+//! sends `TriangleTest1 {checkingEndpoint: <IPv6 mapped>, doNotUseEndpoints: <IPv6 seen>, tag}` to
+//! its registration relay, but only to a relay that advertises an IPv6 endpoint: that is the
+//! capability signal (#499 decision 1). The relay has a corner relay send `TriangleTest3` to the
+//! IPv6 address and answers with a `TriangleTest1Response` echoing the tag.
+//!
+//! The tag is an ordinary request/response UUID with a waiter registered for it, so the response
+//! goes to the waiter, never to the `TriangleTest1Response` handler that runs the IPv4 registration
+//! fallback. A thread waits for it and applies it to the run.
 //!
 //! - A test 3 that arrives over IPv6 while the test runs: `Succeeded`, so IPv6 is `Open`.
 //! - A response with a corner, then no test 3 by the deadline: `Failed` (`OpenFirewalled`).
@@ -24,16 +28,10 @@ use crate::messages::types::{InetSocketAddress, Message, RelayMessage, RelayTria
 use crate::relay::relay_finder::RelayInfo;
 use crate::stun::StunState;
 
-/// Prefix of the `tag` on an IPv6 `TriangleTest1`. The relay echoes the tag as `responseTag`, so
-/// the client tells the IPv6 test's response from the IPv4 one's without a new message field.
-pub const IPV6_TRIANGLE_TAG_PREFIX: &str = "v6-";
-
-/// Whether `tag` is an IPv6 triangle test's tag. The DTLS handler routes a message whose
-/// `responseTag` is one of these to the triangle handler instead of treating it as the answer to a
-/// request/response waiter, whose tags are UUIDs.
-pub fn is_ipv6_triangle_tag(tag: &str) -> bool {
-    tag.starts_with(IPV6_TRIANGLE_TAG_PREFIX)
-}
+/// How long the client waits for the relay's `TriangleTest1Response`. The relay sends it
+/// `TRIANGLE_TEST_1_DELAY` (10 seconds) after test 2; a relay without the relay side never answers,
+/// and the result stays `Untested`.
+pub const IPV6_TRIANGLE_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long the client waits for test 3 after the relay's response. The relay sends its response
 /// `TRIANGLE_TEST_1_DELAY` after test 2, so test 3 has normally arrived by then; this matches the
@@ -43,14 +41,12 @@ pub const IPV6_TRIANGLE_TEST3_GRACE: std::time::Duration = std::time::Duration::
 /// How the client handles a `TriangleTest1Response`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ipv6TriangleResponse {
-    /// Not an IPv6 test's response (untagged, or the option is off): the IPv4 path handles it.
-    NotIpv6,
     /// An IPv6 test's response that needs nothing more: a stale tag, a test already decided, or a
     /// relay with no corner to test with (the result stays `Untested`).
     Ignore,
     /// The relay found a corner: wait for test 3 until the deadline, then call
-    /// [`Engine::ipv6_triangle_deadline`] with `tag`.
-    AwaitTest3 { tag: String },
+    /// [`Engine::ipv6_triangle_deadline`].
+    AwaitTest3,
 }
 
 /// How the client handles a `TriangleTest3`, by the address family it arrived on.
@@ -122,15 +118,12 @@ impl Engine {
             return false;
         };
 
-        let tag = format!(
-            "{}{}",
-            IPV6_TRIANGLE_TAG_PREFIX,
-            uuid::Uuid::new_v4().simple()
-        );
-        // Record the run before sending, and send without holding the lock, so a fast response or
-        // test 3 finds it.
+        let tag = uuid::Uuid::new_v4();
+        // Register the waiter and record the run before sending, and send without holding the
+        // lock, so a fast response or test 3 finds them.
+        self.register_pending(tag);
         *run = Some(Ipv6TriangleRun {
-            tag: tag.clone(),
+            tag: tag.to_string(),
             tested: mapped,
             phase: Ipv6TrianglePhase::AwaitingResponse,
         });
@@ -139,7 +132,7 @@ impl Engine {
             app: None,
             checking_endpoint: mapped.into(),
             do_not_use_endpoints: self.seen_ipv6_endpoints(),
-            tag: Some(tag.clone()),
+            tag: Some(tag.to_string()),
         }));
         let json = crate::messages::marshal::to_json_value(&msg);
         let ok = send(
@@ -155,23 +148,71 @@ impl Engine {
             tag,
             ok
         );
+        if ok {
+            self.await_ipv6_triangle_response(tag);
+        } else {
+            // Like a relay that never answers: the run stays waiting and is not re-sent.
+            self.remove_pending(&tag);
+        }
         true
     }
 
-    /// Handle a `TriangleTest1Response` carrying `response_tag`. Only a response tagged for the
-    /// IPv6 run in flight counts; the caller never runs the IPv4 fallback for anything but
-    /// [`Ipv6TriangleResponse::NotIpv6`].
+    /// Wait on a thread for the response to the IPv6 test tagged `tag`, then apply it to the run;
+    /// when the relay found a corner, wait out the test 3 deadline as well.
+    fn await_ipv6_triangle_response(&self, tag: uuid::Uuid) {
+        let pending = self.pending_responses_arc();
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        std::thread::spawn(move || {
+            let _guard = span.enter();
+            let Some(response) =
+                Engine::wait_for_response_static(pending, &tag, IPV6_TRIANGLE_RESPONSE_TIMEOUT)
+            else {
+                tracing::info!(
+                    "[Engine] IPv6 triangle: no TriangleTest1Response for tag {}; result stays Untested",
+                    tag
+                );
+                return;
+            };
+            if response.get("type").and_then(|t| t.as_str()) != Some("TriangleTest1Response") {
+                tracing::warn!(
+                    "[Engine] IPv6 triangle: unexpected response for tag {}: {}; ignored",
+                    tag,
+                    response
+                );
+                return;
+            }
+            let no_corner_node = response
+                .get("noCornerNode")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let tag = tag.to_string();
+            let Some(api) = api_weak.upgrade() else {
+                tracing::warn!("[Engine] IPv6 triangle: api dropped; response not applied");
+                return;
+            };
+            let mut next = Ipv6TriangleResponse::Ignore;
+            api.with_engine(&mut |e| next = e.on_ipv6_triangle_response(&tag, no_corner_node));
+            drop(api);
+            if next != Ipv6TriangleResponse::AwaitTest3 {
+                return;
+            }
+            std::thread::sleep(IPV6_TRIANGLE_TEST3_GRACE);
+            let Some(api) = api_weak.upgrade() else {
+                tracing::warn!("[Engine] IPv6 triangle: api dropped; deadline not applied");
+                return;
+            };
+            api.with_engine(&mut |e| e.ipv6_triangle_deadline(&tag));
+        });
+    }
+
+    /// Apply the relay's `TriangleTest1Response` to the IPv6 test tagged `tag`. Only the run in
+    /// flight with that tag, still waiting for its response, is changed.
     pub fn on_ipv6_triangle_response(
         &self,
-        response_tag: Option<&str>,
+        tag: &str,
         no_corner_node: bool,
     ) -> Ipv6TriangleResponse {
-        if !self.opts().ipv6_triangle_test {
-            return Ipv6TriangleResponse::NotIpv6;
-        }
-        let Some(tag) = response_tag.filter(|t| is_ipv6_triangle_tag(t)) else {
-            return Ipv6TriangleResponse::NotIpv6;
-        };
         let Ok(mut guard) = self.ipv6_triangle_run.lock() else {
             tracing::error!("[Engine] ipv6_triangle_run lock poisoned; IPv6 response dropped");
             return Ipv6TriangleResponse::Ignore;
@@ -195,9 +236,7 @@ impl Engine {
             return Ipv6TriangleResponse::Ignore;
         }
         run.phase = Ipv6TrianglePhase::AwaitingTest3;
-        Ipv6TriangleResponse::AwaitTest3 {
-            tag: tag.to_string(),
-        }
+        Ipv6TriangleResponse::AwaitTest3
     }
 
     /// The deadline for test 3 of the run tagged `tag` has passed. If that run is still waiting

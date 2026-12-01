@@ -1,5 +1,6 @@
-// Issue #499 slice B: the client's triangle handlers send an IPv6 test 3 and a `v6-` tagged test-1
-// response to the IPv6 state, and never into the IPv4 FullCone or registration path.
+// Issue #499 slice B: the client's triangle handlers send an IPv6 test 3 to the IPv6 state, and
+// never into the IPv4 FullCone path. The IPv6 test-1 response goes to its request/response waiter,
+// not these handlers (see tests/engine/triangle_v6.rs).
 
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -128,33 +129,6 @@ pub fn ipv4_test3_still_sets_full_cone() {
         &RelayTriangleTest3 { app: None },
     );
     assert_eq!(*rec.nat_types.lock().unwrap(), vec![NatType::FullCone]);
-    assert_eq!(rec.engine.ipv6_triangle_result(), Ipv6Triangle::Untested);
-}
-
-#[test]
-#[cfg(not(target_os = "ios"))]
-pub fn an_ipv6_test1_response_never_runs_the_ipv4_registration() {
-    let (api, rec, tag) = setup();
-    let relay: SocketAddr = "9.9.9.9:7000".parse().unwrap();
-    // A no-corner response runs the IPv4 fallback at once, so its absence is observable here.
-    DefaultPrintingHandler.on_triangle_test1_response(
-        api.clone(),
-        &from(&api, relay),
-        &RelayTriangleTest1Response {
-            app: None,
-            no_corner_node: true,
-            response_tag: Some(tag),
-        },
-    );
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(
-        rec.states.lock().unwrap().is_empty(),
-        "no NATRestricted fallback"
-    );
-    assert!(
-        rec.nat_types.lock().unwrap().is_empty(),
-        "no Restricted fallback"
-    );
     assert_eq!(rec.engine.ipv6_triangle_result(), Ipv6Triangle::Untested);
 }
 
