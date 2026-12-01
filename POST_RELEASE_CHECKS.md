@@ -127,3 +127,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 2 prints a 91-byte record starting `81`, followed by the 16 bytes of the relay's IPv6 address and its port;
   - step 3 shows the relay with `ipv6=[<its IPv6 address>]:<port>`;
   - after the stop, step 2 prints nothing (the record is cleared), and the relay's log shows `Cleared static endpoints` with `IPv6 true`.
+
+### #590 alerts and push registration name accounts by address
+
+- **Merged in:** the PR for #590; first ships in the next release. **The notify gateway must accept `bingle-notify:v2` before the app is released:** one that doesn't refuses its alerts and registrations, and messages are unaffected.
+- **Needs:** a device build of the app (bingle_ux_rn) with the new `react-native-bingle-jsi` and the app's part of #590, installed over the previous version; a second account on any client; the gateway's v2 deployed.
+- **Steps:**
+  1. Open the upgraded app once, so it registers again without signing in or restoring.
+  2. Close the app (swipe it away), and send it a message from the second account with store-and-forward off.
+  3. Send another with store-and-forward on, after two minutes.
+- **Passes when:**
+  - the gateway's register log shows one `register.ok` after step 1, and none when the app is opened again;
+  - each message wakes the closed app with a notification;
+  - the sender's message still shows as undelivered or stored as before: a failed alert changes nothing.

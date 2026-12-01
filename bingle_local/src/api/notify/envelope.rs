@@ -1,13 +1,15 @@
-//! The content-free `/alert` envelope: its body type, the signer, and the freshness helpers.
+//! The content-free `/alert` body, the canonical `bingle-notify:v2` signer shared with `/register`,
+//! and the freshness helpers.
 //!
-//! The envelope is signed with the shared canonical `bingle-notify:v1` signer
-//! ([`AlgoOps::sign_notify_envelope`]) so the bytes match the gateway's `verify.ts` and the
-//! committed cross-impl vector. No new crypto lives here.
+//! Version 2 (issue #590) names accounts by address, which is the public key, so the gateway checks
+//! the signature without looking anything up. The bytes match the gateway's `verify.ts` and the
+//! committed cross-impl vector.
 
 use algo_ops::AlgoOps;
 use base64::{Engine as _, engine::general_purpose};
 use bingle_core::api::bingle_api::BingleError;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 /// How far ahead the alert envelope's `exp` is set. Kept short (the contract allows up to 60s) so a
 /// captured envelope cannot be replayed long after give-up.
@@ -16,45 +18,96 @@ const ALERT_EXP_SECS: i64 = 45;
 /// Number of random bytes in a fresh nonce. The contract requires at least 16 bytes of entropy.
 const NONCE_BYTES: usize = 16;
 
-/// Body of a `POST /alert` to the notify gateway. Content-free: it carries no sender, preview, or
-/// ciphertext — only the signed envelope identifying `(iss, audience)` and its freshness. Field
+/// The envelope version: the number in a body's `v`, and in the signed message's prefix.
+pub const ENVELOPE_VERSION: u32 = 2;
+
+/// Sign the canonical envelope with `ops`' key, returning the base64 signature.
+///
+/// The signed message is the newline-delimited UTF-8 string
+/// `"bingle-notify:v2"\nroute\niss\naudience\nbodyHash\nnonce\nexp`, where `iss` and `audience` are
+/// addresses and `bodyHash` is the lowercase hex SHA-256 of `body`. It is signed as
+/// `Ed25519(sk, "MX" || message)`, Algorand's byte signing, which `algosdk.verifyBytes` checks.
+/// `iss` is always the signer's own address, so it can't disagree with the key.
+#[doc(hidden)]
+pub fn sign_envelope(
+    ops: &AlgoOps,
+    route: &str,
+    audience: &str,
+    body: &str,
+    nonce: &str,
+    exp: i64,
+) -> Result<SignedEnvelope, BingleError> {
+    let iss = ops.address_str().map_err(BingleError::from_anyhow)?;
+    let body_hash: String = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let message = format!(
+        "MXbingle-notify:v{ENVELOPE_VERSION}\n{route}\n{iss}\n{audience}\n{body_hash}\n{nonce}\n{exp}"
+    );
+    let sig = ops
+        .sign_bytes(message.as_bytes())
+        .map_err(BingleError::from_anyhow)?;
+    Ok(SignedEnvelope {
+        iss,
+        sig: general_purpose::STANDARD.encode(sig),
+    })
+}
+
+/// The signer's address and its signature, from [`sign_envelope`].
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedEnvelope {
+    /// The signer's address.
+    pub iss: String,
+    /// Base64 Ed25519 signature.
+    pub sig: String,
+}
+
+/// Body of a `POST /alert` to the notify gateway. Content-free: it carries no preview or ciphertext
+/// and no handle — only the signed envelope identifying `(iss, audience)` and its freshness. Field
 /// names match the gateway's request schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AlertRequest {
-    /// The local handle that gave up (envelope issuer).
+    /// The envelope version, [`ENVELOPE_VERSION`].
+    pub v: u32,
+    /// The address of the account that gave up (envelope issuer).
     pub iss: String,
-    /// The recipient handle to wake.
+    /// The address of the recipient to wake.
     pub audience: String,
     /// Fresh per-request nonce (base64 of >=16 random bytes).
     pub nonce: String,
     /// Absolute expiry (unix seconds), a short window ahead of now.
     pub exp: i64,
-    /// Base64 Ed25519 signature over the canonical `bingle-notify:v1` alert message.
+    /// Base64 Ed25519 signature over the canonical alert message.
     pub sig: String,
 }
 
-/// Build and sign the canonical content-free `/alert` envelope for `audience`.
-///
-/// `iss` is the local handle; `audience` is the recipient to wake. Uses the shared signer so the
-/// bytes are byte-for-byte identical to the gateway's `verify.ts` and the committed cross-impl
-/// vector (`route = "alert"`, `bodyHash = sha256("")`, `token`/`env` unused). No new crypto.
+/// Build and sign the canonical content-free `/alert` envelope for the account at `audience`, issued
+/// by the account `ops` signs for. Fails if `audience` isn't a valid address.
 #[doc(hidden)]
 pub fn build_alert_request(
     ops: &AlgoOps,
-    iss: &str,
     audience: &str,
     nonce: &str,
     exp: i64,
 ) -> Result<AlertRequest, BingleError> {
-    let sig = ops
-        .sign_notify_envelope("alert", iss, audience, "", "", nonce, exp)
-        .map_err(BingleError::from_anyhow)?;
+    // Decoding doesn't check the checksum, so compare with the address the key makes.
+    let key = algo_ops::address_to_byte_key(audience).map_err(BingleError::from_anyhow)?;
+    let canonical = algo_ops::byte_key_to_address(&key).map_err(BingleError::from_anyhow)?;
+    if canonical != audience {
+        return Err(BingleError::Other(
+            "the alert's recipient is not a valid address".to_string(),
+        ));
+    }
+    let signed = sign_envelope(ops, "alert", audience, "", nonce, exp)?;
     Ok(AlertRequest {
-        iss: iss.to_string(),
+        v: ENVELOPE_VERSION,
+        iss: signed.iss,
         audience: audience.to_string(),
         nonce: nonce.to_string(),
         exp,
-        sig,
+        sig: signed.sig,
     })
 }
 

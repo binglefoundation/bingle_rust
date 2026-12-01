@@ -327,12 +327,8 @@ class MockBingleJsiApi: BingleJsiApiProtocol {
 
     func apnsRegistrationFailed(reason: String) {}
 
-    func signNotifyEnvelope(route: String, iss: String, audience: String, token: String, env: String, topic: String?, nonce: String, exp: Int64) throws -> String {
-        return ""
-    }
-
-    func buildNotifyRegisterRequest(iss: String, token: String, env: String, topic: String?) throws -> NotifyRegisterRequest {
-        return NotifyRegisterRequest(iss: iss, token: token, env: env, topic: topic, nonce: "", exp: 0, sig: "")
+    func buildNotifyRegisterRequest(token: String, env: String, topic: String?) throws -> NotifyRegisterRequest {
+        return NotifyRegisterRequest(v: 2, iss: "", token: token, env: env, topic: topic, nonce: "", exp: 0, sig: "")
     }
 
     func signRegistrationGroup(transactions: [String], signIndexes: [UInt32], handle: String) throws -> [String] {

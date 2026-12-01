@@ -70,19 +70,7 @@ RCT_EXTERN_METHOD(registerKeypair:(NSString *)handle
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
-RCT_EXTERN_METHOD(signNotifyEnvelope:(NSString *)route
-                  iss:(NSString *)iss
-                  audience:(NSString *)audience
-                  token:(NSString *)token
-                  env:(NSString *)env
-                  topic:(NSString *)topic
-                  nonce:(NSString *)nonce
-                  exp:(nonnull NSNumber *)exp
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(buildNotifyRegisterRequest:(NSString *)iss
-                  token:(NSString *)token
+RCT_EXTERN_METHOD(buildNotifyRegisterRequest:(NSString *)token
                   env:(NSString *)env
                   topic:(NSString *)topic
                   resolver:(RCTPromiseResolveBlock)resolve

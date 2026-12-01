@@ -147,42 +147,13 @@ pub trait BingleJsiApi: Send + Sync {
     /// Register the current keypair with Bingle using the provided handle.
     fn register_keypair(&self, handle: String) -> Result<(), BingleJsiError>;
 
-    /// Sign the canonical bingle-notify envelope with the active keypair and return the base64
-    /// signature. This is the signing primitive the RN app (which has no algosdk) uses to build
-    /// the `/register` (and `/alert`) envelopes the notify gateway verifies. For `/register`, prefer
-    /// [`build_notify_register_request`](Self::build_notify_register_request), which sets the nonce
-    /// and `exp` after the lock is held (#392).
-    ///
-    /// The signed message is the fixed, newline-delimited UTF-8 string
-    /// `"bingle-notify:v1"\nroute\niss\naudience\nbodyHash\nnonce\nexp`, signed as
-    /// `Ed25519(sk, "MX" || msg)` (the Algorand byte-signing prefix). `bodyHash` is the lowercase
-    /// hex SHA-256 of the route-specific body: for `"register"`, `sha256(token + "\n" + env)`, with
-    /// `"\n" + topic` appended when `topic` (the app's APNs topic, its bundle ID) is given; for
-    /// `"alert"`, `sha256("")` (in which case `audience` is the recipient handle, `token`/`env` are
-    /// ignored and `topic` must be `None`). Errors if no keypair is set.
-    #[allow(clippy::too_many_arguments)]
-    fn sign_notify_envelope(
-        &self,
-        route: String,
-        iss: String,
-        audience: String,
-        token: String,
-        env: String,
-        topic: Option<String>,
-        nonce: String,
-        exp: i64,
-    ) -> Result<String, BingleJsiError>;
-
     /// Build the signed `/register` body for the notify gateway with the active keypair (issue
-    /// #392): `iss` is the local handle, `token` the lowercase-hex APNs device token, `env`
-    /// `"sandbox"` or `"production"`, and `topic` the app's bundle ID (or `None` for the gateway's
-    /// default). The nonce (from the OS CSPRNG) and `exp` are set here, after the engine's lock is
-    /// held, so the envelope can't expire while the call waits. Prefer this to
-    /// [`sign_notify_envelope`](Self::sign_notify_envelope) for registration. Errors if no keypair
-    /// is set.
+    /// #392), issued by that keypair's address (#590): `token` is the lowercase-hex APNs device
+    /// token, `env` `"sandbox"` or `"production"`, and `topic` the app's bundle ID (or `None` for
+    /// the gateway's default). The nonce (from the OS CSPRNG) and `exp` are set here, after the engine's lock is
+    /// held, so the envelope can't expire while the call waits. Errors if no keypair is set.
     fn build_notify_register_request(
         &self,
-        iss: String,
         token: String,
         env: String,
         topic: Option<String>,

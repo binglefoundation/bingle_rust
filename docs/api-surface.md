@@ -102,12 +102,14 @@ Supported surface:
   `BingleApiLocalImpl::delete_account_with`, and `api::account_deletion::{AccountOptOut,
   ChainAccountOptOut}`. The module docs state what deletion removes and what stays.
 - Notification posting traits and requests: `api::notify::{AlertPoster, RegisterPoster,
-  AlertRequest, HttpAlertPoster, HttpRegisterPoster}`.
+  AlertRequest, HttpAlertPoster, HttpRegisterPoster}`. A request names accounts by address, never
+  by handle (#590), so the gateway needs `bingle-notify:v2`.
 - The re-export of `bingle_core::api::bingle_api::SendFailureKind`.
 
 **Internal (not supported; demote or `#[doc(hidden)]` in #174)**
 - Envelope/nonce/time helpers in `api::notify::envelope` (`fresh_nonce`, `now_secs`,
-  `alert_exp`, `alert_status_accepted`, `build_alert_request`) — construction detail.
+  `alert_exp`, `alert_status_accepted`, `build_alert_request`, `sign_envelope`), and the
+  `api::notify::{AlertRunner, RecipientLookup}` seams — construction detail.
 - `api::send_retry` helpers (`select_sendable_message`, `classify_send_error`, `SendFailure`,
   `is_transient_send_failure`, `pending_failure_reason`, `RETRY_BACKOFF`) — retry internals.
 

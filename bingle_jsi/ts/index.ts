@@ -264,22 +264,11 @@ export const BingleJsi = BingleJsiNative as {
     stale: boolean;
   }>;
   registerKeypair(handle: string): Promise<boolean>;
-  signNotifyEnvelope(
-    route: string,
-    iss: string,
-    audience: string,
-    token: string,
-    env: string,
-    topic: string | null,
-    nonce: string,
-    exp: number,
-  ): Promise<string>;
-  /** Build the signed notify-gateway `/register` body with the active keypair (#392). The nonce
-   *  and `exp` are set natively once the engine's lock is held, so the envelope can't expire while
-   *  the call waits. Send the result as the request's JSON body; `topic` is absent when not given.
-   *  Prefer this to `signNotifyEnvelope` for registration. */
+  /** Build the signed notify-gateway `/register` body with the active keypair (#392), issued by
+   *  its address (#590). The nonce and `exp` are set natively once the engine's lock is held, so the
+   *  envelope can't expire while the call waits. Send the result as the request's JSON body; `topic`
+   *  is absent when not given. */
   buildNotifyRegisterRequest(
-    iss: string,
     token: string,
     env: string,
     topic: string | null,

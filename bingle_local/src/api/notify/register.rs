@@ -1,13 +1,12 @@
 //! The `/register` envelope: its body type and the builder that signs it.
 //!
-//! Registers one APNs device token for the local handle so the gateway can fan out `/alert` nudges
-//! to it. Signed with the shared canonical `bingle-notify:v1` signer
-//! ([`AlgoOps::sign_notify_envelope`]) so the bytes match the gateway's `verify.ts` and the
-//! committed cross-impl vector. No new crypto lives here.
+//! Registers one APNs device token for the local account so the gateway can fan out `/alert` nudges
+//! to it. Signed with the canonical signer shared with `/alert`
+//! ([`sign_envelope`]).
 
 use algo_ops::AlgoOps;
 
-use super::envelope::{fresh_nonce, now_secs};
+use super::envelope::{ENVELOPE_VERSION, SignedEnvelope, fresh_nonce, now_secs, sign_envelope};
 use bingle_core::api::bingle_api::BingleError;
 use serde::Serialize;
 
@@ -15,7 +14,9 @@ use serde::Serialize;
 /// (`bingle_notify/src/handlers/register.ts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RegisterRequest {
-    /// The local handle registering a device (envelope issuer).
+    /// The envelope version, [`ENVELOPE_VERSION`].
+    pub v: u32,
+    /// The address of the account registering a device (envelope issuer).
     pub iss: String,
     /// Lowercase-hex APNs device token (64 hex chars).
     pub token: String,
@@ -29,7 +30,7 @@ pub struct RegisterRequest {
     pub nonce: String,
     /// Absolute expiry (unix seconds), a short window ahead of now.
     pub exp: i64,
-    /// Base64 Ed25519 signature over the canonical `bingle-notify:v1` register message.
+    /// Base64 Ed25519 signature over the canonical register message.
     pub sig: String,
 }
 
@@ -54,33 +55,29 @@ pub fn encode_apns_token(raw: &[u8]) -> Result<String, BingleError> {
     Ok(hex)
 }
 
-/// Sign the `/register` envelope for `token` under the local handle `iss`, returning the base64
-/// signature.
+/// Sign the `/register` envelope for `token`, issued by the account `ops` signs for.
 ///
 /// The register `bodyHash` preimage is `token + "\n" + env`, with `"\n" + topic` appended when the
 /// client names its APNs topic (the gateway's `bodyHash` in `verify.ts`). An absent topic and an
-/// empty one differ: an empty topic still appends the delimiter. The shared signer joins its
-/// `token` and `env` arguments with `"\n"`, so passing `env + "\n" + topic` as its env gives the
-/// gateway's exact bytes. This is the one place that knows the topic preimage.
+/// empty one differ: an empty topic still appends the delimiter. This is the one place that knows
+/// the preimage.
 #[doc(hidden)]
 pub fn sign_register_envelope(
     ops: &AlgoOps,
-    iss: &str,
     token: &str,
     env: &str,
     topic: Option<&str>,
     nonce: &str,
     exp: i64,
-) -> Result<String, BingleError> {
-    let env_and_topic = match topic {
-        Some(topic) => format!("{env}\n{topic}"),
-        None => env.to_string(),
+) -> Result<SignedEnvelope, BingleError> {
+    let body = match topic {
+        Some(topic) => format!("{token}\n{env}\n{topic}"),
+        None => format!("{token}\n{env}"),
     };
-    ops.sign_notify_envelope("register", iss, "", token, &env_and_topic, nonce, exp)
-        .map_err(BingleError::from_anyhow)
+    sign_envelope(ops, "register", "", &body, nonce, exp)
 }
 
-/// Build and sign the `/register` envelope for `token` under the local handle `iss`.
+/// Build and sign the `/register` envelope for `token`, issued by the account `ops` signs for.
 ///
 /// `token` is the lowercase-hex device token; `env` is `"sandbox"`/`"production"`; `topic` is the
 /// app's bundle ID, or `None` for the gateway's default. Signed by [`sign_register_envelope`], so
@@ -88,22 +85,22 @@ pub fn sign_register_envelope(
 #[doc(hidden)]
 pub fn build_register_request(
     ops: &AlgoOps,
-    iss: &str,
     token: &str,
     env: &str,
     topic: Option<&str>,
     nonce: &str,
     exp: i64,
 ) -> Result<RegisterRequest, BingleError> {
-    let sig = sign_register_envelope(ops, iss, token, env, topic, nonce, exp)?;
+    let signed = sign_register_envelope(ops, token, env, topic, nonce, exp)?;
     Ok(RegisterRequest {
-        iss: iss.to_string(),
+        v: ENVELOPE_VERSION,
+        iss: signed.iss,
         token: token.to_string(),
         env: env.to_string(),
         topic: topic.map(str::to_string),
         nonce: nonce.to_string(),
         exp,
-        sig,
+        sig: signed.sig,
     })
 }
 
@@ -119,12 +116,11 @@ const REGISTER_EXP_SECS: i64 = 45;
 /// had already expired.
 pub fn build_fresh_register_request(
     ops: &AlgoOps,
-    iss: &str,
     token: &str,
     env: &str,
     topic: Option<&str>,
 ) -> Result<RegisterRequest, BingleError> {
     let nonce = fresh_nonce();
     let exp = now_secs() + REGISTER_EXP_SECS;
-    build_register_request(ops, iss, token, env, topic, &nonce, exp)
+    build_register_request(ops, token, env, topic, &nonce, exp)
 }
