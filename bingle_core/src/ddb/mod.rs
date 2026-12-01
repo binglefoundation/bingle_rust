@@ -10,7 +10,9 @@ pub use advert_date::{
     ADVERT_CLOCK_SKEW, DdbWallClock, LEGACY_ADVERT_DATE, RecordDate, UPSERT_REJECTED_PREFIX,
     advert_date, advert_date_now, static_record_usable,
 };
-pub use advert_record::{AdvertRecord, InetSocketAddress, canonical_ip, is_advertisable_ipv6};
+pub use advert_record::{
+    AdvertRecord, InetSocketAddress, canonical_ip, is_advertisable_ipv6, is_emittable_endpoint6,
+};
 pub use client::{DdbClient, DdbClientImpl, NullDdbClient};
 
 /// DDB backend trait: minimal CRUD required by issue
@@ -219,19 +221,23 @@ impl AdvertRegistration {
         matches!(self, AdvertRegistration::Ip { am_relay: true, .. })
     }
 
-    /// Repeat this registration through `client`.
+    /// Repeat this registration through `client`, signing `endpoint6` into the advert (issue
+    /// #499). A relay's own advert never carries one from here: relays publish their IPv6 endpoint
+    /// on chain (#500).
     pub fn register(
         &self,
         client: &dyn DdbClient,
+        endpoint6: Option<std::net::SocketAddr>,
     ) -> Result<(), crate::api::bingle_api::BingleError> {
+        let endpoint6 = if self.is_relay() { None } else { endpoint6 };
         match self {
             AdvertRegistration::Ip { endpoint, am_relay } => {
-                client.register_ip(*endpoint, *am_relay)
+                client.register_ip(*endpoint, *am_relay, endpoint6)
             }
             AdvertRegistration::Relay {
                 relay_id,
                 relay_sig,
-            } => client.register_relay(relay_id.clone(), relay_sig.clone()),
+            } => client.register_relay(relay_id.clone(), relay_sig.clone(), endpoint6),
         }
     }
 }

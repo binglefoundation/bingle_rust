@@ -18,6 +18,8 @@ use crate::messages::{DefaultPrintingHandler, from_json_str};
 use algo_ops::{AlgoChainConfig, AlgoOps};
 
 mod advert_lifecycle;
+/// Publishing and withdrawing `endpoint6` in the client's advert (issue #499).
+pub mod endpoint6_advert;
 /// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
 pub mod nat_v6;
 mod relay_init_mutex;
@@ -366,6 +368,10 @@ pub struct Engine {
     advert_ttl: Option<std::time::Duration>,
     // The advert registration this node last made, repeated by advert_refresher (#280).
     advert_registration: Mutex<Option<crate::ddb::AdvertRegistration>>,
+    // The endpoint6 this node's advert carries (#499), shared by the threads that sign adverts.
+    endpoint6_advert: Arc<endpoint6_advert::Endpoint6Advert>,
+    // Background endpoint6 re-publishes still running (#499), joined by tests.
+    endpoint6_publishers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     // On a client: re-registers the advert every third of advert_ttl so relays keep it (#280).
     advert_refresher: Mutex<Option<crate::util::periodic_task::PeriodicTask>>,
     // On a relay: deletes client adverts older than advert_ttl (#280).
@@ -792,6 +798,8 @@ impl Engine {
             ),
             advert_ttl: crate::ddb::effective_advert_ttl(options.advert_ttl),
             advert_registration: Mutex::new(None),
+            endpoint6_advert: Arc::new(endpoint6_advert::Endpoint6Advert::new()),
+            endpoint6_publishers: Mutex::new(Vec::new()),
             advert_refresher: Mutex::new(None),
             advert_sweeper: Mutex::new(None),
         };
@@ -3877,6 +3885,9 @@ impl Engine {
             );
             self.notify_listening(self.listening.load(Ordering::SeqCst));
         }
+        // Publish or withdraw endpoint6 when the address reachable unsolicited changed (#499; a
+        // no-op unless the option is on).
+        self.sync_endpoint6_advert();
     }
 
     /// Forget all IPv6 state (on stop).
@@ -3896,6 +3907,8 @@ impl Engine {
         if let Ok(mut g) = self.ipv6_triangle_run.lock() {
             *g = None;
         }
+        // The advert was signed off; a restarted node publishes endpoint6 only after a new test.
+        self.endpoint6_advert.reset();
     }
 
     /// Internal setter used by BingleApiInternal to update engine state in a thread-safe way.

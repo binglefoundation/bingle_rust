@@ -142,7 +142,7 @@ pub fn ddb_client_register_relay_ok_and_persisted() {
     );
 
     // Perform register_relay against the relay
-    let res = cli.register_relay(relay_id.clone(), None);
+    let res = cli.register_relay(relay_id.clone(), None, None);
     assert!(res.is_ok(), "register_relay should succeed: {:?}", res);
 
     // Verify via an explicit DDB QueryResolve request: advert.relayId should equal relay_id

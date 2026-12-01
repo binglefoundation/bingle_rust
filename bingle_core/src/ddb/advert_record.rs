@@ -57,6 +57,16 @@ pub fn is_advertisable_ipv6(ip: &Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xe000) == 0x2000
 }
 
+/// True when this node may sign `addr` into its advert as `endpoint6` (issue #499): an IPv6
+/// address [`is_advertisable_ipv6`] accepts, other than loopback. Loopback stays usable when
+/// received, for the loopback test topologies, but a real node never publishes it.
+pub fn is_emittable_endpoint6(addr: &SocketAddr) -> bool {
+    match addr.ip() {
+        IpAddr::V6(v6) => !v6.is_loopback() && is_advertisable_ipv6(&v6),
+        IpAddr::V4(_) => false,
+    }
+}
+
 impl InetSocketAddress {
     /// The host as an IP address, IPv4-mapped IPv6 reduced to IPv4, or `None` when the host is
     /// not an IP address.

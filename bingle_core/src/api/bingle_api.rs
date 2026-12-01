@@ -613,8 +613,10 @@ pub struct StartOptions {
     pub reject_legacy_advert_dates: bool,
     /// Run the IPv6 triangle test (issue #499): when the IPv6 STUN result shows no NAT, ask the
     /// registration relay, if it advertises an IPv6 endpoint, to have a corner relay reach this
-    /// node unsolicited at its IPv6 address. Only a passed test makes IPv6 `Open`. Off by default
-    /// until the relay fleet runs the relay side and publishes IPv6 endpoints.
+    /// node unsolicited at its IPv6 address. Only a passed test makes IPv6 `Open`, and only then
+    /// does a client publish that address as `endpoint6` in its advert (withdrawn when a later
+    /// test fails or the mapping changes). Off by default until the relay fleet runs the relay
+    /// side and publishes IPv6 endpoints (#587).
     #[serde(default)]
     pub ipv6_triangle_test: bool,
 }

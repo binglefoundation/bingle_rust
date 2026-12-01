@@ -26,7 +26,12 @@ impl RecordingDdbClient {
 }
 
 impl DdbClient for RecordingDdbClient {
-    fn register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
+    fn register_ip(
+        &self,
+        endpoint: SocketAddr,
+        am_relay: bool,
+        _endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError> {
         self.registrations
             .lock()
             .unwrap()
@@ -37,6 +42,7 @@ impl DdbClient for RecordingDdbClient {
         &self,
         relay_id: String,
         relay_sig: Option<String>,
+        _endpoint6: Option<std::net::SocketAddr>,
     ) -> Result<(), BingleError> {
         self.registrations
             .lock()
@@ -175,10 +181,20 @@ pub fn zero_ttl_disables_the_refresh() {
 pub fn failed_registration_does_not_start_the_refresh() {
     struct FailingDdbClient;
     impl DdbClient for FailingDdbClient {
-        fn register_ip(&self, _e: SocketAddr, _r: bool) -> Result<(), BingleError> {
+        fn register_ip(
+            &self,
+            _e: SocketAddr,
+            _r: bool,
+            _e6: Option<SocketAddr>,
+        ) -> Result<(), BingleError> {
             Err(BingleError::Other("no relay".to_string()))
         }
-        fn register_relay(&self, _id: String, _sig: Option<String>) -> Result<(), BingleError> {
+        fn register_relay(
+            &self,
+            _id: String,
+            _sig: Option<String>,
+            _e6: Option<SocketAddr>,
+        ) -> Result<(), BingleError> {
             Err(BingleError::Other("no relay".to_string()))
         }
         fn lookup(&self, _id: &str) -> Result<NetworkEndpoint, BingleError> {
