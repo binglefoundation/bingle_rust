@@ -1722,26 +1722,6 @@ impl MessageHandler for DefaultPrintingHandler {
             msg.response_tag
         );
 
-        // The IPv6 triangle test's response (#499) is matched by its tag and never runs the IPv4
-        // registration fallback. Untagged responses, and all of them with the option off, take the
-        // IPv4 path as before.
-        let mut ipv6 = crate::engine::triangle_v6::Ipv6TriangleResponse::NotIpv6;
-        api.with_engine(&mut |e| {
-            ipv6 = e.on_ipv6_triangle_response(msg.response_tag.as_deref(), msg.no_corner_node)
-        });
-        match ipv6 {
-            crate::engine::triangle_v6::Ipv6TriangleResponse::NotIpv6 => {}
-            crate::engine::triangle_v6::Ipv6TriangleResponse::Ignore => return,
-            crate::engine::triangle_v6::Ipv6TriangleResponse::AwaitTest3 { tag } => {
-                let api_for_thread = api.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(crate::engine::triangle_v6::IPV6_TRIANGLE_TEST3_GRACE);
-                    api_for_thread.with_engine(&mut |e| e.ipv6_triangle_deadline(&tag));
-                });
-                return;
-            }
-        }
-
         if msg.no_corner_node {
             // No corner node available — immediately set NATRestricted if appropriate, then
             // run the same post-triangle logic that the delayed thread would execute.
