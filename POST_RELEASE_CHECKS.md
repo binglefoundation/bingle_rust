@@ -20,25 +20,6 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
-### #567 restarting a quiet session to a relay no longer fails its sends
-
-- **Merged in:** #570; first ships in the next release. The check runs on TestNet, after the release is rolled to both TestNet relays. Its result also decides #564.
-- **Needs:** both TestNet relays, signed in to the TestNet Amazon Web Services (AWS) account. No app build. Relay log groups are `/bingle/relay/<stack>`. Below, relay A is testnet-1 and relay B is testnet-2.
-- **Steps:**
-  1. Wait at least an hour after the roll, so that relay B has replaced its quiet session to relay A many times (about every 3 minutes, `silent for ... (limit 60s); starting a new one`).
-  2. Count relay B's session restarts to relay A in that hour, and its handshake and ripple failures:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay B stack> --start-time <start ms> --filter-pattern '?"starting a new one" ?"verified as" ?"unexpected EOF" ?"ripple to relay"' --query 'events[].message' --output text
-
-  3. Check relay A for failed handshakes from relay B in the same hour:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay A stack> --start-time <start ms> --filter-pattern '"accept handshake timeout"' --query 'events[].message' --output text
-
-- **Passes when:**
-  - step 2 shows session restarts to relay A, and no `verified as ''`, no `unexpected EOF`, and no `ripple to relay ... failed` for relay A;
-  - step 3 shows no `accept handshake timeout` from relay B.
-- **Then, for #564:** if it passes, close #564, or narrow it to fewer re-handshakes between servers if the MainNet gateway's handshake rate matters. If ripple failures to relay A remain, do #564's retry (part 3).
-
 ### #487 the gateway alarms fire when emails stop, and clear
 
 - **Merged in:** the PR for #487; first ships in the next release. There is no TestNet gateway, so the check runs on the MainNet gateway (`bingle-gateway-relay-prod-1`, ca-central-1), after a roll has deployed the release to it. It stops the gateway for a few hours: messages sent meanwhile wait in the Sidewinder Mailbox and are emailed when it restarts.
@@ -69,27 +50,6 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - in step 3 the alarm address gets an ALARM email for `bingle-gateway-relay-prod-1-no-heartbeat`, and an OK email within about an hour of the restart;
   - in step 4 it gets an ALARM email for `bingle-gateway-relay-prod-1-send-failing` about 30 minutes after the first `mailer: warning: could not send`, an OK email after sending resumes, and the queued message arrives in the inbox;
   - no `mailer-error` or `restarting` alarm fires during the check.
-
-### #434 relays check advert dates, and nodes on this release date their adverts
-
-- **Merged in:** the PR for #434; first ships in the next release. The check runs on TestNet, after the release is rolled to both TestNet relays.
-- **Needs:** both TestNet relays, signed in to the TestNet AWS account; the TestNet app on a phone, on any version (apps before this release still send the legacy date). Relay log groups are `/bingle/relay/<stack>`.
-- **Steps:**
-  1. Wait at least 30 minutes after the roll, so every live node has refreshed its advert (every 200 seconds).
-  2. Look for refused adverts on each relay:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay stack> --start-time <start ms> --filter-pattern '"rejecting advert"' --query 'events[].message' --output text
-
-  3. List which nodes still send the legacy date, on each relay:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay stack> --start-time <start ms> --filter-pattern '"accepting legacy advert date"' --query 'events[].message' --output text
-
-  4. On the phone, send a message to a second TestNet account and check it arrives and a reply comes back.
-- **Passes when:**
-  - step 2 shows no refusals, or only ones explained by a node whose clock is wrong (the line gives the record's date);
-  - step 3 lists only nodes on earlier releases, such as the app before it picks up this release; neither relay, nor anything else rolled with them, appears;
-  - step 4's message and reply both arrive.
-- **Later:** once the minimum supported app version includes this change, add `--reject-legacy-advert-dates` to the relays' start command in a separate change. Step 3 shows when no legacy adverts remain.
 
 ### #502 the roll gives an older ec2 relay instance its IPv6 address
 
