@@ -98,3 +98,6 @@ pub mod triangle_v6;
 
 #[path = "relay_suspect_recovery.rs"]
 pub mod relay_suspect_recovery;
+
+#[path = "endpoint6_advert.rs"]
+pub mod endpoint6_advert;

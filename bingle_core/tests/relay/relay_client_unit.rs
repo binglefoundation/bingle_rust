@@ -59,6 +59,7 @@ impl DdbClient for DdbMock {
         &self,
         _endpoint: SocketAddr,
         _am_relay: bool,
+        _endpoint6: Option<SocketAddr>,
     ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
         Err(bingle_core::api::bingle_api::BingleError::Other(
             "not used".into(),
@@ -68,6 +69,7 @@ impl DdbClient for DdbMock {
         &self,
         _relay_id: String,
         _relay_sig: Option<String>,
+        _endpoint6: Option<std::net::SocketAddr>,
     ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
         Err(bingle_core::api::bingle_api::BingleError::Other(
             "not used".into(),

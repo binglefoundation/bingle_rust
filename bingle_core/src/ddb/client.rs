@@ -24,20 +24,29 @@ const MAX_LOOKUP_RELAYS: usize = 3;
 /// Provides register_ip and lookup helpers that send DDB messages over the network
 /// and validate typed responses.
 pub trait DdbClient: Send + Sync {
-    /// Register/update our endpoint IP:port in the DDB via a relay.
-    fn register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError>;
-    /// Alias with camelCase to match external nomenclature.
+    /// Register/update our endpoint IP:port in the DDB via a relay. `endpoint6` is the IPv6
+    /// endpoint to sign into the advert (issue #499), or `None` for an advert without one; an
+    /// address that may not be advertised (see [`crate::ddb::is_emittable_endpoint6`]) is left out.
+    fn register_ip(
+        &self,
+        endpoint: SocketAddr,
+        am_relay: bool,
+        endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError>;
+    /// Alias with camelCase to match external nomenclature. Registers no IPv6 endpoint.
     #[allow(non_snake_case)]
     fn registerIP(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
-        self.register_ip(endpoint, am_relay)
+        self.register_ip(endpoint, am_relay, None)
     }
 
     /// Register/update our chosen relay association in the DDB via a relay.
-    /// relay_id must be a valid Algorand base32 address (36-byte decoded).
+    /// relay_id must be a valid Algorand base32 address (36-byte decoded). `endpoint6` is as for
+    /// [`DdbClient::register_ip`].
     fn register_relay(
         &self,
         relay_id: String,
         relay_sig: Option<String>,
+        endpoint6: Option<SocketAddr>,
     ) -> Result<(), BingleError>;
 
     /// Lookup an id in the DDB and build a NetworkSourceKey from its AdvertRecord.
@@ -68,6 +77,20 @@ fn warn_if_refused(resp: &JsonValue, context: &str) {
         tracing::warn!(
             "[DdbClientImpl::{context}] relay refused the advert: {reason}; check this device's clock"
         );
+    }
+}
+
+/// The `endpoint6` to sign into an advert (issue #499): `endpoint6` when it may be advertised,
+/// else `None`, logged, so a non-global address never leaves the node.
+fn emitted_endpoint6(endpoint6: Option<SocketAddr>, context: &str) -> Option<InetSocketAddress> {
+    let addr = endpoint6?;
+    if crate::ddb::is_emittable_endpoint6(&addr) {
+        Some(InetSocketAddress::from(addr))
+    } else {
+        tracing::warn!(
+            "[DdbClientImpl::{context}] not advertising endpoint6 {addr}: not a global unicast IPv6 address"
+        );
+        None
     }
 }
 
@@ -340,7 +363,12 @@ impl NullDdbClient {
 }
 
 impl DdbClient for NullDdbClient {
-    fn register_ip(&self, _endpoint: SocketAddr, _am_relay: bool) -> Result<(), BingleError> {
+    fn register_ip(
+        &self,
+        _endpoint: SocketAddr,
+        _am_relay: bool,
+        _endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError> {
         Err(BingleError::Other(
             "DDB client not configured (missing app_id or unsupported platform)".to_string(),
         ))
@@ -349,6 +377,7 @@ impl DdbClient for NullDdbClient {
         &self,
         _relay_id: String,
         _relay_sig: Option<String>,
+        _endpoint6: Option<SocketAddr>,
     ) -> Result<(), BingleError> {
         Err(BingleError::Other(
             "DDB client not configured (missing app_id or unsupported platform)".to_string(),
@@ -475,7 +504,12 @@ impl DdbClient for DdbClientImpl {
         Ok(out)
     }
 
-    fn register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
+    fn register_ip(
+        &self,
+        endpoint: SocketAddr,
+        am_relay: bool,
+        endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError> {
         // 1) Find relay to talk to
         let relay = match self.find_relay() {
             Ok(r) => r,
@@ -503,25 +537,18 @@ impl DdbClient for DdbClientImpl {
             }
         };
         let date = crate::ddb::advert_date_now();
-        let record = if let Some(sk) = self.api()?.get_signing_key() {
-            AdvertRecord::new(
-                my_id.clone(),
-                Some(InetSocketAddress::from(endpoint)),
-                Some(am_relay),
-                None,
-                None,
-                date,
-                &sk,
-            )
-        } else {
-            AdvertRecord::new_unsigned(
-                my_id.clone(),
-                Some(InetSocketAddress::from(endpoint)),
-                Some(am_relay),
-                None,
-                None,
-                date,
-            )
+        let record = AdvertRecord::new_unsigned(
+            my_id.clone(),
+            Some(InetSocketAddress::from(endpoint)),
+            Some(am_relay),
+            None,
+            None,
+            date,
+        )
+        .with_endpoint6(emitted_endpoint6(endpoint6, "register_ip"));
+        let record = match self.api()?.get_signing_key() {
+            Some(sk) => record.signed(&sk),
+            None => record,
         };
         let original_signature = record.sig.clone().unwrap_or_else(|| "SIG".to_string());
         let up = Message::Ddb(DdbMessage::UpsertResolve(DdbUpsertResolve {
@@ -641,6 +668,7 @@ impl DdbClient for DdbClientImpl {
         &self,
         relay_id: String,
         relay_sig: Option<String>,
+        endpoint6: Option<SocketAddr>,
     ) -> Result<(), BingleError> {
         // 1) Find relay to talk to (we also accept the relay_id parameter for the record)
         let relay = match self.find_relay() {
@@ -681,25 +709,18 @@ impl DdbClient for DdbClientImpl {
         };
         let date = crate::ddb::advert_date_now();
         let am_relay = self.api()?.is_relay();
-        let record = if let Some(sk) = self.api()?.get_signing_key() {
-            AdvertRecord::new(
-                my_id.clone(),
-                None,
-                Some(am_relay),
-                Some(relay_id),
-                relay_sig,
-                date,
-                &sk,
-            )
-        } else {
-            AdvertRecord::new_unsigned(
-                my_id.clone(),
-                None,
-                Some(am_relay),
-                Some(relay_id),
-                relay_sig,
-                date,
-            )
+        let record = AdvertRecord::new_unsigned(
+            my_id.clone(),
+            None,
+            Some(am_relay),
+            Some(relay_id),
+            relay_sig,
+            date,
+        )
+        .with_endpoint6(emitted_endpoint6(endpoint6, "register_relay"));
+        let record = match self.api()?.get_signing_key() {
+            Some(sk) => record.signed(&sk),
+            None => record,
         };
         let original_signature = record.sig.clone().unwrap_or_else(|| "SIG".to_string());
         let up = Message::Ddb(DdbMessage::UpsertResolve(DdbUpsertResolve {

@@ -53,10 +53,10 @@ impl Engine {
             let mut work = None;
             api.with_engine(&mut |e| {
                 let registration = e.advert_registration.lock().ok().and_then(|g| g.clone());
-                work = registration.map(|r| (r, e.ddb_client()));
+                work = registration.map(|r| (r, e.ddb_client(), e.endpoint6_advert()));
             });
             // Register outside with_engine: it waits on a relay's response.
-            if let Some((registration, client)) = work {
+            if let Some((registration, client, endpoint6_advert)) = work {
                 if matches!(registration, crate::ddb::AdvertRegistration::Relay { .. }) {
                     let mut advertise = true;
                     api.with_engine(&mut |e| advertise = e.renew_home_relay_listen());
@@ -64,7 +64,8 @@ impl Engine {
                         return true;
                     }
                 }
-                match registration.register(client.as_ref()) {
+                // Carries the current endpoint6 (#499), so it also retries a failed re-publish.
+                match endpoint6_advert.register(&registration, client.as_ref()) {
                     Ok(()) => tracing::debug!(
                         "[Engine::advert_refresh] refreshed advert {:?}",
                         registration

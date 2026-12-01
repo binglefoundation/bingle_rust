@@ -1828,16 +1828,16 @@ impl crate::api::bingle_api::BingleApiInternal for BingleApiImpl {
         self.engine.access(|e| e.last_public_addr())
     }
     fn ddb_register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
-        let cli = self.engine.access(|e| e.ddb_client());
         tracing::info!(
             "[BingleApiImpl::ddb_register_ip] registering IP: {:?}, am_relay={}",
             endpoint,
             am_relay
         );
-        cli.register_ip(endpoint, am_relay)?;
+        let registration = crate::ddb::AdvertRegistration::Ip { endpoint, am_relay };
+        // Signed with the current endpoint6 (#499), one at a time with the node's other adverts.
+        self.engine.register_advert(&registration)?;
         // Remember it so the advert refresh can repeat it before relays expire it (#280).
-        self.engine
-            .note_advert_registered(crate::ddb::AdvertRegistration::Ip { endpoint, am_relay });
+        self.engine.note_advert_registered(registration);
         Ok(())
     }
     fn ddb_register_relay(
@@ -1845,18 +1845,18 @@ impl crate::api::bingle_api::BingleApiInternal for BingleApiImpl {
         relay_id: String,
         relay_sig: Option<String>,
     ) -> Result<(), BingleError> {
-        let cli = self.engine.access(|e| e.ddb_client());
         tracing::info!(
             "[BingleApiImpl::ddb_register_relay] registering relay: id={}",
             relay_id
         );
-        cli.register_relay(relay_id.clone(), relay_sig.clone())?;
+        let registration = crate::ddb::AdvertRegistration::Relay {
+            relay_id,
+            relay_sig,
+        };
+        // Signed with the current endpoint6 (#499), one at a time with the node's other adverts.
+        self.engine.register_advert(&registration)?;
         // Remember it so the advert refresh can repeat it before relays expire it (#280).
-        self.engine
-            .note_advert_registered(crate::ddb::AdvertRegistration::Relay {
-                relay_id,
-                relay_sig,
-            });
+        self.engine.note_advert_registered(registration);
         Ok(())
     }
     fn ddb_signoff(&self) -> Result<(), BingleError> {

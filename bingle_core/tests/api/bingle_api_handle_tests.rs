@@ -176,13 +176,19 @@ impl MockDdbClient {
 }
 
 impl DdbClient for MockDdbClient {
-    fn register_ip(&self, _endpoint: SocketAddr, _am_relay: bool) -> Result<(), BingleError> {
+    fn register_ip(
+        &self,
+        _endpoint: SocketAddr,
+        _am_relay: bool,
+        _endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError> {
         Ok(())
     }
     fn register_relay(
         &self,
         _relay_id: String,
         _relay_sig: Option<String>,
+        _endpoint6: Option<std::net::SocketAddr>,
     ) -> Result<(), BingleError> {
         Ok(())
     }

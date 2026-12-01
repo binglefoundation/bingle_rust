@@ -94,32 +94,32 @@ fn start_pair() -> (
     (relay, client, relay_addr, client_addr)
 }
 
+/// A proxy API that delegates to the started client instance for the methods we need.
+#[derive(Clone)]
+struct ApiProxy(Arc<BingleApiImpl>);
+impl InnerBingleApi for ApiProxy {
+    fn get_my_id(&self) -> Option<String> {
+        self.0.get_my_id()
+    }
+    fn get_signing_key(&self) -> Option<ed25519_dalek::SigningKey> {
+        self.0.access_unsafe_for_tests(|a| a.get_signing_key())
+    }
+    fn send_message_to_network_with_response(
+        &self,
+        nsk: &NetworkEndpoint,
+        uid: &UserId,
+        msg: serde_json::Value,
+        progress: Option<Arc<ProgressCallback>>,
+    ) -> Result<serde_json::Value, bingle_core::api::bingle_api::BingleError> {
+        self.0
+            .send_message_to_network_with_response(nsk, uid, msg, progress)
+    }
+}
+
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ddb_client_register_ip_ok() {
     let (relay, client, relay_addr, client_addr) = start_pair();
-
-    // Build a proxy API that delegates to the started client instance for the methods we need
-    #[derive(Clone)]
-    struct ApiProxy(Arc<BingleApiImpl>);
-    impl InnerBingleApi for ApiProxy {
-        fn get_my_id(&self) -> Option<String> {
-            self.0.get_my_id()
-        }
-        fn get_signing_key(&self) -> Option<ed25519_dalek::SigningKey> {
-            self.0.access_unsafe_for_tests(|a| a.get_signing_key())
-        }
-        fn send_message_to_network_with_response(
-            &self,
-            nsk: &NetworkEndpoint,
-            uid: &UserId,
-            msg: serde_json::Value,
-            progress: Option<Arc<ProgressCallback>>,
-        ) -> Result<serde_json::Value, bingle_core::api::bingle_api::BingleError> {
-            self.0
-                .send_message_to_network_with_response(nsk, uid, msg, progress)
-        }
-    }
 
     let client_shared = client.clone();
     let api_arc: Arc<dyn InnerBingleApi + Send + Sync> = Arc::new(ApiProxy(client_shared.clone()));
@@ -144,5 +144,74 @@ pub fn ddb_client_register_ip_ok() {
 
     // Cleanup
     client_shared.access_unsafe_for_tests(|g| g.stop());
+    relay.access_unsafe_for_tests(|rg| rg.stop());
+}
+
+/// A DDB client for `client` that registers through `relay`.
+fn ddb_client_via(
+    relay: &Arc<BingleApiImpl>,
+    relay_addr: SocketAddr,
+    client: &Arc<BingleApiImpl>,
+) -> DdbClientImpl {
+    let api_arc: Arc<dyn InnerBingleApi + Send + Sync> = Arc::new(ApiProxy(client.clone()));
+    let relay_id = relay.get_my_id().expect("relay id");
+    let discover = Arc::new(move || vec![test_util::signed_root_relay(&relay_id, relay_addr)]);
+    DdbClientImpl::with_discovery(
+        to_weak_api_both(MockApiBoth::new_with_api_override(api_arc)),
+        discover,
+    )
+}
+
+/// The record `relay` holds for `id`.
+fn stored_on(relay: &Arc<BingleApiImpl>, id: &str) -> Option<bingle_core::ddb::AdvertRecord> {
+    relay.engine_for_tests().ddb_backend_lookup_for_tests(id)
+}
+
+/// Issues #493 and #499: an advert signed with `endpoint6` is stored by a relay with its
+/// signature intact and re-served to a lookup, which verifies it. Re-registering without
+/// `endpoint6` (a withdraw) is dated after it and replaces it, and a non-global address is never
+/// signed in.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ddb_client_publishes_and_withdraws_endpoint6_through_a_relay() {
+    let (relay, client, relay_addr, client_addr) = start_pair();
+    let cli = ddb_client_via(&relay, relay_addr, &client);
+    let id = client.get_my_id().expect("client id");
+    let endpoint6: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
+
+    cli.register_ip(client_addr, false, Some(endpoint6))
+        .expect("publish");
+    let published = stored_on(&relay, &id).expect("relay stored the advert");
+    assert_eq!(published.usable_endpoint6(), Some(endpoint6));
+    assert!(
+        published.verify(),
+        "signature intact after the relay stored it"
+    );
+    // A lookup re-serves the stored record and verifies it.
+    let nsk = cli
+        .lookup(&id)
+        .expect("lookup verifies the re-served record");
+    assert_eq!(nsk.inet_socket_address(), Some(client_addr));
+
+    cli.register_ip(client_addr, false, None).expect("withdraw");
+    let withdrawn = stored_on(&relay, &id).expect("relay stored the withdraw");
+    assert_eq!(withdrawn.endpoint6, None);
+    assert!(withdrawn.verify());
+    assert!(
+        withdrawn.date > published.date,
+        "withdraw dated after the publish: {} then {}",
+        published.date,
+        withdrawn.date
+    );
+    cli.lookup(&id).expect("lookup verifies the withdraw");
+
+    // A non-global endpoint6 is left out of the signed advert.
+    cli.register_ip(client_addr, false, Some("[fd00::1]:3478".parse().unwrap()))
+        .expect("register");
+    let refused = stored_on(&relay, &id).expect("relay stored the advert");
+    assert_eq!(refused.endpoint6, None);
+    assert!(refused.verify());
+
+    client.access_unsafe_for_tests(|g| g.stop());
     relay.access_unsafe_for_tests(|rg| rg.stop());
 }

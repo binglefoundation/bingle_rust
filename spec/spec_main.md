@@ -267,7 +267,19 @@ A relay's `endpoint6` counts as one of its endpoints for this check.
 The test runs per address family. Relays accept a `checkingEndpoint` that is a global IPv6 address (link-local, unique local, multicast and unspecified addresses are dropped, as are hostnames).
 For an IPv6 `checkingEndpoint`, the relay picks only a corner that advertises a usable `endpoint6` in its advert record: advertising `endpoint6` is how a relay says it can send `RelayTriangleTest3` to an IPv6 address, so no separate capability field is needed. A root relay's `endpoint6` can also come from its signed IPv6 static endpoint record on chain (`rsvd_l_b0`, #500), which discovery reads and verifies beside its IPv4 record; that counts the same as the advert's, and is preferred when both are present.
 If no such corner exists, the relay answers `noCornerNode` as for IPv4. The first relay need not have IPv6 itself; it forwards `RelayTriangleTest2` to the corner as usual.
-The client side (sending the IPv6 test, and publishing `endpoint6` only after it succeeds) follows in later changes.
+On the client, behind the default-off `ipv6_triangle_test` option (`--ipv6-triangle-test`), the test is sent when the IPv6 STUN mapping is one of the host's own addresses (no NAT), and only to a relay that advertises `endpoint6`. A `RelayTriangleTest3` that arrives over IPv6 makes IPv6 `Open`; a corner but no test 3 by the deadline makes it `OpenFirewalled`; no response leaves it untested.
+
+#### Publishing `endpoint6`
+
+A client publishes `endpoint6` in its advert only after its IPv6 triangle test succeeds, the IPv6 counterpart of registering a direct IPv4 endpoint only for a full cone NAT. It is independent of IPv4: a client can publish `endpoint6` while it is relayed over IPv4.
+
+- **Publish:** when IPv6 becomes `Open`, the client re-signs its current advert (the same direct-endpoint or relay registration) with `endpoint6` set to the IPv6 mapping that was tested, and upserts it to a relay. A client that has no advert yet carries `endpoint6` in its first one.
+- **Withdraw:** when that address is no longer reachable unsolicited (a later test fails, the IPv6 mapping changes, as when a privacy address rotates or the network changes, or IPv6 is lost), the client re-signs the advert without `endpoint6`. A new mapping is published again once its own test passes.
+- **No change, no advert:** nothing is re-signed when the address to publish hasn't changed. Every advert the client makes afterwards, including each refresh, carries the current `endpoint6`, so a re-publish that failed is retried by the next refresh.
+- **Ordering:** each re-signed advert is a new advert with a fresh `date` (see [Advert dates, ordering and expiry](#advert-dates-ordering-and-expiry-434)). The client makes its adverts one at a time and dates each one after the previous one, so a withdraw always orders after the publish it replaces.
+- **Global unicast only:** the client never publishes a link-local (`fe80::/10`), unique local (`fc00::/7`), multicast, IPv4-mapped, unspecified or loopback address. A receiver uses `endpoint6` only when it is global unicast (loopback is also accepted, for the loopback test topologies). A relay stores and re-serves a record whatever its `endpoint6` holds, since the signature covers the field.
+- **Relays:** a relay's own advert never carries `endpoint6` from this path; a relay publishes its IPv6 endpoint on chain (#500).
+- **Off by default:** with `ipv6_triangle_test` off, a client never publishes `endpoint6`. Enabling it is tracked in #587.
 
 ## Advertising endpoints
 

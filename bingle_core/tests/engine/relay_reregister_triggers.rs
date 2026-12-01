@@ -435,7 +435,12 @@ impl InnerBingleApiInternal for RelayedClientInternal {
 struct RecordingDdb(Arc<RelayedClient>);
 
 impl DdbClient for RecordingDdb {
-    fn register_ip(&self, _endpoint: SocketAddr, _am_relay: bool) -> Result<(), BingleError> {
+    fn register_ip(
+        &self,
+        _endpoint: SocketAddr,
+        _am_relay: bool,
+        _endpoint6: Option<SocketAddr>,
+    ) -> Result<(), BingleError> {
         self.0.record("advert_ip".to_string());
         Ok(())
     }
@@ -443,6 +448,7 @@ impl DdbClient for RecordingDdb {
         &self,
         relay_id: String,
         _relay_sig: Option<String>,
+        _endpoint6: Option<std::net::SocketAddr>,
     ) -> Result<(), BingleError> {
         self.0.record(format!("advert_{relay_id}"));
         Ok(())
