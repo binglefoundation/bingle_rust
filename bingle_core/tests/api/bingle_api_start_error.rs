@@ -29,6 +29,7 @@ pub fn bingle_api_start_propagates_engine_error() {
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     };
 
     let res = api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts));

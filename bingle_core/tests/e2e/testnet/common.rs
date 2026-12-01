@@ -80,6 +80,7 @@ pub fn make_start_options(
         stun_hosts: None,
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
+        ipv6_triangle_test: false,
     }
 }
 

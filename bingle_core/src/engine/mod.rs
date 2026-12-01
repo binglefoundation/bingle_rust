@@ -21,6 +21,8 @@ mod advert_lifecycle;
 /// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
 pub mod nat_v6;
 mod relay_init_mutex;
+/// The client side of the IPv6 triangle test (issue #499).
+pub mod triangle_v6;
 use crate::packet_transport::{DtlsReliablePacketTransport, PacketTransport};
 use crate::relay::relay_finder::{RelayFinder, RelayFinderTrait, RelayInfo};
 use crate::stun::stun_endpoint_finder::StunEndpointFinder;
@@ -298,6 +300,12 @@ pub struct Engine {
     stun_v6: Mutex<(crate::stun::StunState, Option<SocketAddr>)>,
     // IPv6 triangle test outcome (#499) for last_public_addr6; reset when that address changes.
     ipv6_triangle: Mutex<Ipv6Triangle>,
+    // The IPv6 triangle test run for last_public_addr6 (#499), if one was sent; forgotten when
+    // that address changes.
+    ipv6_triangle_run: Mutex<Option<triangle_v6::Ipv6TriangleRun>>,
+    // The relay the IPv4 triangle test was last sent to. A full-cone client never registers with a
+    // relay, so the IPv6 triangle test falls back to this one (#499).
+    triangle_relay: Mutex<Option<RelayInfo>>,
     // The host's own IPv6 addresses (injectable for tests).
     local_addrs: Mutex<Arc<dyn crate::util::local_addrs::LocalAddrSource>>,
     // The listening flag last reported to the app, so an IPv6-only change can be re-reported.
@@ -733,6 +741,8 @@ impl Engine {
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
+            ipv6_triangle_run: Mutex::new(None),
+            triangle_relay: Mutex::new(None),
             local_addrs: Mutex::new(Arc::new(crate::util::local_addrs::SystemLocalAddrs)),
             listening: std::sync::atomic::AtomicBool::new(false),
             connections: Arc::new(Mutex::new(HashMap::new())),
@@ -2579,6 +2589,9 @@ impl Engine {
 
         // Send TriangleTest1 to the discovered relay using the Bingle API callback if installed
         if let Some(target) = relay_target {
+            if let Ok(mut g) = self.triangle_relay.lock() {
+                *g = Some(target.clone());
+            }
             let to_addr = target.address();
             let checking_ep = public_addr.unwrap_or(to_addr);
             let seen = self
@@ -2616,6 +2629,9 @@ impl Engine {
                 #[allow(unused)]
                 {}
             }
+            // The IPv6 test can go to the same relay once one is known (a no-op unless the option
+            // is on).
+            self.maybe_start_ipv6_triangle();
         } else {
             tracing::warn!(
                 "[Engine][WARN] TrianglePing path active but no destination to send TriangleTest1; setting NoConnection"
@@ -2762,6 +2778,8 @@ impl Engine {
             // Keep the NAT mapping towards this relay alive so inbound relayed data
             // is deliverable even after long idle periods.
             self.start_relay_keep_alive(relay_info.id().to_string(), relay_info.address());
+            // The registration relay can now run the IPv6 test (a no-op unless the option is on).
+            self.maybe_start_ipv6_triangle();
             return true;
         }
         false
@@ -3477,6 +3495,9 @@ impl Engine {
         self.set_nat_type(NatType::Unknown);
         self.set_last_public_addr(None);
         *self.last_registered_relay.lock().unwrap() = None;
+        if let Ok(mut g) = self.triangle_relay.lock() {
+            *g = None;
+        }
         self.reset_ipv6_state();
         self.note_listening(false);
 
@@ -3815,11 +3836,16 @@ impl Engine {
             if let Ok(mut t) = self.ipv6_triangle.lock() {
                 *t = Ipv6Triangle::Untested;
             }
+            if let Ok(mut r) = self.ipv6_triangle_run.lock() {
+                *r = None;
+            }
         }
         if let Ok(mut g) = self.stun_v6.lock() {
             *g = (state, ep);
         }
         self.reclassify_nat_v6();
+        // A new mapping is tested again (a no-op unless the option is on).
+        self.maybe_start_ipv6_triangle();
     }
 
     /// Recompute the IPv6 classification and report it to the app when it changed.
@@ -3866,6 +3892,9 @@ impl Engine {
         }
         if let Ok(mut g) = self.ipv6_triangle.lock() {
             *g = Ipv6Triangle::Untested;
+        }
+        if let Ok(mut g) = self.ipv6_triangle_run.lock() {
+            *g = None;
         }
     }
 

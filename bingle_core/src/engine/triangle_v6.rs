@@ -1,0 +1,354 @@
+//! The client side of the IPv6 triangle test (issue #499, slice B), behind the default-off
+//! `StartOptions::ipv6_triangle_test`.
+//!
+//! When the IPv6 STUN result shows no NAT (the mapped address is one of the host's own), the client
+//! sends `TriangleTest1 {checkingEndpoint: <IPv6 mapped>, doNotUseEndpoints: <IPv6 seen>, tag:
+//! "v6-<nonce>"}` to its registration relay, but only to a relay that advertises an IPv6 endpoint:
+//! that is the capability signal (#499 decision 1). The relay has a corner relay send
+//! `TriangleTest3` to the IPv6 address and answers with a `TriangleTest1Response` echoing the tag.
+//!
+//! - A test 3 that arrives over IPv6 while the test runs: `Succeeded`, so IPv6 is `Open`.
+//! - A response with a corner, then no test 3 by the deadline: `Failed` (`OpenFirewalled`).
+//! - No response at all (a relay without the relay side), or no corner: stays `Untested`.
+//!
+//! None of this touches the IPv4 state: an IPv6 test 3 never sets `FullCone` and an IPv6 response
+//! never runs the IPv4 registration fallback. The test runs once per IPv6 mapping; the IPv6 STUN
+//! handler forgets the run and the result when the mapping changes, and a new mapping is tested
+//! again.
+
+use std::net::SocketAddr;
+
+use super::{Engine, Ipv6Triangle, NatTypeV6};
+use crate::api::bingle_api::NetworkEndpoint;
+use crate::messages::types::{InetSocketAddress, Message, RelayMessage, RelayTriangleTest1};
+use crate::relay::relay_finder::RelayInfo;
+use crate::stun::StunState;
+
+/// Prefix of the `tag` on an IPv6 `TriangleTest1`. The relay echoes the tag as `responseTag`, so
+/// the client tells the IPv6 test's response from the IPv4 one's without a new message field.
+pub const IPV6_TRIANGLE_TAG_PREFIX: &str = "v6-";
+
+/// How long the client waits for test 3 after the relay's response. The relay sends its response
+/// `TRIANGLE_TEST_1_DELAY` after test 2, so test 3 has normally arrived by then; this matches the
+/// wait the IPv4 path allows after the response before falling back.
+pub const IPV6_TRIANGLE_TEST3_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How the client handles a `TriangleTest1Response`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ipv6TriangleResponse {
+    /// Not an IPv6 test's response (untagged, or the option is off): the IPv4 path handles it.
+    NotIpv6,
+    /// An IPv6 test's response that needs nothing more: a stale tag, a test already decided, or a
+    /// relay with no corner to test with (the result stays `Untested`).
+    Ignore,
+    /// The relay found a corner: wait for test 3 until the deadline, then call
+    /// [`Engine::ipv6_triangle_deadline`] with `tag`.
+    AwaitTest3 { tag: String },
+}
+
+/// How the client handles a `TriangleTest3`, by the address family it arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6Test3 {
+    /// Arrived over IPv4 (or the option is off): the IPv4 path handles it.
+    Ipv4Path,
+    /// Arrived over IPv6 for the test in flight: IPv6 is `Open`.
+    Ipv6Accepted,
+    /// Arrived over IPv6 with no test waiting for it: dropped.
+    Ipv6Ignored,
+}
+
+/// Where an IPv6 triangle test run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ipv6TrianglePhase {
+    /// `TriangleTest1` sent; no response yet. An old relay never answers, and the run stays here.
+    AwaitingResponse,
+    /// The relay found a corner; test 3 is due before the deadline.
+    AwaitingTest3,
+    /// Decided (a result recorded, or no corner to test with). Kept so the address isn't re-sent.
+    Done,
+}
+
+/// One IPv6 triangle test run, for one IPv6 mapped address.
+#[derive(Debug, Clone)]
+pub(crate) struct Ipv6TriangleRun {
+    pub(crate) tag: String,
+    pub(crate) tested: SocketAddr,
+    pub(crate) phase: Ipv6TrianglePhase,
+}
+
+/// Whether `relay` can run an IPv6 triangle test: it advertises a usable IPv6 endpoint, preferring
+/// its signed on-chain record (#499 decision 1, #573).
+pub fn relay_runs_ipv6_triangle(relay: &RelayInfo) -> bool {
+    relay.usable_endpoint6().is_some()
+}
+
+impl Engine {
+    /// Send the IPv6 triangle test if it is due: the option is on, the IPv6 STUN result shows no NAT,
+    /// the address has no run yet and has not been decided, and the registration relay (or, for a
+    /// client that never registered, the IPv4 triangle relay) advertises an IPv6 endpoint. Returns
+    /// true when a test was sent. Safe to call on every STUN poll and relay change.
+    pub fn maybe_start_ipv6_triangle(&self) -> bool {
+        if !self.opts().ipv6_triangle_test {
+            return false;
+        }
+        let Some(mapped) = self.ipv6_no_nat_mapping() else {
+            return false;
+        };
+        if self.ipv6_triangle_result() != Ipv6Triangle::Untested {
+            return false;
+        }
+        let Ok(mut run) = self.ipv6_triangle_run.lock() else {
+            tracing::error!("[Engine] ipv6_triangle_run lock poisoned; IPv6 triangle not sent");
+            return false;
+        };
+        if run.as_ref().is_some_and(|r| r.tested == mapped) {
+            return false;
+        }
+        let Some(relay) = self.ipv6_triangle_relay() else {
+            tracing::debug!(
+                "[Engine] IPv6 triangle: no relay that advertises an IPv6 endpoint; not sent"
+            );
+            return false;
+        };
+        let Some(send) = self.send_via_bingle.lock().ok().and_then(|g| g.clone()) else {
+            tracing::warn!("[Engine] IPv6 triangle: send_via_bingle not installed; not sent");
+            return false;
+        };
+
+        let tag = format!(
+            "{}{}",
+            IPV6_TRIANGLE_TAG_PREFIX,
+            uuid::Uuid::new_v4().simple()
+        );
+        // Record the run before sending, and send without holding the lock, so a fast response or
+        // test 3 finds it.
+        *run = Some(Ipv6TriangleRun {
+            tag: tag.clone(),
+            tested: mapped,
+            phase: Ipv6TrianglePhase::AwaitingResponse,
+        });
+        drop(run);
+        let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
+            app: None,
+            checking_endpoint: mapped.into(),
+            do_not_use_endpoints: self.seen_ipv6_endpoints(),
+            tag: Some(tag.clone()),
+        }));
+        let json = crate::messages::marshal::to_json_value(&msg);
+        let ok = send(
+            &NetworkEndpoint::new_direct(relay.address()),
+            &relay.id().to_string(),
+            json,
+        );
+        tracing::info!(
+            "[Engine] IPv6 triangle: TriangleTest1 for {} sent to relay {} (id={}, tag={}) ok={}",
+            mapped,
+            relay.address(),
+            relay.id(),
+            tag,
+            ok
+        );
+        true
+    }
+
+    /// Handle a `TriangleTest1Response` carrying `response_tag`. Only a response tagged for the
+    /// IPv6 run in flight counts; the caller never runs the IPv4 fallback for anything but
+    /// [`Ipv6TriangleResponse::NotIpv6`].
+    pub fn on_ipv6_triangle_response(
+        &self,
+        response_tag: Option<&str>,
+        no_corner_node: bool,
+    ) -> Ipv6TriangleResponse {
+        if !self.opts().ipv6_triangle_test {
+            return Ipv6TriangleResponse::NotIpv6;
+        }
+        let Some(tag) = response_tag.filter(|t| t.starts_with(IPV6_TRIANGLE_TAG_PREFIX)) else {
+            return Ipv6TriangleResponse::NotIpv6;
+        };
+        let Ok(mut guard) = self.ipv6_triangle_run.lock() else {
+            tracing::error!("[Engine] ipv6_triangle_run lock poisoned; IPv6 response dropped");
+            return Ipv6TriangleResponse::Ignore;
+        };
+        let Some(run) = guard.as_mut().filter(|r| r.tag == tag) else {
+            tracing::info!(
+                "[Engine] IPv6 triangle: response for a stale tag {}; ignored",
+                tag
+            );
+            return Ipv6TriangleResponse::Ignore;
+        };
+        if run.phase != Ipv6TrianglePhase::AwaitingResponse {
+            return Ipv6TriangleResponse::Ignore;
+        }
+        if no_corner_node {
+            tracing::warn!(
+                "[Engine] IPv6 triangle: relay has no IPv6 corner for {}; result stays Untested",
+                run.tested
+            );
+            run.phase = Ipv6TrianglePhase::Done;
+            return Ipv6TriangleResponse::Ignore;
+        }
+        run.phase = Ipv6TrianglePhase::AwaitingTest3;
+        Ipv6TriangleResponse::AwaitTest3 {
+            tag: tag.to_string(),
+        }
+    }
+
+    /// The deadline for test 3 of the run tagged `tag` has passed. If that run is still waiting
+    /// for test 3, the address could not be reached unsolicited: the result is `Failed`. A run
+    /// that never had a response, or that is already decided or replaced, is left alone.
+    pub fn ipv6_triangle_deadline(&self, tag: &str) {
+        let failed = match self.ipv6_triangle_run.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(run) if run.tag == tag && run.phase == Ipv6TrianglePhase::AwaitingTest3 => {
+                    run.phase = Ipv6TrianglePhase::Done;
+                    Some(run.tested)
+                }
+                _ => None,
+            },
+            Err(_) => {
+                tracing::error!("[Engine] ipv6_triangle_run lock poisoned; deadline dropped");
+                None
+            }
+        };
+        if let Some(tested) = failed {
+            tracing::info!(
+                "[Engine] IPv6 triangle: no TriangleTest3 for {} by the deadline; Failed",
+                tested
+            );
+            self.set_ipv6_triangle_result(Ipv6Triangle::Failed);
+        }
+    }
+
+    /// Handle a `TriangleTest3` that arrived from `from`. With the option on, one that arrived over
+    /// IPv6 belongs to the IPv6 test: it passes the run in flight for the current address, and is
+    /// dropped otherwise. Anything else goes to the IPv4 path, as before the option existed.
+    pub fn on_ipv6_triangle_test3(&self, from: Option<SocketAddr>) -> Ipv6Test3 {
+        if !self.opts().ipv6_triangle_test {
+            return Ipv6Test3::Ipv4Path;
+        }
+        let Some(from) = from.filter(|a| a.is_ipv6()) else {
+            return Ipv6Test3::Ipv4Path;
+        };
+        let current = self.last_public_addr6();
+        let passed = match self.ipv6_triangle_run.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(run)
+                    if Some(run.tested) == current
+                        && matches!(
+                            run.phase,
+                            Ipv6TrianglePhase::AwaitingResponse | Ipv6TrianglePhase::AwaitingTest3
+                        ) =>
+                {
+                    run.phase = Ipv6TrianglePhase::Done;
+                    Some(run.tested)
+                }
+                _ => None,
+            },
+            Err(_) => {
+                tracing::error!("[Engine] ipv6_triangle_run lock poisoned; IPv6 test 3 dropped");
+                None
+            }
+        };
+        let Some(tested) = passed else {
+            tracing::info!(
+                "[Engine] IPv6 triangle: TriangleTest3 from {} with no IPv6 test waiting; ignored",
+                from
+            );
+            return Ipv6Test3::Ipv6Ignored;
+        };
+        tracing::info!(
+            "[Engine] IPv6 triangle: TriangleTest3 from {} reached {}; Succeeded",
+            from,
+            tested
+        );
+        self.set_ipv6_triangle_result(Ipv6Triangle::Succeeded);
+        Ipv6Test3::Ipv6Accepted
+    }
+
+    /// The IPv6 triangle test outcome for the current IPv6 address (`Untested` until a test is
+    /// decided, and again after the address changes).
+    pub fn ipv6_triangle_result(&self) -> Ipv6Triangle {
+        match self.ipv6_triangle.lock() {
+            Ok(g) => *g,
+            Err(_) => {
+                tracing::error!("[Engine] ipv6_triangle lock poisoned");
+                Ipv6Triangle::Untested
+            }
+        }
+    }
+
+    /// The IPv6 address this node is reachable at unsolicited: its current IPv6 mapped address when
+    /// the triangle test passed for it (IPv6 `Open`), else `None`. This is the address to publish
+    /// as `endpoint6`; it becomes `None` when the test fails or the mapping changes.
+    pub fn ipv6_open_endpoint(&self) -> Option<SocketAddr> {
+        if self.nat_type_v6() == NatTypeV6::Open {
+            self.last_public_addr6()
+        } else {
+            None
+        }
+    }
+
+    /// Test helper: mark `addr` as an endpoint this node has sent to.
+    pub fn test_mark_endpoint_seen(&self, addr: SocketAddr) {
+        if let Ok(mut seen) = self.seen_endpoints.lock() {
+            seen.insert(addr.into());
+        }
+    }
+
+    /// The IPv6 mapped address when the IPv6 STUN result (one server, or several in agreement)
+    /// shows no NAT: the mapped address is one of the host's own.
+    fn ipv6_no_nat_mapping(&self) -> Option<SocketAddr> {
+        let (state, ep) = match self.stun_v6.lock() {
+            Ok(g) => *g,
+            Err(_) => {
+                tracing::error!("[Engine] stun_v6 lock poisoned");
+                return None;
+            }
+        };
+        if !matches!(state, StunState::Single | StunState::Consistent) {
+            return None;
+        }
+        let mapped = ep?;
+        let source = match self.local_addrs.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => {
+                tracing::error!("[Engine] local_addrs lock poisoned");
+                return None;
+            }
+        };
+        source.local_ipv6().contains(&mapped.ip()).then_some(mapped)
+    }
+
+    /// The relay to send the IPv6 test to: the registration relay, else the relay the IPv4 triangle
+    /// test went to, and only if it advertises an IPv6 endpoint.
+    fn ipv6_triangle_relay(&self) -> Option<RelayInfo> {
+        let registered = self
+            .last_registered_relay
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let relay = match registered {
+            Some(r) => Some(r),
+            None => self.triangle_relay.lock().ok().and_then(|g| g.clone()),
+        }?;
+        relay_runs_ipv6_triangle(&relay).then_some(relay)
+    }
+
+    /// The IPv6 endpoints this node has sent to, for the corner exclusion.
+    fn seen_ipv6_endpoints(&self) -> Vec<InetSocketAddress> {
+        match self.seen_endpoints.lock() {
+            Ok(seen) => seen
+                .iter()
+                .filter(|ep| {
+                    SocketAddr::try_from((*ep).clone())
+                        .is_ok_and(|a| a.ip().to_canonical().is_ipv6())
+                })
+                .cloned()
+                .collect(),
+            Err(_) => {
+                tracing::error!("[Engine] seen_endpoints lock poisoned");
+                Vec::new()
+            }
+        }
+    }
+}

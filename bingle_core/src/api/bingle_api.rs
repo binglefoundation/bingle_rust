@@ -611,6 +611,12 @@ pub struct StartOptions {
     /// client version dates its adverts.
     #[serde(default)]
     pub reject_legacy_advert_dates: bool,
+    /// Run the IPv6 triangle test (issue #499): when the IPv6 STUN result shows no NAT, ask the
+    /// registration relay, if it advertises an IPv6 endpoint, to have a corner relay reach this
+    /// node unsolicited at its IPv6 address. Only a passed test makes IPv6 `Open`. Off by default
+    /// until the relay fleet runs the relay side and publishes IPv6 endpoints.
+    #[serde(default)]
+    pub ipv6_triangle_test: bool,
 }
 
 impl StartOptions {
@@ -636,6 +642,7 @@ impl StartOptions {
             ip_family: IpFamily::Auto,
             nat64_prefix: None,
             reject_legacy_advert_dates: false,
+            ipv6_triangle_test: false,
         }
     }
 }
@@ -646,7 +653,7 @@ impl std::fmt::Display for StartOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {} }}",
+            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {}, ipv6_triangle_test: {} }}",
             self.handle,
             if self.algo_passphrase.is_some() {
                 "<set>"
@@ -670,6 +677,7 @@ impl std::fmt::Display for StartOptions {
             self.stun_hosts,
             self.nat64_prefix,
             self.reject_legacy_advert_dates,
+            self.ipv6_triangle_test,
         )
     }
 }

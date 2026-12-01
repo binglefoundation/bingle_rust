@@ -1632,9 +1632,23 @@ impl MessageHandler for DefaultPrintingHandler {
     fn on_triangle_test3(
         &self,
         api: Arc<dyn BingleApiBoth>,
-        _from: &FromStruct,
+        from: &FromStruct,
         _msg: &RelayTriangleTest3,
     ) {
+        // A test 3 that arrived over IPv6 answers the IPv6 triangle test (#499) and never touches
+        // the IPv4 FullCone or registration path. With the option off, everything takes the IPv4
+        // path as before.
+        let mut route = crate::engine::triangle_v6::Ipv6Test3::Ipv4Path;
+        let source = from.network_source_key.inet_socket_address();
+        api.with_engine(&mut |e| route = e.on_ipv6_triangle_test3(source));
+        if route != crate::engine::triangle_v6::Ipv6Test3::Ipv4Path {
+            tracing::info!(
+                "[handlers::on_triangle_test3] from {:?}: IPv6 test 3 {:?}",
+                source,
+                route
+            );
+            return;
+        }
         // Use the combined API (BingleApi + BingleApiInternal) instead of Router::get_bingle_api_internal
         api.set_state(crate::engine::EngineState::EndpointAvailable);
         api.set_nat_type(crate::engine::NatType::FullCone);
@@ -1703,9 +1717,30 @@ impl MessageHandler for DefaultPrintingHandler {
         msg: &RelayTriangleTest1Response,
     ) {
         tracing::info!(
-            "[DefaultPrintingHandler] TriangleTest1Response received (no_corner_node={})",
-            msg.no_corner_node
+            "[DefaultPrintingHandler] TriangleTest1Response received (no_corner_node={}, response_tag={:?})",
+            msg.no_corner_node,
+            msg.response_tag
         );
+
+        // The IPv6 triangle test's response (#499) is matched by its tag and never runs the IPv4
+        // registration fallback. Untagged responses, and all of them with the option off, take the
+        // IPv4 path as before.
+        let mut ipv6 = crate::engine::triangle_v6::Ipv6TriangleResponse::NotIpv6;
+        api.with_engine(&mut |e| {
+            ipv6 = e.on_ipv6_triangle_response(msg.response_tag.as_deref(), msg.no_corner_node)
+        });
+        match ipv6 {
+            crate::engine::triangle_v6::Ipv6TriangleResponse::NotIpv6 => {}
+            crate::engine::triangle_v6::Ipv6TriangleResponse::Ignore => return,
+            crate::engine::triangle_v6::Ipv6TriangleResponse::AwaitTest3 { tag } => {
+                let api_for_thread = api.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(crate::engine::triangle_v6::IPV6_TRIANGLE_TEST3_GRACE);
+                    api_for_thread.with_engine(&mut |e| e.ipv6_triangle_deadline(&tag));
+                });
+                return;
+            }
+        }
 
         if msg.no_corner_node {
             // No corner node available — immediately set NATRestricted if appropriate, then

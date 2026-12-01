@@ -18,6 +18,9 @@ pub mod outbound_response_race;
 #[path = "messages/triangle_response_routing.rs"]
 pub mod triangle_response_routing;
 
+#[path = "messages/triangle_v6_handlers.rs"]
+pub mod triangle_v6_handlers;
+
 #[path = "messages/marshal_triangle_response.rs"]
 pub mod marshal_triangle_response;
 

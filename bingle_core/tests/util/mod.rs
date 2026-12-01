@@ -26,6 +26,9 @@ pub mod cli_debug_flag;
 #[path = "cli/ip_family_flag.rs"]
 pub mod cli_ip_family_flag;
 
+#[path = "cli/ipv6_triangle_test_flag.rs"]
+pub mod cli_ipv6_triangle_test_flag;
+
 #[path = "cli/auto_migrate_flag.rs"]
 pub mod cli_auto_migrate_flag;
 
