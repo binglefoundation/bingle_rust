@@ -36,6 +36,7 @@ fn config(path: &str) -> BingleJsiConfig {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     }
 }
 

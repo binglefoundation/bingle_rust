@@ -66,6 +66,7 @@ fn config_with_handle(handle: &str) -> BingleJsiConfig {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     }
 }
 
@@ -96,6 +97,7 @@ fn config_with_local(path: &str) -> BingleJsiConfig {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     }
 }
 
@@ -126,6 +128,7 @@ fn empty_config() -> BingleJsiConfig {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     }
 }
 
@@ -312,6 +315,28 @@ fn init_rejects_an_invalid_ip_family() {
         }
         other => panic!("Expected InvalidRequest, got {:?}", other.err()),
     }
+}
+
+#[test]
+fn ipv6_triangle_test_is_off_unless_the_config_turns_it_on() {
+    let api = BingleJsiApiImpl::init(config_with_handle("alice")).expect("init");
+    assert!(
+        !api.start_options_for_tests().ipv6_triangle_test,
+        "null leaves the IPv6 triangle test off"
+    );
+
+    let mut config = config_with_handle("alice");
+    config.ipv6_triangle_test = Some(true);
+    let api = BingleJsiApiImpl::init(config).expect("init");
+    assert!(
+        api.start_options_for_tests().ipv6_triangle_test,
+        "the config key reaches StartOptions"
+    );
+
+    let mut config = config_with_handle("alice");
+    config.ipv6_triangle_test = Some(false);
+    let api = BingleJsiApiImpl::init(config).expect("init");
+    assert!(!api.start_options_for_tests().ipv6_triangle_test);
 }
 
 // ── version test ─────────────────────────────────────────────────────
@@ -971,6 +996,7 @@ fn init_with_optional_fields() {
         encrypt_state: None,
         enable_global_block: None,
         ip_family: None,
+        ipv6_triangle_test: None,
     };
     let api = BingleJsiApiImpl::init(config);
     assert!(

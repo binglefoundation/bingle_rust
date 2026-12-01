@@ -1250,7 +1250,7 @@ impl BingleJsiApiImpl {
             ip_family,
             nat64_prefix: None,
             reject_legacy_advert_dates: false,
-            ipv6_triangle_test: false,
+            ipv6_triangle_test: config.ipv6_triangle_test.unwrap_or(false),
         };
 
         // Install the callback log bridge (no-op if already installed by a prior init call)
@@ -1802,6 +1802,12 @@ impl BingleJsiApiImpl {
     /// by `init` — e.g. the give-up nudge sender (bingle_notify #17).
     pub fn local_api_for_tests(&self) -> Option<Arc<Mutex<Box<dyn BingleLocalApi>>>> {
         self.local_api.clone()
+    }
+
+    /// Test seam: the `StartOptions` that `init` built from the configuration.
+    #[doc(hidden)]
+    pub fn start_options_for_tests(&self) -> StartOptions {
+        self.opts.lock().expect("options lock").clone()
     }
 
     /// Test seam: the resolved backstop-poll period in seconds (#215).

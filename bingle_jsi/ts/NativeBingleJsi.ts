@@ -284,6 +284,11 @@ export interface BingleJsiConfig {
    * setting, not a user one. null/omitted defaults to "auto" (dual-stack where the device has IPv6).
    * Optional. */
   ip_family?: string | null;
+  /** Run the IPv6 triangle test (issue #499): when the device's IPv6 address is not behind a NAT,
+   * ask a relay that advertises IPv6 to check it can be reached unsolicited, and publish it as
+   * endpoint6 if so. null/omitted defaults to false while the test is being rolled out (#587).
+   * Optional. */
+  ipv6_triangle_test?: boolean | null;
 }
 
 /**
