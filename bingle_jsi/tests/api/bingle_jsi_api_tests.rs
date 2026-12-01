@@ -509,6 +509,10 @@ impl BingleJsiApi for StubApi {
     fn foregrounding(&self) {}
 
     fn backgrounding(&self) {}
+
+    fn network_change(&self) -> Result<(), BingleJsiError> {
+        Ok(())
+    }
 }
 
 #[test]

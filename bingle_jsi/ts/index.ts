@@ -455,4 +455,9 @@ export const BingleJsi = BingleJsiNative as {
   // resolving once that is done (up to about 20 seconds) (issues #50, #215, #352).
   foregrounding(): Promise<void>;
   backgrounding(): Promise<void>;
+  /** Tell the engine the device's network changed (call from the connectivity listener, e.g.
+   * NetInfo), so it rediscovers the NAT64 prefix and re-resolves the STUN servers (issue #526).
+   * Resolves at once; calls within about 2 seconds of the last one acted on are ignored, and with
+   * no engine running it does nothing. */
+  networkChange(): Promise<void>;
 };

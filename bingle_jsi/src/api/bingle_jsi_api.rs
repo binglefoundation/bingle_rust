@@ -464,4 +464,15 @@ pub trait BingleJsiApi: Send + Sync {
     /// so call it off the UI thread and, on iOS, inside a background task. Safe to
     /// call at any time.
     fn backgrounding(&self);
+
+    /// Tell the engine the device's network has changed (Wi-Fi to cellular, or onto an
+    /// IPv6-only network with NAT64), so it rediscovers the NAT64 prefix, forgets whether IPv4
+    /// was routable and re-resolves the STUN servers (issues #496, #526). Call it from the host
+    /// app's connectivity listener.
+    ///
+    /// Returns at once: the work runs on the engine's own threads. A call within
+    /// [`NETWORK_CHANGE_DEBOUNCE`](crate::api::debounce::NETWORK_CHANGE_DEBOUNCE) of the last one
+    /// acted on is ignored, since one switch fires several connectivity events. With no engine
+    /// running it does nothing and returns `Ok`.
+    fn network_change(&self) -> Result<(), BingleJsiError>;
 }
