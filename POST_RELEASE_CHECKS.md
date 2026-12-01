@@ -51,27 +51,6 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - in step 4 it gets an ALARM email for `bingle-gateway-relay-prod-1-send-failing` about 30 minutes after the first `mailer: warning: could not send`, an OK email after sending resumes, and the queued message arrives in the inbox;
   - no `mailer-error` or `restarting` alarm fires during the check.
 
-### #434 relays check advert dates, and nodes on this release date their adverts
-
-- **Merged in:** the PR for #434; first ships in the next release. The check runs on TestNet, after the release is rolled to both TestNet relays.
-- **Needs:** both TestNet relays, signed in to the TestNet AWS account; the TestNet app on a phone, on any version (apps before this release still send the legacy date). Relay log groups are `/bingle/relay/<stack>`.
-- **Steps:**
-  1. Wait at least 30 minutes after the roll, so every live node has refreshed its advert (every 200 seconds).
-  2. Look for refused adverts on each relay:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay stack> --start-time <start ms> --filter-pattern '"rejecting advert"' --query 'events[].message' --output text
-
-  3. List which nodes still send the legacy date, on each relay:
-
-         aws logs filter-log-events --region <region> --log-group-name /bingle/relay/<relay stack> --start-time <start ms> --filter-pattern '"accepting legacy advert date"' --query 'events[].message' --output text
-
-  4. On the phone, send a message to a second TestNet account and check it arrives and a reply comes back.
-- **Passes when:**
-  - step 2 shows no refusals, or only ones explained by a node whose clock is wrong (the line gives the record's date);
-  - step 3 lists only nodes on earlier releases, such as the app before it picks up this release; neither relay, nor anything else rolled with them, appears;
-  - step 4's message and reply both arrive.
-- **Later:** once the minimum supported app version includes this change, add `--reject-legacy-advert-dates` to the relays' start command in a separate change. Step 3 shows when no legacy adverts remain.
-
 ### #502 the roll gives an older ec2 relay instance its IPv6 address
 
 - **Merged in:** the PR for #502 slice 4; first ships in the next release. The check runs on TestNet, on the next roll from `staging` after it merges, and again on MainNet's first roll of the release that ships it. Together with the #500 check below it is #502's second acceptance criterion: a TestNet relay publishes an IPv6 endpoint on chain.
