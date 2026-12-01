@@ -215,3 +215,48 @@ pub fn ddb_client_publishes_and_withdraws_endpoint6_through_a_relay() {
     client.access_unsafe_for_tests(|g| g.stop());
     relay.access_unsafe_for_tests(|rg| rg.stop());
 }
+
+/// Issue #583: the client dates its adverts from a shared, strictly increasing source. After the
+/// node's clock steps back, its next advert is dated 1 ms after the previous one, and a relay
+/// stores it instead of refusing it as older than the stored record.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ddb_client_advert_after_a_clock_step_back_is_dated_after_the_previous_one_and_stored() {
+    let (relay, client, relay_addr, client_addr) = start_pair();
+    let start = chrono::Utc::now();
+    let node_clock = Arc::new(std::sync::Mutex::new(start + chrono::Duration::seconds(60)));
+    let clock_for_source = node_clock.clone();
+    let dates = Arc::new(bingle_core::ddb::AdvertDateSource::with_wall_clock(
+        Arc::new(move || *clock_for_source.lock().unwrap()),
+    ));
+    let cli = ddb_client_via(&relay, relay_addr, &client).with_advert_dates(dates.clone());
+    let id = client.get_my_id().expect("client id");
+
+    cli.register_ip(client_addr, false, None)
+        .expect("first advert");
+    let first = stored_on(&relay, &id).expect("relay stored the first advert");
+
+    // NTP steps the clock back a minute.
+    *node_clock.lock().unwrap() = start;
+    let endpoint6: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
+    cli.register_ip(client_addr, false, Some(endpoint6))
+        .expect("second advert");
+    let second = stored_on(&relay, &id).expect("relay stored the second advert");
+    assert_eq!(
+        second.usable_endpoint6(),
+        Some(endpoint6),
+        "the relay stored the advert made after the step back"
+    );
+    let date = |d: &str| {
+        chrono::DateTime::parse_from_rfc3339(d)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    assert_eq!(
+        date(&second.date),
+        date(&first.date) + chrono::Duration::milliseconds(1)
+    );
+
+    client.access_unsafe_for_tests(|g| g.stop());
+    relay.access_unsafe_for_tests(|rg| rg.stop());
+}

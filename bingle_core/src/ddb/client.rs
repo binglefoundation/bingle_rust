@@ -64,6 +64,9 @@ pub trait DdbClient: Send + Sync {
 pub struct DdbClientImpl {
     api: crate::api::bingle_api::BingleApiBothType,
     discover: Arc<dyn Fn() -> Vec<RelayInfo> + Send + Sync>,
+    // Dates every advert this client signs (issue #583); the engine shares it with its relay
+    // self-advert.
+    advert_dates: Arc<crate::ddb::AdvertDateSource>,
 }
 
 /// Log a relay's refusal of an advert (issue #434), from the `text` of its update response.
@@ -103,7 +106,7 @@ impl DdbClientImpl {
     ) -> Self {
         let cache = api.upgrade().and_then(|a| a.get_accounts_cache());
         let discover = crate::relay::discovery::indexer_discover_closure(app_id, cfg, cache);
-        Self { api, discover }
+        Self::with_discovery(api, discover)
     }
 
     fn api(&self) -> Result<Arc<dyn crate::api::bingle_api::BingleApiBoth>, BingleError> {
@@ -119,7 +122,18 @@ impl DdbClientImpl {
         api: crate::api::bingle_api::BingleApiBothType,
         discover: Arc<dyn Fn() -> Vec<RelayInfo> + Send + Sync>,
     ) -> Self {
-        Self { api, discover }
+        Self {
+            api,
+            discover,
+            advert_dates: Arc::new(crate::ddb::AdvertDateSource::new()),
+        }
+    }
+
+    /// Date this client's adverts from `advert_dates`, shared with the node's other signing sites,
+    /// so all its adverts carry strictly increasing dates (issue #583).
+    pub fn with_advert_dates(mut self, advert_dates: Arc<crate::ddb::AdvertDateSource>) -> Self {
+        self.advert_dates = advert_dates;
+        self
     }
 
     fn find_relay(&self) -> Result<RelayInfo, BingleError> {
@@ -536,7 +550,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(BingleError::Other(err));
             }
         };
-        let date = crate::ddb::advert_date_now();
+        let date = self.advert_dates.next_date();
         let record = AdvertRecord::new_unsigned(
             my_id.clone(),
             Some(InetSocketAddress::from(endpoint)),
@@ -707,7 +721,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(BingleError::Other(err));
             }
         };
-        let date = crate::ddb::advert_date_now();
+        let date = self.advert_dates.next_date();
         let am_relay = self.api()?.is_relay();
         let record = AdvertRecord::new_unsigned(
             my_id.clone(),

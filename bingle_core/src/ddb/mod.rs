@@ -7,8 +7,8 @@ pub mod advert_record;
 pub mod client;
 
 pub use advert_date::{
-    ADVERT_CLOCK_SKEW, DdbWallClock, LEGACY_ADVERT_DATE, RecordDate, UPSERT_REJECTED_PREFIX,
-    advert_date, advert_date_now, static_record_usable,
+    ADVERT_CLOCK_SKEW, AdvertDateSource, DdbWallClock, LEGACY_ADVERT_DATE, RecordDate,
+    UPSERT_REJECTED_PREFIX, advert_date, advert_date_now, static_record_usable,
 };
 pub use advert_record::{
     AdvertRecord, InetSocketAddress, canonical_ip, is_advertisable_ipv6, is_emittable_endpoint6,

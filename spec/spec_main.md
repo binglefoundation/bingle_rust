@@ -276,7 +276,7 @@ A client publishes `endpoint6` in its advert only after its IPv6 triangle test s
 - **Publish:** when IPv6 becomes `Open`, the client re-signs its current advert (the same direct-endpoint or relay registration) with `endpoint6` set to the IPv6 mapping that was tested, and upserts it to a relay. A client that has no advert yet carries `endpoint6` in its first one.
 - **Withdraw:** when that address is no longer reachable unsolicited (a later test fails, the IPv6 mapping changes, as when a privacy address rotates or the network changes, or IPv6 is lost), the client re-signs the advert without `endpoint6`. A new mapping is published again once its own test passes.
 - **No change, no advert:** nothing is re-signed when the address to publish hasn't changed. Every advert the client makes afterwards, including each refresh, carries the current `endpoint6`, so a re-publish that failed is retried by the next refresh.
-- **Ordering:** each re-signed advert is a new advert with a fresh `date` (see [Advert dates, ordering and expiry](#advert-dates-ordering-and-expiry-434)). The client makes its adverts one at a time and dates each one after the previous one, so a withdraw always orders after the publish it replaces.
+- **Ordering:** each re-signed advert is a new advert with a fresh `date` (see [Advert dates, ordering and expiry](#advert-dates-ordering-and-expiry-434)). Every date a node signs is later than the previous one (see **Strictly increasing dates** below), so a withdraw always orders after the publish it replaces. The client makes its adverts one at a time, reading the `endpoint6` to carry and dating the advert under one lock, so the latest-dated advert carries the latest `endpoint6`.
 - **Global unicast only:** the client never publishes a link-local (`fe80::/10`), unique local (`fc00::/7`), multicast, IPv4-mapped, unspecified or loopback address. A receiver uses `endpoint6` only when it is global unicast (loopback is also accepted, for the loopback test topologies). A relay stores and re-serves a record whatever its `endpoint6` holds, since the signature covers the field.
 - **Relays:** a relay's own advert never carries `endpoint6` from this path; a relay publishes its IPv6 endpoint on chain (#500).
 - **Off by default:** with `ipv6_triangle_test` off, a client never publishes `endpoint6`. Enabling it is tracked in #587.
@@ -502,6 +502,9 @@ As with signon, this alters the relay graph configuration and increments the epo
 
 Each advert record carries a signed `date`: the UTC time the node made it, in RFC 3339 form to the millisecond (for example `2026-12-01T12:00:00.250Z`), so two adverts made within the same second still order.
 A node dates every advert it signs, including each refresh, which it repeats every third of the advert time to live (TTL, default 10 minutes).
+
+**Strictly increasing dates (#583):** the dates a node signs are strictly increasing. Each advert is dated the later of the node's clock and the last date it signed plus 1 millisecond, so two adverts made in the same millisecond get different dates, and an advert made after the clock steps back (for example when NTP corrects a clock that ran fast) is still dated after the previous one, which relays would otherwise refuse until the clock caught up. One date source, in memory, is shared by the node's DDB client (`register_ip`, `register_relay`) and a relay's self-advert after a DDB load. The node logs at info when its clock is behind the last date it signed, with by how much. A restarted node starts again from its clock.
+
 A relay applies these rules to every upsert, direct or rippled, after checking the signature, and to records loaded from a peer:
 
 - **Clock skew:** nodes' clocks may differ by up to `ADVERT_CLOCK_SKEW`, 5 minutes.
