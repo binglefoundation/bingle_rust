@@ -267,6 +267,12 @@ class MockBingleJsiApi: BingleJsiApiProtocol {
         backgroundingCalls += 1
     }
 
+    var networkChangeCalls = 0
+
+    func networkChange() throws {
+        networkChangeCalls += 1
+    }
+
     func networkAvailable(forceRecheck: Bool) throws -> Bool {
         return true
     }

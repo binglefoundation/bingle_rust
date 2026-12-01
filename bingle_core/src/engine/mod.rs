@@ -360,6 +360,9 @@ pub struct Engine {
     // NAT64 translation shared with the UDP mux (issue #496): the network's NAT64 prefixes and
     // whether it has an IPv4 route. Rediscovered at start and on a network change.
     nat64: Arc<crate::util::nat64::Nat64>,
+    // Resolves the STUN server names at start and on a network change (issue #496). The system
+    // resolver outside tests.
+    stun_resolver: Arc<dyn crate::util::stun_servers::StunResolver>,
     // On a relay: the loop that evicts relays whose on-chain allow_relay was withdrawn (#120).
     relay_permission_refresher:
         Mutex<Option<crate::relay::relay_permission_refresh::RelayPermissionRefresher>>,
@@ -799,6 +802,7 @@ impl Engine {
             peer_refusals: Arc::new(Mutex::new(Vec::new())),
             relay_origin: Arc::new(Self::new_relay_origin(api.clone())),
             nat64: Arc::new(Self::new_nat64(options)),
+            stun_resolver: Arc::new(crate::util::stun_servers::SystemStunResolver),
             relay_permission_refresher: Mutex::new(None),
             relay_permission_refresh_interval: Mutex::new(
                 crate::relay::relay_permission_refresh::RELAY_PERMISSION_REFRESH_INTERVAL,
@@ -922,6 +926,18 @@ impl Engine {
     /// The STUN servers to query: the explicit `stun_servers` addresses if set, otherwise
     /// `stun_hosts` (or the built-in list) resolved now in both address families (issue #496).
     pub fn stun_server_addresses(options: &StartOptions) -> Vec<SocketAddr> {
+        Self::stun_server_addresses_with(
+            options,
+            Arc::new(crate::util::stun_servers::SystemStunResolver),
+        )
+    }
+
+    /// As [`stun_server_addresses`](Self::stun_server_addresses), resolving names through
+    /// `resolver`.
+    fn stun_server_addresses_with(
+        options: &StartOptions,
+        resolver: Arc<dyn crate::util::stun_servers::StunResolver>,
+    ) -> Vec<SocketAddr> {
         if let Some(explicit) = options.stun_servers.as_ref()
             && !explicit.is_empty()
         {
@@ -930,7 +946,7 @@ impl Engine {
         let entries = crate::util::stun_servers::effective_entries(options.stun_hosts.as_deref());
         crate::util::stun_servers::resolve_stun_entries(
             &entries,
-            Arc::new(crate::util::stun_servers::SystemStunResolver),
+            resolver,
             crate::util::stun_servers::STUN_RESOLVE_DEADLINE,
         )
     }
@@ -951,8 +967,9 @@ impl Engine {
         if explicit {
             return;
         }
+        let resolver = self.stun_resolver.clone();
         std::thread::spawn(move || {
-            let servers = Self::stun_server_addresses(&options);
+            let servers = Self::stun_server_addresses_with(&options, resolver);
             if servers.is_empty() {
                 tracing::warn!(
                     "[Engine::network_change] no STUN servers resolved; keeping the old list"
@@ -983,6 +1000,34 @@ impl Engine {
                 "Engine::relay_origin",
             )
         }))
+    }
+
+    /// Test helper: discover the NAT64 prefix through `nat64` and resolve STUN server names
+    /// through `stun` instead of the system resolver (issue #526), so a test can change what the
+    /// "network" answers and check that a network change picks it up. Call before `start`: the
+    /// NAT64 state is replaced, keeping a configured `nat64_prefix`.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_network_resolvers_for_tests(
+        &mut self,
+        nat64: Box<dyn crate::util::nat64::Nat64Resolver>,
+        stun: Arc<dyn crate::util::stun_servers::StunResolver>,
+    ) {
+        let configured = self
+            .opts()
+            .nat64_prefix
+            .as_deref()
+            .and_then(|p| p.parse().ok());
+        self.nat64 = Arc::new(crate::util::nat64::Nat64::new(nat64, configured));
+        self.stun_resolver = stun;
+    }
+
+    /// Test helper: install `finder` as the running STUN endpoint finder, as `start` does, so a
+    /// test can see what a network change restarts it with without starting the engine.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_stun_finder_for_tests(&self, finder: Box<dyn StunEndpointFinder + Send + Sync>) {
+        if let Ok(mut g) = self.stun.lock() {
+            *g = Some(Arc::new(Mutex::new(finder)));
+        }
     }
 
     /// Test helper: replace how the relay-only message-origin check decides whether a sender is a
@@ -3427,7 +3472,7 @@ impl Engine {
             })));
 
             // Kick off STUN polling using provided servers
-            let servers = Self::stun_server_addresses(options);
+            let servers = Self::stun_server_addresses_with(options, self.stun_resolver.clone());
             if servers.is_empty() {
                 return Err(BingleError::Other(
                     "No STUN servers resolved (none configured resolve, and no built-in server answered DNS)".to_string(),

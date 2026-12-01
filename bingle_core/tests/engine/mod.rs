@@ -101,3 +101,6 @@ pub mod relay_suspect_recovery;
 
 #[path = "endpoint6_advert.rs"]
 pub mod endpoint6_advert;
+
+#[path = "network_change.rs"]
+pub mod network_change;

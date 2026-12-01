@@ -417,6 +417,7 @@ Tests covered:
 | `testGetMessages_includesCipherSuite` | `cipher_suite` present (or nil) for each returned message |
 | `testGetMessages_includesStoreAndForwardFields` | `sent_time`, `delivered_time`, `signature` and `delivery_route` reach JS; keys present and null on a live message |
 | `testForegroundingAndBackgrounding_reachTheApi` | the lifecycle methods are bridged and call the API |
+| `testNetworkChange_reachesTheApi` | `networkChange` is bridged and calls the API |
 
 (Not an exhaustive list; see the test file.)
 
@@ -626,6 +627,7 @@ The full API is defined in `src/api/bingle_jsi_api.rs`. Key methods:
 | `keypairStatus()` | Check keypair funding status |
 | `save(path)` / `load(path)` | Persist/restore local state |
 | `setMessageCallback(callback)` | Register incoming message callback |
+| `networkChange()` | Tell the engine the device's network changed, from the app's connectivity listener (for example React Native's NetInfo) (#526). The engine rediscovers the Network Address Translation from IPv6 to IPv4 (NAT64) prefix and re-resolves the Session Traversal Utilities for NAT (STUN) servers in the background, so it resolves at once. Calls within about 2 seconds of the last one acted on are ignored, since one switch fires several events; with no engine running it does nothing |
 
 ### Errors
 

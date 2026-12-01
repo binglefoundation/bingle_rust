@@ -140,3 +140,17 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - the gateway's register log shows one `register.ok` after step 1, and none when the app is opened again;
   - each message wakes the closed app with a notification;
   - the sender's message still shows as undelivered or stored as before: a failed alert changes nothing.
+
+### #526 the app's networkChange reaches the engine on iOS and Android
+
+- **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).
+- **Needs:** a Debug build of the app (bingle_ux_rn) with that change, run from Xcode on an iPhone and from Android Studio or Metro on an Android phone, each with Wi-Fi and cellular data; the engine's `info` lines appear only in a Debug build's log.
+- **Steps:**
+  1. Start the app signed in, so the engine runs, and wait until it shows it is connected.
+  2. Turn Wi-Fi off, so the phone moves to cellular, wait 10 seconds, then turn it back on.
+  3. Send a message to another account after each switch.
+  4. Repeat on the other platform.
+- **Passes when:**
+  - each switch logs `[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN` once, followed by `[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers`, even when the connectivity listener reports several events for it;
+  - the app stays responsive during the switch (the call returns at once), and no `networkChange` rejection is logged;
+  - the messages in step 3 are delivered.

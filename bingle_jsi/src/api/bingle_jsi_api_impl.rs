@@ -10,6 +10,7 @@ use crate::api::bingle_jsi_api::BingleJsiApi;
 use crate::api::callback::{
     ListeningCallback, LogCallback, MailboxCheckCallback, MessageCallback, PushRegistrationCallback,
 };
+use crate::api::debounce::{Debounce, NETWORK_CHANGE_DEBOUNCE};
 use crate::api::error::BingleJsiError;
 use crate::api::types::{
     BingleJsiConfig, BingleMessage, Contact, ContactSource, DeliveryRoute, FailureKind,
@@ -95,6 +96,8 @@ pub struct BingleJsiApiImpl {
     /// The global blocklist (issue #95), shared with the local store's Mailbox path; `Some` when
     /// `enable_global_block` is on.
     global_blocklist: Option<Arc<GlobalBlocklist>>,
+    /// Collapses a burst of `network_change` calls into one rediscovery (issue #526).
+    network_change_debounce: Debounce,
 }
 
 /// Default period of the store-and-forward backstop Mailbox poll when the JSI config does not set
@@ -1373,6 +1376,7 @@ impl BingleJsiApiImpl {
             send_pending_messages: config.send_pending_messages.unwrap_or(false),
             pending_sender: pending_sender.clone(),
             global_blocklist,
+            network_change_debounce: Debounce::new(NETWORK_CHANGE_DEBOUNCE),
         });
 
         // Output INFO with version information as early as possible
@@ -1871,6 +1875,24 @@ impl BingleJsiApiImpl {
         )
     }
 
+    /// Test seam: as [`init_for_tests`](Self::init_for_tests), with `network_change` ignoring
+    /// calls within `window` of the last one it acted on instead of
+    /// [`NETWORK_CHANGE_DEBOUNCE`] (issue #526), so a test can check both sides of the window
+    /// without waiting for it.
+    #[doc(hidden)]
+    pub fn init_for_tests_with_network_change_window(
+        api: Arc<dyn BingleApiBoth>,
+        local_api: Option<Arc<Mutex<Box<dyn BingleLocalApi>>>>,
+        window: std::time::Duration,
+    ) -> Arc<Self> {
+        let mut built = Self::init_for_tests(api, local_api);
+        let Some(this) = Arc::get_mut(&mut built) else {
+            panic!("a freshly built instance is not shared");
+        };
+        this.network_change_debounce = Debounce::new(window);
+        built
+    }
+
     /// Test seam: as [`init_for_tests`](Self::init_for_tests), with the backstop poll `interval`
     /// and first `retry_initial` delay after an unreachable poll set (issue #358), so the poller's
     /// timing can be exercised quickly. The poller reads the Mailbox through `mailbox_reader`, a
@@ -1962,6 +1984,7 @@ impl BingleJsiApiImpl {
             send_pending_messages,
             pending_sender: Arc::new(Mutex::new(None)),
             global_blocklist,
+            network_change_debounce: Debounce::new(NETWORK_CHANGE_DEBOUNCE),
         })
     }
 
@@ -3104,6 +3127,26 @@ impl BingleJsiApi for BingleJsiApiImpl {
         });
         // Hand undelivered messages to the Mailbox before the app is suspended (issue #352).
         self.flush_pending_to_mailbox(BACKGROUND_FLUSH_TIMEOUT);
+    }
+
+    fn network_change(&self) -> Result<(), BingleJsiError> {
+        // Nothing to rediscover until the engine runs: `start` discovers the NAT64 prefix and
+        // resolves the STUN servers itself (issue #526).
+        if !self.is_started() {
+            tracing::debug!("[BingleJsiApiImpl] network_change(): engine not started, ignored");
+            return Ok(());
+        }
+        if !self
+            .network_change_debounce
+            .should_fire(std::time::Instant::now())
+        {
+            tracing::debug!("[BingleJsiApiImpl] network_change(): within the debounce window");
+            return Ok(());
+        }
+        tracing::info!("[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN");
+        // Returns at once: the engine rediscovers and re-resolves on its own threads (issue #496).
+        self.api.network_change();
+        Ok(())
     }
 }
 

@@ -21,6 +21,8 @@ pub(crate) struct MockBingleApi {
     // While true, send_message_to_handle does not return: a send stays in flight, as one does
     // during a slow lookup or handshake (#352).
     pub hold_sends: Arc<std::sync::atomic::AtomicBool>,
+    // How many times `network_change` was called (issue #526).
+    pub network_changes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl BingleApiInternal for MockBingleApi {
@@ -69,7 +71,10 @@ impl BingleApi for MockBingleApi {
         Ok(())
     }
     fn stop(&self) {}
-    fn network_change(&self) {}
+    fn network_change(&self) {
+        self.network_changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 
     fn list_all_relays(&self, _: bool) -> Vec<bingle_core::relay::relay_finder::RelayInfo> {
         vec![]
@@ -176,6 +181,7 @@ fn test_handle_lookup_partial_maps_canonical_handle() {
         send_fail_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
 
     let jsi = BingleJsiApiImpl::init_for_tests(mock_api, None);
@@ -196,6 +202,7 @@ fn test_message_queue_with_mock_progress() {
         send_fail_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
 
     let local_api: Arc<Mutex<Box<dyn BingleLocalApi>>> = Arc::new(Mutex::new(Box::new(
@@ -279,6 +286,7 @@ fn queued_message_gains_failure_reason_then_clears_on_success() {
         send_fail_count: Arc::new(AtomicUsize::new(1)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
 
     let local_api: Arc<Mutex<Box<dyn BingleLocalApi>>> = Arc::new(Mutex::new(Box::new(
@@ -386,6 +394,7 @@ pub(crate) fn mock_api(progress_steps: Vec<u8>, fail_first: usize) -> Arc<MockBi
         send_fail_count: Arc::new(std::sync::atomic::AtomicUsize::new(fail_first)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     })
 }
 
@@ -557,6 +566,7 @@ fn listening_reports_ipv4_and_ipv6_states_separately() {
         send_fail_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let jsi = BingleJsiApiImpl::init_for_tests(mock_api.clone(), None);
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -601,6 +611,7 @@ fn listening_tells_the_host_only_when_what_it_sees_changes() {
         send_fail_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     });
     let jsi = BingleJsiApiImpl::init_for_tests(mock_api.clone(), None);
     let events = Arc::new(Mutex::new(Vec::new()));

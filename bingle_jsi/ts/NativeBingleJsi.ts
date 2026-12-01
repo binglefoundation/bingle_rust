@@ -548,4 +548,12 @@ export interface BingleJsiApi {
   // to the Mailbox (issue #352).
   foregrounding(): void;
   backgrounding(): void;
+
+  // Network changes (call from the host app's connectivity listener, e.g. NetInfo) (issue #526).
+  /**
+   * Tell the engine the device's network changed, so it rediscovers the NAT64 prefix and
+   * re-resolves the STUN servers. Returns at once; calls within about 2 seconds of the last one
+   * acted on are ignored, and with no engine running it does nothing.
+   */
+  networkChange(): void;
 }

@@ -1229,6 +1229,28 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
         }.start()
     }
 
+    /**
+     * The host app calls this when the device's network changes (issue #526). The engine
+     * rediscovers the NAT64 prefix and re-resolves the STUN servers in the background; a burst of
+     * calls is debounced on the Rust side. Resolves when not initialized.
+     */
+    @ReactMethod
+    fun networkChange(promise: Promise) {
+        val api = apiInstance
+        if (api == null) {
+            promise.resolve(null)
+            return
+        }
+        Thread {
+            try {
+                api.networkChange()
+                promise.resolve(null)
+            } catch (e: Exception) {
+                rejectBingle(promise, e)
+            }
+        }.start()
+    }
+
     @ReactMethod
     fun stop(promise: Promise) {
         val api = apiInstance

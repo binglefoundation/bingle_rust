@@ -1274,6 +1274,26 @@ class BingleJsiBridge: RCTEventEmitter {
         }
     }
 
+    /// The host app calls this when the device's network changes (issue #526). The engine
+    /// rediscovers the NAT64 prefix and re-resolves the STUN servers in the background; a burst of
+    /// calls is debounced on the Rust side. Resolves when not initialized, as there is nothing to
+    /// rediscover.
+    @objc
+    func networkChange(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard let api = apiInstance else {
+            resolve(nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try api.networkChange()
+                resolve(nil)
+            } catch {
+                self.rejectBingle(error, reject)
+            }
+        }
+    }
+
     @objc
     func stop(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let api = apiInstance else {

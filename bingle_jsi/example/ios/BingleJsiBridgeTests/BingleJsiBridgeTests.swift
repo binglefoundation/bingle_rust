@@ -795,6 +795,13 @@ final class BingleJsiBridgeTests: XCTestCase {
 
     // MARK: - Lifecycle
 
+    func testNetworkChange_reachesTheApi() {
+        let done = expectation(description: "networkChange resolves")
+        bridge.networkChange({ _ in done.fulfill() }, rejecter: { _, _, _ in XCTFail("unexpected rejection") })
+        waitForExpectations(timeout: 2.0)
+        XCTAssertEqual(mockApi.networkChangeCalls, 1)
+    }
+
     func testForegroundingAndBackgrounding_reachTheApi() {
         let fg = expectation(description: "foregrounding resolves")
         bridge.foregrounding({ _ in fg.fulfill() }, rejecter: { _, _, _ in XCTFail("unexpected rejection") })

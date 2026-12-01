@@ -371,6 +371,7 @@ fn mock_api() -> Arc<MockBingleApi> {
         send_fail_count: Arc::new(AtomicUsize::new(0)),
         payloads: Mutex::new(Vec::new()),
         hold_sends: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        network_changes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     })
 }
 
