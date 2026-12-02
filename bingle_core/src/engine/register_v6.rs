@@ -1,0 +1,215 @@
+//! Registering over IPv6 when IPv4 never settles (issue #551, slice 2).
+//!
+//! Registration normally runs on IPv4: an IPv4 STUN answer leads to the triangle test, then to
+//! a direct or relayed registration. On an IPv6-only network without NAT64, no IPv4 server ever
+//! answers. The STUN finder's IPv4 state stays `None` from the start, so it never reports a change
+//! and nothing drives registration, although IPv6 works.
+//!
+//! When IPv6 STUN has an answer (`Single` or `Consistent`), the engine schedules a check
+//! `IPV4_SETTLE_GRACE` later. If by then IPv4 is still `None` or `Blocked` and the engine is not
+//! registered, it switches its relay family to IPv6 and registers through a relay that advertises
+//! an IPv6 endpoint: Listen, then the DDB relay registration, both to the relay's IPv6 endpoint
+//! (slice 1 routes every relay send by family). It reports `listening=true` with IPv4
+//! `NoConnection`. The IPv6 triangle test then runs against that relay, as after any relay
+//! registration, and publishes `endpoint6` when it passes (behind `ipv6_triangle_test`).
+//!
+//! One check runs at a time, and it retries every grace period until it registers, IPv4 settles
+//! or IPv6 is lost: repeated IPv6 polls never start a second one.
+//!
+//! When IPv4 answers later, `Engine::return_relays_to_ipv4` puts the relay family back to IPv4
+//! before the IPv4 path registers as usual.
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::{Engine, EngineState, NatType};
+use crate::stun::{AddrFamily, StunState};
+
+/// How long IPv4 STUN has to answer after IPv6 has, before the engine registers over IPv6. It
+/// matches the STUN finder's no-response timeout: an IPv4 server that hasn't answered by then is
+/// treated as unreachable everywhere else too.
+pub const IPV4_SETTLE_GRACE: Duration = Duration::from_secs(30);
+
+/// What a check for registering over IPv6 did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6Registration {
+    /// Not wanted: IPv4 settled, IPv6 has no answer, the node is a relay, or it is registered.
+    NotWanted,
+    /// Registered through a relay over IPv6.
+    Registered,
+    /// Wanted, but no relay with an IPv6 endpoint accepted the registration; tried again later.
+    Failed,
+}
+
+impl Engine {
+    /// Record the IPv4 STUN state, which decides whether registering over IPv6 is wanted.
+    pub(crate) fn note_stun_v4_state(&self, state: StunState) {
+        match self.stun_v4_state.lock() {
+            Ok(mut g) => *g = state,
+            Err(_) => tracing::error!("[Engine] stun_v4_state lock poisoned; IPv4 state not noted"),
+        }
+    }
+
+    /// The latest IPv4 STUN state (`None` until an IPv4 server answers).
+    pub fn stun_v4_state(&self) -> StunState {
+        match self.stun_v4_state.lock() {
+            Ok(g) => *g,
+            Err(_) => {
+                tracing::error!("[Engine] stun_v4_state lock poisoned");
+                StunState::None
+            }
+        }
+    }
+
+    /// Whether the engine should register over IPv6 now: a client that isn't registered, whose
+    /// IPv4 STUN is `None` or `Blocked` while IPv6 STUN has an answer, and that doesn't already
+    /// reach relays over IPv6.
+    pub fn ipv6_registration_wanted(&self) -> bool {
+        if self.opts().am_relay || self.opts().static_ip.is_some() {
+            return false;
+        }
+        if self.relay_family() == AddrFamily::V6 || self.state() == EngineState::Registered {
+            return false;
+        }
+        if !matches!(self.stun_v4_state(), StunState::None | StunState::Blocked) {
+            return false;
+        }
+        match self.stun_v6.lock() {
+            Ok(g) => matches!(g.0, StunState::Single | StunState::Consistent),
+            Err(_) => {
+                tracing::error!("[Engine] stun_v6 lock poisoned");
+                false
+            }
+        }
+    }
+
+    /// Schedule a check for registering over IPv6, [`IPV4_SETTLE_GRACE`] from now, unless one is
+    /// already scheduled or it isn't wanted. Safe to call on every IPv6 STUN change.
+    pub(crate) fn maybe_schedule_ipv6_registration(&self) {
+        if !self.ipv6_registration_wanted() {
+            return;
+        }
+        if self.ipv6_register_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let grace = self.ipv4_settle_grace();
+        tracing::info!(
+            "[Engine] IPv6 answers but IPv4 doesn't; registering over IPv6 in {:?} unless IPv4 settles",
+            grace
+        );
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        std::thread::spawn(move || {
+            let _guard = span.enter();
+            loop {
+                std::thread::sleep(grace);
+                let Some(api) = api_weak.upgrade() else {
+                    return;
+                };
+                let mut outcome = Ipv6Registration::NotWanted;
+                api.with_engine(&mut |e| outcome = e.try_register_over_ipv6());
+                if outcome != Ipv6Registration::Failed {
+                    api.with_engine(&mut |e| {
+                        e.ipv6_register_pending.store(false, Ordering::SeqCst)
+                    });
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Register through a relay over IPv6 if it is still wanted. On failure the relay family goes
+    /// back to IPv4, so an IPv4 answer that arrives meanwhile registers as usual.
+    pub fn try_register_over_ipv6(&self) -> Ipv6Registration {
+        if !self.ipv6_registration_wanted() {
+            tracing::info!("[Engine] registering over IPv6 no longer wanted");
+            return Ipv6Registration::NotWanted;
+        }
+        tracing::info!("[Engine] IPv4 STUN never settled; registering through a relay over IPv6");
+        self.set_relay_family(AddrFamily::V6);
+        self.set_nat_type(NatType::NoConnection);
+        self.ensure_relay_finder();
+        if self.register_with_relay(None) {
+            tracing::info!("[Engine] registered over IPv6");
+            Ipv6Registration::Registered
+        } else {
+            tracing::warn!(
+                "[Engine] no relay with an IPv6 endpoint accepted the registration; retrying in {:?}",
+                self.ipv4_settle_grace()
+            );
+            self.set_relay_family(AddrFamily::V4);
+            Ipv6Registration::Failed
+        }
+    }
+
+    /// IPv4 STUN answered while relays are reached over IPv6: put the relay family back to IPv4
+    /// and drop the IPv6 registration, so the IPv4 path registers as usual. A no-op over IPv4.
+    pub(crate) fn return_relays_to_ipv4(&self, reason: &str) {
+        if self.relay_family() != AddrFamily::V6 {
+            return;
+        }
+        tracing::info!(
+            "[Engine] {}; reaching relays over IPv4 again and re-registering",
+            reason
+        );
+        self.stop_relay_keep_alive();
+        self.registered.store(false, Ordering::SeqCst);
+        self.set_relay_family(AddrFamily::V4);
+    }
+
+    /// Build and keep a relay finder when there is none. The IPv4 path builds one in
+    /// `stun_consistent_process`, which never runs when IPv4 never answers; the relay refresh and
+    /// re-registration paths need one kept. Without an app id there is nothing to discover with,
+    /// and `register_with_relay` reports that.
+    fn ensure_relay_finder(&self) {
+        let Ok(mut finder) = self.relay_finder.lock() else {
+            tracing::error!("[Engine] relay_finder lock poisoned; no relay finder built");
+            return;
+        };
+        if finder.is_some() {
+            return;
+        }
+        let Some(app_id) = self.opts().app_id.or_else(|| {
+            std::env::var("BINGLE_APP_ID")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+        }) else {
+            return;
+        };
+        let Some(api) = self.bingle_api.upgrade() else {
+            tracing::error!("[Engine] bingle_api upgrade failed; no relay finder built");
+            return;
+        };
+        let discover = crate::relay::discovery::indexer_discover_closure(
+            app_id,
+            self.opts().algo_provider_config.clone(),
+            api.get_accounts_cache(),
+        );
+        *finder = Some(std::sync::Arc::new(
+            crate::relay::relay_finder::RelayFinder::new(self.bingle_api.clone(), discover),
+        ));
+    }
+
+    /// How long IPv4 has to answer after IPv6 before the engine registers over IPv6.
+    pub(crate) fn ipv4_settle_grace(&self) -> Duration {
+        match self.ipv4_settle_grace.lock() {
+            Ok(g) => *g,
+            Err(_) => {
+                tracing::error!("[Engine] ipv4_settle_grace lock poisoned");
+                IPV4_SETTLE_GRACE
+            }
+        }
+    }
+
+    /// Test helper: shorten the wait for IPv4 before registering over IPv6.
+    pub fn test_set_ipv4_settle_grace(&self, grace: Duration) {
+        if let Ok(mut g) = self.ipv4_settle_grace.lock() {
+            *g = grace;
+        }
+    }
+
+    /// Test helper: record an IPv4 STUN state as the finder's state-change handler would.
+    pub fn test_note_stun_v4_state(&self, state: StunState) {
+        self.note_stun_v4_state(state);
+    }
+}

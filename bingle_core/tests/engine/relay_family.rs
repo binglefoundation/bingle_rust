@@ -4,7 +4,7 @@
 
 use bingle_core::api::bingle_api::{BingleError, NetworkEndpoint, StartOptions, UserId};
 use bingle_core::ddb::{DdbClient, DdbClientImpl};
-use bingle_core::engine::Engine;
+use bingle_core::engine::{Engine, EngineState, NatType};
 use bingle_core::messages::router::Router;
 use bingle_core::relay::relay_finder::{AddrFamily, RelayFinder, RelayFinderTrait, RelayInfo};
 use std::net::SocketAddr;
@@ -19,34 +19,36 @@ use crate::util::reusable_mock_api::{
 use crate::util::test_util::signed_root_relay;
 
 // Valid Algorand addresses, so the DDB client accepts them as relay ids.
-const RELAY_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ";
-const RELAY_B: &str = "CEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCE";
+pub const RELAY_A: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ";
+pub const RELAY_B: &str = "CEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCE";
 
-fn v4(port: u16) -> SocketAddr {
+pub fn v4(port: u16) -> SocketAddr {
     SocketAddr::from(([9, 9, 9, 9], port))
 }
 
-fn v6(port: u16) -> SocketAddr {
+pub fn v6(port: u16) -> SocketAddr {
     format!("[2600:1f11:6be:8600::1]:{port}").parse().unwrap()
 }
 
 /// A relay with an IPv4 endpoint and, optionally, an IPv6 one.
-fn relay(id: &str, v4_addr: SocketAddr, v6_addr: Option<SocketAddr>) -> RelayInfo {
+pub fn relay(id: &str, v4_addr: SocketAddr, v6_addr: Option<SocketAddr>) -> RelayInfo {
     signed_root_relay(id, v4_addr).with_endpoint6(v6_addr)
 }
 
 /// Records where every message went, answers as a relay would, and forwards `with_engine` so the
 /// relay finder and DDB client read the engine's relay family.
 #[derive(Default)]
-struct Network {
+pub struct Network {
     sends: Mutex<Vec<(String, SocketAddr)>>,
+    // Every listening report, with the IPv4 NAT type it carried.
+    pub listening: Mutex<Vec<(bool, NatType)>>,
     // Each relay's IPv4 endpoint by id, as its status response reports it.
     relays_v4: Mutex<Vec<(String, SocketAddr)>>,
     engine: OnceLock<Arc<Engine>>,
 }
 
 impl Network {
-    fn sent(&self, ty: &str) -> Vec<SocketAddr> {
+    pub fn sent(&self, ty: &str) -> Vec<SocketAddr> {
         self.sends
             .lock()
             .unwrap()
@@ -92,6 +94,7 @@ impl InnerBingleApi for NetworkApi {
                 Ok(relays_status_response(user_id, status_addr))
             }
             "Listen" => Ok(serde_json::json!({ "type": "ListenResponse" })),
+            "Call" => Ok(serde_json::json!({ "type": "RelayResponse", "channel": 5 })),
             _ => Err(BingleError::Other(format!("{ty} not answered"))),
         }
     }
@@ -113,10 +116,27 @@ impl InnerBingleApiInternal for NetworkInternal {
     ) -> Result<(), BingleError> {
         Ok(())
     }
+
+    fn set_state(&self, state: EngineState) {
+        if let Some(engine) = self.0.engine.get() {
+            engine.set_state_internal(state);
+        }
+    }
+
+    fn get_state(&self) -> EngineState {
+        match self.0.engine.get() {
+            Some(engine) => engine.state(),
+            None => EngineState::StunIdentify,
+        }
+    }
+
+    fn notify_listening(&self, listening: bool, nat_type: NatType) {
+        self.0.listening.lock().unwrap().push((listening, nat_type));
+    }
 }
 
 /// An engine over the recording network, reaching relays over `family`.
-fn build(
+pub fn build(
     family: AddrFamily,
 ) -> (
     Arc<Network>,
@@ -141,7 +161,7 @@ fn build(
     (network, api)
 }
 
-fn engine(network: &Network) -> &Arc<Engine> {
+pub fn engine(network: &Network) -> &Arc<Engine> {
     network.engine.get().expect("engine set by build")
 }
 
