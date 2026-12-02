@@ -296,6 +296,8 @@ pub struct Engine {
     nat_type: std::sync::atomic::AtomicU8,
     // IPv6 reachability, classified on its own (issue #498); a NatTypeV6 as u8.
     nat_type_v6: std::sync::atomic::AtomicU8,
+    // The address family this node reaches relays over (issue #551): 0 = IPv4, 1 = IPv6.
+    relay_family: std::sync::atomic::AtomicU8,
     // The IPv6 public address, kept apart from last_public_addr4_shared so a change of family is
     // never read as a NAT rebind (issue #498).
     last_public_addr6: Mutex<Option<SocketAddr>>,
@@ -785,6 +787,7 @@ impl Engine {
             registered: std::sync::atomic::AtomicBool::new(false),
             nat_type: std::sync::atomic::AtomicU8::new(NatType::Unknown as u8),
             nat_type_v6: std::sync::atomic::AtomicU8::new(NatTypeV6::Unknown as u8),
+            relay_family: std::sync::atomic::AtomicU8::new(0),
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
@@ -2538,8 +2541,8 @@ impl Engine {
             let remembered = self.last_registered_relay.lock().unwrap().clone();
             if let Some(relay) = remembered {
                 tracing::info!(
-                    "[Engine] public endpoint changed; re-registering with remembered relay {} (id={}) on new mapping",
-                    relay.address(),
+                    "[Engine] public endpoint changed; re-registering with remembered relay {:?} (id={}) on new mapping",
+                    self.relay_addr(&relay),
                     relay.id()
                 );
                 if self.reregister_or_switch(relay) {
@@ -2859,8 +2862,8 @@ impl Engine {
         };
 
         tracing::info!(
-            "[Engine::register_with_relay] chosen relay {} (id={})",
-            relay_info.address(),
+            "[Engine::register_with_relay] chosen relay {:?} (id={})",
+            self.relay_addr(&relay_info),
             relay_info.id()
         );
 
@@ -2902,7 +2905,10 @@ impl Engine {
             *self.last_registered_relay.lock().unwrap() = Some(relay_info.clone());
             // Keep the NAT mapping towards this relay alive so inbound relayed data
             // is deliverable even after long idle periods.
-            self.start_relay_keep_alive(relay_info.id().to_string(), relay_info.address());
+            // The Listen above went to this address, so it has one.
+            if let Some(relay_addr) = self.relay_addr(&relay_info) {
+                self.start_relay_keep_alive(relay_info.id().to_string(), relay_addr);
+            }
             // The registration relay can now run the IPv6 test (a no-op unless the option is on).
             self.maybe_start_ipv6_triangle();
             return true;
@@ -2934,7 +2940,15 @@ impl Engine {
         // Send Relay::Listen and expect a ListenResponse. Retry a bounded number of times so a
         // transient relay non-response doesn't strand us in NATRestricted (registration is
         // otherwise one-shot). Mirrors the retry in handlers::post_triangle_relay_register.
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let Some(relay_addr) = self.relay_addr(relay) else {
+            tracing::warn!(
+                "[Engine::send_relay_listen] relay {} has no {:?} address; not sending Listen",
+                relay.id(),
+                self.relay_family()
+            );
+            return false;
+        };
+        let nsk = NetworkEndpoint::new_direct(relay_addr);
         let uid = relay.id().to_string();
         const LISTEN_ATTEMPTS: usize = 3;
         let mut listen_ok = false;
@@ -2960,7 +2974,7 @@ impl Engine {
                         "[Engine::send_relay_listen] Relay ListenResponse received (attempt {}); registering relay listener",
                         attempt
                     );
-                    api.turn_client_handle_listen_response(relay.address(), relay.id().to_string());
+                    api.turn_client_handle_listen_response(relay_addr, relay.id().to_string());
                     listen_ok = true;
                     break;
                 }
@@ -2997,13 +3011,14 @@ impl Engine {
             // Not registered with any relay yet; the normal registration path owns this.
             return;
         };
-        if endpoint.inet_socket_address() != Some(relay.address()) {
+        let relay_addr = self.relay_addr(&relay);
+        if relay_addr.is_none() || endpoint.inet_socket_address() != relay_addr {
             // A rebuild to some other peer/relay — not our listener registration.
             return;
         }
         tracing::info!(
-            "[Engine::on_outbound_session_established] home relay {} session rebuilt; refreshing registration",
-            relay.address()
+            "[Engine::on_outbound_session_established] home relay {:?} session rebuilt; refreshing registration",
+            relay_addr
         );
         self.refresh_relay_registration("dtls-rebuild");
     }
@@ -3048,8 +3063,8 @@ impl Engine {
         }
 
         tracing::info!(
-            "[Engine::refresh_relay_registration] re-registering with home relay {} (id={}) [{}]",
-            relay.address(),
+            "[Engine::refresh_relay_registration] re-registering with home relay {:?} (id={}) [{}]",
+            self.relay_addr(&relay),
             relay.id(),
             reason
         );
@@ -3413,7 +3428,14 @@ impl Engine {
         }
         let remembered = self.last_registered_relay.lock().unwrap().clone();
         if let Some(relay) = remembered {
-            self.start_relay_keep_alive(relay.id().to_string(), relay.address());
+            match self.relay_addr(&relay) {
+                Some(relay_addr) => self.start_relay_keep_alive(relay.id().to_string(), relay_addr),
+                None => tracing::warn!(
+                    "[Engine::ensure_relay_keep_alive_running] home relay {} has no {:?} address",
+                    relay.id(),
+                    self.relay_family()
+                ),
+            }
         }
     }
 
@@ -3910,6 +3932,38 @@ impl Engine {
     pub fn nat_type_v6(&self) -> NatTypeV6 {
         use std::sync::atomic::Ordering;
         NatTypeV6::from_u8(self.nat_type_v6.load(Ordering::SeqCst))
+    }
+
+    /// The address family this node reaches relays over (issue #551): IPv4 unless switched.
+    pub fn relay_family(&self) -> crate::stun::AddrFamily {
+        use std::sync::atomic::Ordering;
+        match self.relay_family.load(Ordering::SeqCst) {
+            1 => crate::stun::AddrFamily::V6,
+            _ => crate::stun::AddrFamily::V4,
+        }
+    }
+
+    /// Set the address family this node reaches relays over (issue #551).
+    pub(crate) fn set_relay_family(&self, family: crate::stun::AddrFamily) {
+        use std::sync::atomic::Ordering;
+        let v = match family {
+            crate::stun::AddrFamily::V4 => 0,
+            crate::stun::AddrFamily::V6 => 1,
+        };
+        let old = self.relay_family.swap(v, Ordering::SeqCst);
+        if old != v {
+            tracing::info!("[Engine] relay family -> {:?}", family);
+        }
+    }
+
+    /// Test helper: set the address family this node reaches relays over (issue #551).
+    pub fn test_set_relay_family(&self, family: crate::stun::AddrFamily) {
+        self.set_relay_family(family);
+    }
+
+    /// The address to reach `relay` at over this node's relay family, if it has one.
+    pub(crate) fn relay_addr(&self, relay: &RelayInfo) -> Option<SocketAddr> {
+        relay.address_for(self.relay_family())
     }
 
     /// The IPv6 public address from STUN, kept apart from the IPv4 `last_public_addr4`.

@@ -159,7 +159,7 @@ impl DdbClientImpl {
                 return Err(e);
             }
         };
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(self.relay_addr(relay)?);
 
         let q = Message::Ddb(DdbMessage::QueryResolve(DdbQueryResolve {
             app: "ddb".to_string(),
@@ -220,8 +220,10 @@ impl DdbClientImpl {
         let my_id = self.api().ok()?.get_my_id()?;
         let finder =
             crate::relay::relay_finder::RelayFinder::new(self.api.clone(), self.discover.clone());
-        let mut asked = vec![first.address()];
-        while asked.len() < MAX_LOOKUP_RELAYS {
+        let family = crate::relay::relay_finder::relay_family_of(Some(&self.api));
+        let mut asked: Vec<SocketAddr> = first.address_for(family).into_iter().collect();
+        let mut tried = 1;
+        while tried < MAX_LOOKUP_RELAYS {
             let relay = match finder.find_relay_excluding(&my_id, &asked) {
                 Ok(r) => r,
                 Err(e) => {
@@ -233,7 +235,16 @@ impl DdbClientImpl {
                     return None;
                 }
             };
-            asked.push(relay.address());
+            let Some(addr) = relay.address_for(family) else {
+                tracing::debug!(
+                    "[DdbClientImpl::lookup] relay {} has no {:?} address",
+                    relay.id(),
+                    family
+                );
+                return None;
+            };
+            asked.push(addr);
+            tried += 1;
             match self.query_relay(&relay, id) {
                 Ok(resp) => {
                     tracing::warn!(
@@ -255,6 +266,17 @@ impl DdbClientImpl {
         None
     }
 
+    /// The address to reach `relay` at over the node's relay family (issue #551), or an error
+    /// when the relay has none in that family.
+    fn relay_addr(&self, relay: &RelayInfo) -> Result<SocketAddr, BingleError> {
+        let family = crate::relay::relay_finder::relay_family_of(Some(&self.api));
+        relay.address_for(family).ok_or_else(|| {
+            let err = format!("relay {} has no {:?} address", relay.id(), family);
+            tracing::warn!("[DdbClientImpl::relay_addr] {}", err);
+            BingleError::Retryable(err)
+        })
+    }
+
     fn relay_user_id(relay_id: &str) -> Result<String, BingleError> {
         // Validate Algorand base32 address by decoding to 36 bytes
         match data_encoding::BASE32_NOPAD.decode(relay_id.as_bytes()) {
@@ -274,7 +296,7 @@ impl DdbClientImpl {
         relay: &RelayInfo,
     ) -> Result<Vec<(String, SocketAddr)>, BingleError> {
         tracing::debug!("[DddClientImpl::get_relays_from] relay: {:?}", relay);
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(self.relay_addr(relay)?);
         let relay_user = match Self::relay_user_id(relay.id()) {
             Ok(u) => u,
             Err(e) => {
@@ -539,7 +561,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(e);
             }
         };
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(self.relay_addr(&relay)?);
 
         // 2) Build UpsertResolve using our id as startId and record.id
         let my_id = match self.api()?.get_my_id() {
@@ -633,7 +655,7 @@ impl DdbClient for DdbClientImpl {
                 return Err(e);
             }
         };
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(self.relay_addr(&relay)?);
 
         // 2) Build Signoff using our id as startId
         let my_id = match self.api()?.get_my_id() {
@@ -710,7 +732,7 @@ impl DdbClient for DdbClientImpl {
             );
             return Err(e);
         }
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(self.relay_addr(&relay)?);
 
         // 2) Build UpsertResolve using our id as startId and record.id
         let my_id = match self.api()?.get_my_id() {

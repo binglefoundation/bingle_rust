@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ddb::AdvertRecord;
 pub use crate::relay::relay_info_cache::RelayInfoCache;
 use crate::relay::relay_updater::RelayUpdater;
+pub use crate::stun::AddrFamily;
 
 #[derive(Debug, Clone)]
 pub struct RelayInfo {
@@ -35,6 +36,20 @@ impl RelayInfo {
             .as_ref()
             .and_then(|ep| SocketAddr::try_from(ep.clone()).ok())
             .expect("RelayInfo must have a valid address")
+    }
+
+    /// The address to reach this relay at over `family` (issue #551): its IPv4 advert endpoint, or
+    /// its usable IPv6 endpoint (see [`RelayInfo::usable_endpoint6`]). `None` when it has no
+    /// usable address in that family.
+    pub fn address_for(&self, family: AddrFamily) -> Option<SocketAddr> {
+        match family {
+            AddrFamily::V4 => self
+                .advert_record
+                .endpoint
+                .as_ref()
+                .and_then(|ep| SocketAddr::try_from(ep.clone()).ok()),
+            AddrFamily::V6 => self.usable_endpoint6(),
+        }
     }
 
     pub fn root(advert_record: AdvertRecord) -> Self {
@@ -98,6 +113,17 @@ impl RelayInfo {
         self.last_updated = Instant::now();
         self
     }
+}
+
+/// The address family this node reaches relays over (issue #551), read from the engine behind
+/// `api`. IPv4 when there is no API or no engine (test doubles).
+pub fn relay_family_of(api: Option<&crate::api::bingle_api::BingleApiBothType>) -> AddrFamily {
+    let Some(api) = api.and_then(|a| a.upgrade()) else {
+        return AddrFamily::V4;
+    };
+    let mut family = AddrFamily::V4;
+    api.with_engine(&mut |engine| family = engine.relay_family());
+    family
 }
 
 pub trait RelayFinderTrait: Send + Sync {
@@ -226,10 +252,19 @@ impl RelayFinderTrait for RelayFinder {
     fn lookup_root_id(&self, id: &str) -> Option<NetworkEndpoint> {
         let id_norm = id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
         // Ensure root list is populated (include_self=true to avoid filtering out the queried id)
-        let _ = self.list_root_relays_internal(id_norm, true);
-        self.relay_updater
-            .get()
-            .and_then(|u| u.relay_info_cache().lookup_root_id(id_norm))
+        let roots = self.list_root_relays_internal(id_norm, true);
+        match self.relay_family() {
+            AddrFamily::V4 => self
+                .relay_updater
+                .get()
+                .and_then(|u| u.relay_info_cache().lookup_root_id(id_norm)),
+            // Over IPv6 the root is reached at its IPv6 endpoint, when it has one (issue #551).
+            AddrFamily::V6 => roots
+                .into_iter()
+                .find(|relay| relay.id() == id_norm)
+                .and_then(|relay| relay.address_for(AddrFamily::V6))
+                .map(NetworkEndpoint::new_direct),
+        }
     }
 
     fn remove_relay(&self, relay_id: &str) {
@@ -281,6 +316,11 @@ impl RelayFinder {
             unavailable_relays: Mutex::new(HashSet::new()),
             relay_updater: OnceLock::new(),
         }
+    }
+
+    /// The address family this node reaches relays over (issue #551).
+    fn relay_family(&self) -> AddrFamily {
+        relay_family_of(Some(&self.api))
     }
 
     /// The engine's shared negative cache of unreachable relays (#122), so a relay that failed in
@@ -365,9 +405,9 @@ impl RelayFinder {
             })?;
 
         tracing::info!(
-            "[RelayFinder] find_relay_excluding: selected relay: {} {}",
+            "[RelayFinder] find_relay_excluding: selected relay: {} {:?}",
             relay.id(),
-            relay.address()
+            relay.address_for(self.relay_family())
         );
 
         Ok(relay)

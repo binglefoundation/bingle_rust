@@ -23,7 +23,7 @@ use crate::util::reusable_mock_api::{InnerBingleApi, InnerBingleApiInternal, Moc
 // Minimal DTLS stub (mirrors tests/engine/stun_inconsistent_relay.rs).
 // ---------------------------------------------------------------------------
 #[derive(Clone)]
-struct NullDtls;
+pub struct NullDtls;
 
 impl Dtls for NullDtls {
     fn start(&self, _mux: Arc<UdpNetworkMux>) -> bingle_core::dtls::Result<()> {
