@@ -552,8 +552,9 @@ export interface BingleJsiApi {
   // Network changes (call from the host app's connectivity listener, e.g. NetInfo) (issue #526).
   /**
    * Tell the engine the device's network changed, so it rediscovers the NAT64 prefix and
-   * re-resolves the STUN servers. Returns at once; calls within about 2 seconds of the last one
-   * acted on are ignored, and with no engine running it does nothing.
+   * re-resolves the STUN servers. Returns at once. The first call of a burst acts at once, and
+   * further calls within about 2 seconds act once more at the end of that window; with no engine
+   * running it does nothing.
    */
   networkChange(): void;
 }
