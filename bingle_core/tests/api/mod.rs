@@ -55,6 +55,9 @@ pub mod handle_cache_reverse_lookup;
 #[path = "handle_reverse_lookup_blockchain_fallback.rs"]
 pub mod handle_reverse_lookup_blockchain_fallback;
 
+#[path = "direct_ipv6_fallback.rs"]
+pub mod direct_ipv6_fallback;
+
 #[path = "send_over_dtls_guards.rs"]
 pub mod send_over_dtls_guards;
 

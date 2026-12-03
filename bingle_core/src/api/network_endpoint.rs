@@ -1,5 +1,7 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +40,10 @@ impl fmt::Display for NetworkEndpointKey {
 
 /// NetworkEndpoint identifies where to send network traffic (direct or via relay).
 /// Translated from the provided Kotlin data class.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Equality, hashing and serialisation ignore `connect_deadline`, which is a hint for one send,
+/// not part of the address.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkEndpoint {
     /// Direct socket address if sending directly.
     inet_socket_address: Option<SocketAddr>,
@@ -49,6 +54,30 @@ pub struct NetworkEndpoint {
     /// Optional relay id (Algorand base32 address) used when a channel has not yet been allocated.
     #[serde(default)]
     relay_id: Option<String>,
+    /// How long a new DTLS connection to this endpoint may take, when shorter than the usual
+    /// deadline: a speculative direct IPv6 attempt with a fallback (issue #501).
+    #[serde(skip)]
+    connect_deadline: Option<Duration>,
+}
+
+impl PartialEq for NetworkEndpoint {
+    fn eq(&self, other: &Self) -> bool {
+        self.inet_socket_address == other.inet_socket_address
+            && self.relay_channel == other.relay_channel
+            && self.relay_address == other.relay_address
+            && self.relay_id == other.relay_id
+    }
+}
+
+impl Eq for NetworkEndpoint {}
+
+impl Hash for NetworkEndpoint {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.inet_socket_address.hash(state);
+        self.relay_channel.hash(state);
+        self.relay_address.hash(state);
+        self.relay_id.hash(state);
+    }
 }
 
 impl NetworkEndpoint {
@@ -59,6 +88,7 @@ impl NetworkEndpoint {
             relay_channel: None,
             relay_address: None,
             relay_id: None,
+            connect_deadline: None,
         }
     }
 
@@ -69,6 +99,7 @@ impl NetworkEndpoint {
             relay_channel: None,
             relay_address: None,
             relay_id: None,
+            connect_deadline: None,
         }
     }
 
@@ -83,7 +114,24 @@ impl NetworkEndpoint {
             relay_channel,
             relay_address,
             relay_id: Some(relay_id),
+            connect_deadline: None,
         }
+    }
+
+    /// This endpoint with a shorter deadline for a new DTLS connection to it (issue #501).
+    pub fn with_connect_deadline(mut self, deadline: Duration) -> Self {
+        self.connect_deadline = Some(deadline);
+        self
+    }
+
+    /// The deadline for a new DTLS connection to this endpoint, when one was set.
+    pub fn connect_deadline(&self) -> Option<Duration> {
+        self.connect_deadline
+    }
+
+    /// True for a direct IPv6 endpoint (issue #501).
+    pub fn is_direct_ipv6(&self) -> bool {
+        !self.is_relay() && self.inet_socket_address.is_some_and(|a| a.is_ipv6())
     }
 
     /// True if this key represents a relay endpoint.

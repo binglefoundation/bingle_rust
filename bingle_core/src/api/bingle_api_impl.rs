@@ -503,6 +503,63 @@ impl BingleApiImpl {
         message
     }
 
+    /// Send to the first of `candidates` that works, in order (issue #501). A direct IPv6
+    /// candidate with another after it is speculative: it is tried with a short connect deadline,
+    /// skipped when it already failed on this network, and on failure the next candidate is used.
+    /// The last candidate is sent to as before, and its error is returned.
+    fn send_to_candidates(
+        &self,
+        user_id: &UserId,
+        candidates: Vec<NetworkEndpoint>,
+        message: JsonValue,
+        progress: Option<Arc<ProgressCallback>>,
+    ) -> Result<bool, BingleError> {
+        let last = candidates.len().saturating_sub(1);
+        for (i, nsk) in candidates.into_iter().enumerate() {
+            if i == last || !nsk.is_direct_ipv6() {
+                return self.send_message_to_network(&nsk, user_id, message, progress);
+            }
+            let (worked, deadline) = self
+                .engine
+                .access(|e| (e.direct_ipv6_worked(user_id), e.direct_ipv6_deadline()));
+            if worked == Some(false) {
+                info_theme!(
+                    themes::API,
+                    "[BingleApiImpl::send_to_candidates] direct IPv6 to {} failed on this network; skipping {}",
+                    user_id,
+                    nsk
+                );
+                continue;
+            }
+            // A path that worked keeps the usual deadline; an untried one gets the short one.
+            let attempt = if worked == Some(true) {
+                nsk
+            } else {
+                nsk.with_connect_deadline(deadline)
+            };
+            match self.send_message_to_network(&attempt, user_id, message.clone(), progress.clone())
+            {
+                Ok(true) => {
+                    self.engine
+                        .access(|e| e.remember_direct_ipv6(user_id, true));
+                    return Ok(true);
+                }
+                outcome => {
+                    warn!(
+                        "[BingleApiImpl::send_to_candidates] direct IPv6 to {} at {} didn't work ({:?}); trying the next path",
+                        user_id, attempt, outcome
+                    );
+                    self.engine
+                        .access(|e| e.remember_direct_ipv6(user_id, false));
+                }
+            }
+        }
+        Err(BingleError::Send {
+            kind: SendFailureKind::PeerUnreachable,
+            detail: format!("no path to {}", user_id),
+        })
+    }
+
     fn send_over_dtls(
         &self,
         nsk: &NetworkEndpoint,
@@ -1168,12 +1225,12 @@ impl BingleApi for BingleApiImpl {
         if let Some(cb) = progress.as_ref() {
             cb(20, "Looking up recipient via DDB".to_string());
         }
-        match ddb.lookup(user_id) {
-            Ok(nsk) => {
+        match ddb.lookup_candidates(user_id) {
+            Ok(candidates) => {
                 if let Some(cb) = progress.as_ref() {
-                    cb(40, format!("DDB lookup ok: {}", nsk));
+                    cb(40, format!("DDB lookup ok: {} path(s)", candidates.len()));
                 }
-                let ok = self.send_message_to_network(&nsk, user_id, message, progress.clone())?;
+                let ok = self.send_to_candidates(user_id, candidates, message, progress)?;
                 info_theme!(
                     themes::API,
                     "[BingleApiImpl::send_message_to_id][exit] return={}",

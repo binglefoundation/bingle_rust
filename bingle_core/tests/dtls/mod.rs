@@ -45,6 +45,9 @@ pub mod network_mux_nat64;
 #[path = "dtls_ipv6_loopback_e2e.rs"]
 pub mod dtls_ipv6_loopback_e2e;
 
+#[path = "dtls_connect_deadline.rs"]
+pub mod dtls_connect_deadline;
+
 #[path = "network_mux_udp_reprocess.rs"]
 pub mod network_mux_udp_reprocess;
 

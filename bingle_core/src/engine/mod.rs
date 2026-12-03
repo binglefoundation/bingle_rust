@@ -18,9 +18,10 @@ use crate::messages::{DefaultPrintingHandler, from_json_str};
 use algo_ops::{AlgoChainConfig, AlgoOps};
 
 mod advert_lifecycle;
+/// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
+pub mod direct_ipv6;
 /// Publishing and withdrawing `endpoint6` in the client's advert (issue #499).
 pub mod endpoint6_advert;
-/// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
 pub mod nat_v6;
 /// Registering over IPv6 when IPv4 never settles (issue #551).
 pub mod register_v6;
@@ -352,6 +353,11 @@ pub struct Engine {
     // Tracks success/failure of the most recent send to each known endpoint
     endpoint_status:
         Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, EndpointStatus>>>,
+    // Whether a direct IPv6 connection to each peer, by id, worked on this network (issue #501).
+    // Cleared by network_change().
+    direct_ipv6_paths: Mutex<HashMap<String, bool>>,
+    // The deadline for a speculative direct IPv6 connection (issue #501).
+    direct_ipv6_deadline: Mutex<std::time::Duration>,
     // Set once at start() via set_span(); read (cloned) on many paths.
     span: Mutex<tracing::Span>,
     // Optional custom message handler for tests: replaces DefaultPrintingHandler when set
@@ -837,6 +843,8 @@ impl Engine {
             signon_complete: Arc::new((Mutex::new(false), Condvar::new())),
             seen_endpoints: Arc::new(Mutex::new(std::collections::HashSet::new())),
             endpoint_status: Arc::new(Mutex::new(HashMap::new())),
+            direct_ipv6_paths: Mutex::new(HashMap::new()),
+            direct_ipv6_deadline: Mutex::new(direct_ipv6::DIRECT_IPV6_DEADLINE),
             span: Mutex::new(tracing::Span::none()),
             custom_message_handler: Mutex::new(None),
             test_listen_drops: std::sync::atomic::AtomicUsize::new(0),
@@ -1003,6 +1011,8 @@ impl Engine {
         tracing::info!(
             "[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers"
         );
+        // What worked or failed was for the old network (issue #501).
+        self.forget_paths();
         self.rediscover_nat64_in_background();
         let options = self.opts().clone();
         let explicit = options.stun_servers.as_ref().is_some_and(|s| !s.is_empty());
@@ -3686,6 +3696,7 @@ impl Engine {
         self.reset_ipv6_state();
         self.note_stun_v4_state(crate::stun::StunState::None);
         self.set_relay_family(crate::stun::AddrFamily::V4);
+        self.forget_paths();
         self.note_listening(false);
 
         tracing::info!("[Engine::stop] done {:?}:{:?}", self.issuer, last_addr);

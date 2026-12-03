@@ -2438,6 +2438,8 @@ pub mod openssl_impl {
 
         fn send(&self, to: &NetworkEndpoint, data: &[u8]) -> Result<()> {
             let _guard = self.span.enter();
+            // A speculative direct attempt may carry a shorter deadline (issue #501).
+            let connect_deadline = to.connect_deadline().unwrap_or(CONNECT_DEADLINE);
             // We require a running UDP mux to perform client handshake and writes
             let mux = self
                 .client_mux
@@ -2521,7 +2523,7 @@ pub mod openssl_impl {
                     "[DtlsOpenSsl:::send] {} is mid-handshake inbound; waiting for the accepted session",
                     to
                 );
-                let deadline = std::time::Instant::now() + CONNECT_DEADLINE;
+                let deadline = std::time::Instant::now() + connect_deadline;
                 return self.send_when_session_ready(&key_to, to, data, deadline);
             }
 
@@ -2535,7 +2537,7 @@ pub mod openssl_impl {
                     "[DtlsOpenSsl:::send] {} is mid-handshake outbound; waiting for that session",
                     to
                 );
-                let deadline = std::time::Instant::now() + CONNECT_DEADLINE;
+                let deadline = std::time::Instant::now() + connect_deadline;
                 return self.send_when_session_ready(&key_to, to, data, deadline);
             }
 
@@ -2604,7 +2606,7 @@ pub mod openssl_impl {
                         &key_to,
                         to,
                         data,
-                        std::time::Instant::now() + CONNECT_DEADLINE,
+                        std::time::Instant::now() + connect_deadline,
                     );
                 }
                 let owner_generation = successor_generation(ps);
@@ -2677,7 +2679,7 @@ pub mod openssl_impl {
             tracing::info!(
                 "[DtlsOpenSsl:::send] starting DTLS connect/handshake to {} with {:?} deadline",
                 to,
-                CONNECT_DEADLINE
+                connect_deadline
             );
             use std::time::Instant;
             let start = Instant::now();
@@ -2688,7 +2690,7 @@ pub mod openssl_impl {
             let peer_cert_handler = *self.handle_peer_certificate.lock().unwrap();
             let mut verified_id: Option<String> = None;
             let io_result = runtime.block_on(async {
-                tokio::time::timeout(CONNECT_DEADLINE, async {
+                tokio::time::timeout(connect_deadline, async {
                     std::future::poll_fn(|cx| {
                         let polled = Pin::new(&mut *stream).poll_do_handshake(cx);
                         // Once the peer state is closed (a connect yielded to the peer's inbound
@@ -2772,7 +2774,7 @@ pub mod openssl_impl {
                     }
                     // Simultaneous connect (issue #288): if we yielded this connect to the peer's
                     // inbound one, deliver the data over that session once it is ready.
-                    let deadline = start + CONNECT_DEADLINE;
+                    let deadline = start + connect_deadline;
                     if let Some(result) = self.send_over_taken_over_session(
                         &key_to,
                         to,
