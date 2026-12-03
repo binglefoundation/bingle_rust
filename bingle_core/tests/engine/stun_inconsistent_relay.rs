@@ -389,3 +389,41 @@ pub fn register_with_relay_reports_restricted_otherwise() {
 
     assert_eq!(*reported_nat.lock().unwrap(), vec![NatType::Restricted]);
 }
+
+// Symmetric describes the IPv4 NAT. IPv6 has its own state (NatTypeV6, #498), so an IPv6 STUN
+// result must not clear it: a Consistent IPv6 address on a symmetric IPv4 NAT is normal.
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_stun_consistent_keeps_symmetric() {
+    let relay_addr: SocketAddr = "127.0.0.1:19995".parse().unwrap();
+    let TestEngine {
+        eng, relay_info, ..
+    } = build_engine_with_relay(relay_addr, "test_relay_id");
+    eng.test_stun_inconsistent_with_relay(relay_info);
+    assert_eq!(eng.nat_type(), NatType::Symmetric);
+
+    eng.test_stun_consistent_process_with_addr("[2001:db8::5]:40000".parse().unwrap());
+
+    assert_eq!(eng.nat_type(), NatType::Symmetric);
+}
+
+// An Inconsistent IPv6 result leaves the IPv4 NAT type alone and registers with no relay.
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv6_stun_inconsistent_does_not_report_symmetric() {
+    let relay_addr: SocketAddr = "127.0.0.1:19994".parse().unwrap();
+    let TestEngine {
+        eng,
+        listen_response_count,
+        reported_nat,
+        ..
+    } = build_engine_with_relay(relay_addr, "test_relay_id");
+
+    eng.test_stun_v6_process(bingle_core::stun::StunState::Inconsistent, None);
+
+    assert_eq!(eng.nat_type(), NatType::Unknown);
+    assert!(reported_nat.lock().unwrap().is_empty());
+    assert_eq!(listen_response_count.load(Ordering::SeqCst), 0);
+}
