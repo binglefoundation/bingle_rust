@@ -240,8 +240,9 @@ pub fn testnet_user_reaches_endpoint_available() {
                 .expect("lookup should return a direct endpoint");
             let ep = api
                 .access_unsafe_for_tests(|a: &mut BingleApiImpl| {
-                    a.engine_last_public_addr_for_tests()
+                    a.engine_last_public_addr4_for_tests()
                 })
+                .map(std::net::SocketAddr::V4)
                 .expect("last public addr should be Some");
             assert_eq!(
                 looked, ep,

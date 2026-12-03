@@ -1,33 +1,28 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+// The client's RelayCalled handler registers the relay's channel with the TURN client, with or
+// without a public address of its own (issue #600: a symmetric NAT leaves it with none).
 
-use crate::util::reusable_mock_api::MockApiBoth;
-use bingle_core::api::bingle_api::BingleApiInternal;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth};
 use bingle_core::messages::handlers::DefaultPrintingHandler;
+use bingle_core::messages::router::Router;
 use bingle_core::messages::types::RelayCalled;
 use bingle_core::messages::{Message, RelayMessage};
 
+type Called = Arc<Mutex<Vec<(SocketAddr, SocketAddr, u16)>>>;
+
 struct CapturingInternal {
-    pub captured: std::sync::Mutex<Option<(SocketAddr, SocketAddr, u16)>>,
+    public_addr: Option<SocketAddr>,
+    called: Called,
 }
-impl CapturingInternal {
-    fn new() -> Self {
-        Self {
-            captured: std::sync::Mutex::new(None),
-        }
-    }
-}
-impl BingleApiInternal for CapturingInternal {
-    fn get_relay_state(&self) -> String {
-        "off".to_string()
-    }
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
-        None
+
+impl InnerBingleApiInternal for CapturingInternal {
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.public_addr.map(crate::util::test_util::ipv4)
     }
     fn turn_handle_called(&self, source: SocketAddr, dest: SocketAddr, channel: u16) {
-        if let Ok(mut g) = self.captured.lock() {
-            *g = Some((source, dest, channel));
-        }
+        self.called.lock().unwrap().push((source, dest, channel));
     }
 }
 
@@ -35,55 +30,58 @@ fn addr(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
-#[test]
-#[cfg(not(target_os = "ios"))]
-pub fn relay_called_handler_invokes_turn_handle_called() {
-    let router = std::sync::Arc::new(bingle_core::messages::router::Router::new(
-        crate::util::reusable_mock_api::to_weak_api_both(MockApiBoth::new()),
+// Routes a RelayCalled from a relay and returns what reached turn_handle_called.
+fn route_relay_called(
+    public_addr: Option<SocketAddr>,
+    relay_addr: SocketAddr,
+    channel: u16,
+) -> Vec<(SocketAddr, SocketAddr, u16)> {
+    let called: Called = Arc::new(Mutex::new(Vec::new()));
+    let api = MockApiBoth::new_with_internal_override(Arc::new(CapturingInternal {
+        public_addr,
+        called: called.clone(),
+    }));
+    let router = Arc::new(Router::new(
+        crate::util::reusable_mock_api::to_weak_api_both(api.clone()),
     ));
-    // Internal that also reports a public address
-    struct InternalWithPub {
-        cap: CapturingInternal,
-        pub_addr: SocketAddr,
-    }
-    impl BingleApiInternal for InternalWithPub {
-        fn get_relay_state(&self) -> String {
-            "off".to_string()
-        }
-        fn get_last_public_addr(&self) -> Option<SocketAddr> {
-            Some(self.pub_addr)
-        }
-        fn turn_handle_called(&self, source: SocketAddr, dest: SocketAddr, channel: u16) {
-            self.cap.turn_handle_called(source, dest, channel);
-        }
-    }
-
-    let my_pub = addr(50000);
-    let internal = std::sync::Arc::new(InternalWithPub {
-        cap: CapturingInternal::new(),
-        pub_addr: my_pub,
-    }) as Arc<dyn BingleApiInternal>;
-    // router.set_bingle_api_internal(Some(internal.clone()));
-
-    // Simulate packet from relay at 50001
-    let relay_addr = addr(50001);
     router.set_last_from(Some(relay_addr));
-
-    // Handler instance
-    let handler = DefaultPrintingHandler;
-
-    // Build RelayCalled message
-    let ch: u16 = 0x4001;
     let msg = Message::Relay(RelayMessage::RelayCalled(RelayCalled {
         app: None,
-        channel: ch,
+        channel,
     }));
-
-    bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        // Route with arbitrary sender id; FromStruct is not used for dest by handler
-        router.route(&handler, &msg, "CALLERID");
+    Router::with_current_router(router.clone(), || {
+        router.route(&DefaultPrintingHandler, &msg, "CALLERID");
     });
+    called.lock().unwrap().clone()
+}
 
-    // Verify internal was invoked with (my_pub, relay_addr, ch)
-    let _cap_any = internal as Arc<dyn BingleApiInternal>;
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn relay_called_registers_the_channel_with_a_public_address() {
+    let my_pub = addr(50000);
+    let relay_addr = addr(50001);
+    assert_eq!(
+        route_relay_called(Some(my_pub), relay_addr, 0x4001),
+        vec![(relay_addr, my_pub, 0x4001)]
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn relay_called_registers_the_channel_without_a_public_address() {
+    let relay_addr = addr(50001);
+    assert_eq!(
+        route_relay_called(None, relay_addr, 0x4002),
+        vec![(relay_addr, "0.0.0.0:0".parse().unwrap(), 0x4002)]
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn relay_called_over_ipv6_without_a_public_address_uses_an_ipv6_placeholder() {
+    let relay_addr: SocketAddr = "[2001:db8::9]:12121".parse().unwrap();
+    assert_eq!(
+        route_relay_called(None, relay_addr, 0x4003),
+        vec![(relay_addr, "[::]:0".parse().unwrap(), 0x4003)]
+    );
 }

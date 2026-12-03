@@ -149,7 +149,7 @@ worked example.
 Relays help peers connect when a direct peer-to-peer path is blocked by NAT or firewalls:
 
 ```bash
-bingle_cli run --handle my-relay --passphrase "word1 ... word25" --relay --static-ip <ip:port>
+bingle_cli run --handle my-relay --passphrase "word1 ... word25" --relay --static-ip <ipv4:port>
 ```
 
 Add `--static-ip6 <ipv6-addr>` to also publish the relay's global IPv6 address, on the same port.

@@ -721,3 +721,8 @@ pub fn start_root_relay(
 
     api
 }
+
+/// `addr` as the IPv4 address the engine's `last_public_addr4` holds; panics on IPv6.
+pub fn ipv4(addr: std::net::SocketAddr) -> std::net::SocketAddrV4 {
+    bingle_core::engine::Engine::ipv4_socket_addr(addr).expect("an IPv4 address")
+}

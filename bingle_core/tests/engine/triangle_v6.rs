@@ -268,7 +268,7 @@ pub fn the_test_is_tagged_with_a_registered_response_waiter() {
 pub fn ipv6_test3_sets_the_ipv6_result_without_touching_ipv4() {
     let (eng, _sent, tag) = engine_with_test_sent();
     let v4: SocketAddr = "1.2.3.4:5000".parse().unwrap();
-    eng.set_last_public_addr(Some(v4));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(v4)));
     eng.set_nat_type(NatType::Restricted);
     let state_before = eng.state();
 
@@ -285,7 +285,11 @@ pub fn ipv6_test3_sets_the_ipv6_result_without_touching_ipv4() {
         NatType::Restricted,
         "IPv4 NAT type untouched"
     );
-    assert_eq!(eng.last_public_addr(), Some(v4), "IPv4 address untouched");
+    assert_eq!(
+        eng.last_public_addr4().map(std::net::SocketAddr::V4),
+        Some(v4),
+        "IPv4 address untouched"
+    );
     assert_eq!(eng.state(), state_before, "engine state untouched");
 
     // The response that follows (the relay sends it after test 2) is a no-op.

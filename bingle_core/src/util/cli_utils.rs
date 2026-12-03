@@ -13,7 +13,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 ///  <positional_handle> (if --handle not given)
 ///  --passphrase <text>
 ///  --relay
-///  --static-ip <ip:port>
+///  --static-ip <ipv4:port>   (IPv4 only; an IPv6 static endpoint is --static-ip6)
 ///  --static-ip6 <ipv6-addr>   (needs --static-ip, whose port it shares)
 ///  --stun-servers <list>
 ///  --stun-servers-file <file>
@@ -73,7 +73,15 @@ where
                 let addr: SocketAddr = v
                     .parse()
                     .map_err(|e| format!("Invalid --static-ip '{}': {}", v, e))?;
-                static_ip = Some(addr);
+                // The engine's public address is IPv4 (`last_public_addr4`); a relay's IPv6
+                // static endpoint is --static-ip6.
+                let v4 = crate::engine::Engine::ipv4_socket_addr(addr).ok_or_else(|| {
+                    format!(
+                        "Invalid --static-ip '{}': it must be IPv4; give an IPv6 static endpoint with --static-ip6",
+                        v
+                    )
+                })?;
+                static_ip = Some(SocketAddr::V4(v4));
             }
             "--static-ip6" => {
                 // Validated here; `bingle_cli run` reads it with args_static_ip6 (issue #500).
