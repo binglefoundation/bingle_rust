@@ -87,6 +87,9 @@ pub mod relay_reregister_triggers;
 #[path = "stun_inconsistent_relay.rs"]
 pub mod stun_inconsistent_relay;
 
+#[path = "symmetric_nat_turn.rs"]
+pub mod symmetric_nat_turn;
+
 #[path = "nat_v6.rs"]
 pub mod nat_v6;
 

@@ -225,7 +225,7 @@ pub fn send_over_dtls_rejects_send_to_self() {
     let api = BingleApiImpl::new_with_dtls(Box::new(mock));
     // Set the engine's public address to our own address
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| {
-        a.engine_set_public_addr_for_tests(Some(my_addr));
+        a.engine_set_public_addr_for_tests(Some(crate::util::test_util::ipv4(my_addr)));
     });
     let nsk = NetworkEndpoint::new_direct(my_addr);
     let uid = test_util::ADDRESS_SPEND.to_string();
@@ -253,7 +253,7 @@ pub fn send_over_dtls_allows_direct_to_different_addr() {
     let my_addr: SocketAddr = "44.223.62.108:12121".parse().expect("valid addr");
     let api = BingleApiImpl::new_with_dtls(Box::new(mock));
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| {
-        a.engine_set_public_addr_for_tests(Some(my_addr));
+        a.engine_set_public_addr_for_tests(Some(crate::util::test_util::ipv4(my_addr)));
     });
     let other_addr: SocketAddr = "10.0.0.1:5000".parse().expect("valid addr");
     let nsk = NetworkEndpoint::new_direct(other_addr);
@@ -284,7 +284,7 @@ pub fn send_message_to_network_expects_destination_id_before_sending() {
     let my_addr: SocketAddr = "44.223.62.108:12121".parse().expect("valid addr");
     let api = BingleApiImpl::new_with_dtls(Box::new(mock));
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| {
-        a.engine_set_public_addr_for_tests(Some(my_addr));
+        a.engine_set_public_addr_for_tests(Some(crate::util::test_util::ipv4(my_addr)));
     });
     let other_addr: SocketAddr = "10.0.0.1:5000".parse().expect("valid addr");
     let nsk = NetworkEndpoint::new_direct(other_addr);
@@ -313,7 +313,7 @@ pub fn send_over_dtls_reports_send_backoff_after_a_failed_send() {
     let my_addr: SocketAddr = "44.223.62.108:12121".parse().expect("valid addr");
     let api = BingleApiImpl::new_with_dtls(Box::new(mock));
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| {
-        a.engine_set_public_addr_for_tests(Some(my_addr));
+        a.engine_set_public_addr_for_tests(Some(crate::util::test_util::ipv4(my_addr)));
     });
     let nsk = NetworkEndpoint::new_direct("10.0.0.1:5000".parse().expect("valid addr"));
     let uid = test_util::ADDRESS_SPEND.to_string();

@@ -26,7 +26,7 @@ fn test_engine_handles_stun_inconsistent() {
     });
 
     // Without app_id or relay finder, registration fails gracefully.
-    // nat_type remains Unknown (not Symmetric — that was the old pre-relay-registration behavior).
+    // nat_type goes back to Unknown: Symmetric is reported only once a relay registration succeeds.
     assert_eq!(engine.nat_type(), NatType::Unknown);
     // state stays at StunIdentify (default initial state — no relay found to register with).
     assert_eq!(engine.state(), EngineState::StunIdentify);

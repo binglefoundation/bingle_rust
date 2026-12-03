@@ -48,7 +48,7 @@ fn host_mapped() -> SocketAddr {
 pub fn an_ipv4_to_ipv6_change_is_not_a_rebind() {
     let (eng, log) = engine_with_host_v6();
     let v4: SocketAddr = "1.2.3.4:5000".parse().unwrap();
-    eng.set_last_public_addr(Some(v4));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(v4)));
     eng.set_nat_type(NatType::Restricted);
 
     // Repeat past the IP-change debounce, which would confirm a genuine IPv4 change.
@@ -56,7 +56,11 @@ pub fn an_ipv4_to_ipv6_change_is_not_a_rebind() {
         eng.test_stun_consistent_process_with_addr(host_mapped());
     }
 
-    assert_eq!(eng.last_public_addr(), Some(v4), "IPv4 address untouched");
+    assert_eq!(
+        eng.last_public_addr4().map(std::net::SocketAddr::V4),
+        Some(v4),
+        "IPv4 address untouched"
+    );
     assert_eq!(eng.nat_type(), NatType::Restricted, "IPv4 state not reset");
     assert_eq!(eng.last_public_addr6(), Some(host_mapped()));
     assert!(

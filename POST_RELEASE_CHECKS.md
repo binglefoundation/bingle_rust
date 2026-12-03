@@ -41,6 +41,19 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - neither run shows `invalid responseTag`, and the IPv4 result (`FullCone`, `Restricted` and so on) is the same as without the flag;
   - the app shows the same lines as step 2 on the native IPv6 network.
 
+### #600 a client behind a symmetric NAT gets messages live through a relay
+
+- **Merged in:** the PR for #600; first ships in `react-native-bingle-jsi` 0.4.0. The app must also have bingle_ux_rn #251 (the indicator shows `Symmetric` as connected through relays) in the same build.
+- **Needs:** a TestNet build of the app (bingle_ux_rn or Bingler) with 0.4.0 on an iPhone; a Mac with Internet Sharing and "Create NAT64 Network" turned on, the iPhone on that Wi-Fi with mobile data off; a second account on another device or a simulator on ordinary Wi-Fi. This is also bingle_ux_rn #205's device run.
+- **Steps:**
+  1. Open the app on the iPhone and wait until the indicator settles.
+  2. Send a message from the iPhone to the other account, then one back.
+  3. Restart the app, then repeat step 2.
+- **Passes when:**
+  - the indicator shows Symmetric NAT with the orange shield, not the red no-connection icon;
+  - every message in steps 2 and 3 arrives live, not through store-and-forward, in both directions;
+  - with a Debug build, the log has no `[Engine][TURN] no last_public_addr_shared` or `No public address available to register TURN mapping` lines.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

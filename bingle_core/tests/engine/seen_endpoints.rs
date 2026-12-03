@@ -354,7 +354,7 @@ pub fn triangle_test_excludes_a_relay_whose_probe_is_still_in_flight() {
         },
     )));
     engine.test_set_relay_finder_for_inconsistent(vec![signed_root_relay("FAST", fast_relay)]);
-    engine.set_last_public_addr(Some("1.2.3.4:5000".parse().unwrap()));
+    engine.set_last_public_addr4(Some("1.2.3.4:5000".parse().unwrap()));
 
     std::thread::scope(|scope| {
         let probe = scope.spawn(|| {

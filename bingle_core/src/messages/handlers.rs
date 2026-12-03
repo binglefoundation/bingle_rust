@@ -162,8 +162,8 @@ impl BingleApiInternal for BothAsApi {
     fn get_nat_type(&self) -> crate::engine::NatType {
         self.inner.get_nat_type()
     }
-    fn get_last_public_addr(&self) -> Option<std::net::SocketAddr> {
-        self.inner.get_last_public_addr()
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.inner.get_last_public_addr4()
     }
     fn ddb_register_ip(
         &self,
@@ -768,17 +768,24 @@ pub trait MessageHandler {
                 return;
             }
         };
-        // Our public address must be known (from STUN/static); use API to obtain
-        let my_pub = match api.get_last_public_addr() {
-            Some(a) => a,
-            None => {
-                warn!(
-                    "[handlers::on_relay_called] No public address available to register TURN mapping"
-                );
-                return;
-            }
-        };
-        api.turn_handle_called(relay_addr, my_pub, msg.channel);
+        // On a client, our own address is only the other half of the channel map key. Behind a
+        // symmetric NAT (STUN Inconsistent) we have none, and must still take the call, so key
+        // it on the relay and channel with an unspecified address of the relay's family
+        // (issue #600).
+        let my_addr = api.get_last_public_addr4().map(std::net::SocketAddr::V4).unwrap_or_else(|| {
+            tracing::info!(
+                "[handlers::on_relay_called] no public address (symmetric NAT); registering channel {} from relay {} without one",
+                msg.channel,
+                relay_addr
+            );
+            let unspecified: std::net::IpAddr = if relay_addr.is_ipv4() {
+                std::net::Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                std::net::Ipv6Addr::UNSPECIFIED.into()
+            };
+            std::net::SocketAddr::new(unspecified, 0)
+        });
+        api.turn_handle_called(relay_addr, my_addr, msg.channel);
     }
 
     // Mutex messages
@@ -1656,7 +1663,10 @@ impl MessageHandler for DefaultPrintingHandler {
         let api_for_thread = api.clone();
         std::thread::spawn(move || {
             // Obtain the discovered public address (including port)
-            if let Some(addr) = api_for_thread.get_last_public_addr() {
+            if let Some(addr) = api_for_thread
+                .get_last_public_addr4()
+                .map(std::net::SocketAddr::V4)
+            {
                 // Register the IP as not relay first
                 match api_for_thread.ddb_register_ip(addr, false) {
                     Ok(()) => {
@@ -1704,7 +1714,7 @@ impl MessageHandler for DefaultPrintingHandler {
                 }
             } else {
                 tracing::warn!(
-                    "[handlers::on_triangle_test3] get_last_public_addr returned None; skipping DDB register"
+                    "[handlers::on_triangle_test3] get_last_public_addr4 returned None; skipping DDB register"
                 );
             }
         });

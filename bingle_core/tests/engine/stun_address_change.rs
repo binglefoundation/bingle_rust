@@ -256,7 +256,7 @@ pub fn stun_address_change_reruns_triangle_test() {
     // We had a known public endpoint; STUN now reports a *different* one.
     let addr1: SocketAddr = "1.2.3.4:5000".parse().unwrap();
     let addr2: SocketAddr = "5.6.7.8:9000".parse().unwrap();
-    eng.set_last_public_addr(Some(addr1));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(addr1)));
 
     eng.test_stun_consistent_process_with_addr(addr2);
 
@@ -299,7 +299,7 @@ pub fn stun_port_only_change_does_not_reset_or_drop_listening() {
     })));
 
     // Committed on a stable IP:port.
-    eng.set_last_public_addr(Some("1.2.3.4:5000".parse().unwrap()));
+    eng.set_last_public_addr4(Some("1.2.3.4:5000".parse().unwrap()));
 
     // The NAT remaps the port on the same IP, repeatedly (as a symmetric NAT does each poll).
     for port in [6000u16, 7000, 8000, 6000] {
@@ -346,7 +346,7 @@ pub fn stun_ip_change_debounced_over_polls_then_resets() {
         }
     })));
 
-    eng.set_last_public_addr(Some("1.2.3.4:5000".parse().unwrap()));
+    eng.set_last_public_addr4(Some("1.2.3.4:5000".parse().unwrap()));
     let new_ip: SocketAddr = "5.6.7.8:9000".parse().unwrap();
 
     // The first PENDING_IP_CHANGE_POLLS-1 polls on the new IP are debounced: no teardown yet.
@@ -409,7 +409,7 @@ pub fn stun_same_address_does_not_reset_peers() {
     let addr: SocketAddr = "1.2.3.4:5000".parse().unwrap();
 
     // Set initial address directly (simulates a previous STUN consistent result)
-    eng.set_last_public_addr(Some(addr));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(addr)));
 
     // Call stun_consistent_process with None — prev=Some(addr), new=None → addr_changed=true.
     // To test "same address", call with the same addr. But that requires relay discovery.
@@ -462,7 +462,7 @@ pub fn stun_address_change_resets_peers_and_calls_on_listening_false() {
     eng.set_nat_type(NatType::FullCone);
 
     // Set addr1 as the known previous address
-    eng.set_last_public_addr(Some(addr1));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(addr1)));
 
     // Simulate STUN reporting None (address lost / changed) — this triggers the address-change
     // detection block (prev=Some(addr1), new=None) without requiring relay discovery.

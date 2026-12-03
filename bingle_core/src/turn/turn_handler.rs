@@ -75,6 +75,8 @@ pub trait TurnHandler {
     /**
      * Handle an incoming TURN packet from a peer, which may be the originator or the destination node
      *
+     * @param sender_address the address the packet came from
+     * @param public_addr4 this node's IPv4 public address, if known; only the relay role uses it
      * @param packet the TURN packet payload
      *
      * @return the contained packet and its source IP address
@@ -82,7 +84,7 @@ pub trait TurnHandler {
     fn handle_turn_incoming(
         &self,
         sender_address: Option<&SocketAddr>,
-        local_public_address: Option<SocketAddr>,
+        public_addr4: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<WrappedMessageWithNetworkEndpoint>;
 
@@ -257,7 +259,7 @@ impl TurnHandler for TurnHandlerImpl {
     fn handle_turn_incoming(
         &self,
         sender_address: Option<&SocketAddr>,
-        local_public_address: Option<SocketAddr>,
+        public_addr4: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<WrappedMessageWithNetworkEndpoint> {
         tracing::info!(
@@ -389,7 +391,7 @@ impl TurnHandler for TurnHandlerImpl {
             if let Some(relay_id) = self.lookup_id_by_addr(sender_addr) {
                 NetworkEndpoint::new_relay(
                     relay_id,
-                    Some(local_public_address.expect("No local public address")),
+                    Some(public_addr4.expect("No local public address")),
                     Some(ch),
                 )
             } else {
@@ -628,7 +630,7 @@ impl TurnHandler for TurnClientImpl {
     fn handle_turn_incoming(
         &self,
         sender_address: Option<&SocketAddr>,
-        _local_public_address: Option<SocketAddr>,
+        _public_addr4: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<WrappedMessageWithNetworkEndpoint> {
         let (ch, len, _pad) = parse_channel_data_header(packet)?;

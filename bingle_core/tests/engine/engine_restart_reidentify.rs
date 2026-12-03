@@ -11,7 +11,7 @@
 // Observed in the field (abridged) after a restart:
 //   [Engine] on_stun_consistent: public_addr=Some(206.83.102.41:3132)
 //   [Engine] public address changed: Some(...:21176) -> Some(...:3132); resetting peers
-//   [ENGINE][Engine] set_last_public_addr: Some(206.83.102.41:3132)
+//   [ENGINE][Engine] set_last_public_addr4: Some(206.83.102.41:3132)
 //   [Engine] already in TrianglePing              <-- stuck here forever
 //
 // The fix resets the engine's runtime identification state in Engine::stop so a restart
@@ -181,7 +181,7 @@ pub fn engine_restart_reidentifies_after_stop() {
         "session 1 should reach TrianglePing"
     );
     assert_eq!(
-        eng.last_public_addr(),
+        eng.last_public_addr4().map(std::net::SocketAddr::V4),
         Some(addr_p),
         "session 1 should remember public addr P"
     );
@@ -190,7 +190,7 @@ pub fn engine_restart_reidentifies_after_stop() {
     eng.stop();
 
     // ---- Restart readiness: stop() must reset runtime identification state ----
-    // Before the fix these both failed: self.state stayed TrianglePing and last_public_addr
+    // Before the fix these both failed: self.state stayed TrianglePing and last_public_addr4
     // stayed Some(P), so the next stun_consistent_process on restart early-returned at
     // "already in TrianglePing" and TriangleTest1 was never re-sent.
     assert_eq!(
@@ -199,14 +199,14 @@ pub fn engine_restart_reidentifies_after_stop() {
         "after stop the engine must reset to StunIdentify so a restart re-runs identification"
     );
     assert_eq!(
-        eng.last_public_addr(),
+        eng.last_public_addr4().map(std::net::SocketAddr::V4),
         None,
         "after stop the engine must forget the previous public address so a restart is a fresh identification"
     );
 
     // ---- Session 2 (restart): a new STUN-consistent must progress again ----
     // On real hardware the socket rebinds to a new source port, so the public mapping differs
-    // (here P -> Q). Because stop() cleared last_public_addr, this is treated as a fresh
+    // (here P -> Q). Because stop() cleared last_public_addr4, this is treated as a fresh
     // identification (not an address change) and the engine re-enters TrianglePing rather
     // than sticking at "already in TrianglePing".
     let addr_q: SocketAddr = "206.83.102.41:3132".parse().unwrap();
@@ -217,7 +217,7 @@ pub fn engine_restart_reidentifies_after_stop() {
         "after restart the engine must re-identify (TrianglePing), not stick"
     );
     assert_eq!(
-        eng.last_public_addr(),
+        eng.last_public_addr4().map(std::net::SocketAddr::V4),
         Some(addr_q),
         "restart should adopt the new public addr Q"
     );

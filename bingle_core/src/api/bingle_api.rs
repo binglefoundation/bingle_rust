@@ -176,8 +176,8 @@ pub trait BingleApiInternal: Send + Sync {
     fn get_nat_type(&self) -> crate::engine::NatType {
         crate::engine::NatType::Unknown
     }
-    /// Retrieve the last discovered public address (IP:port) if available.
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
+    /// The IPv4 public address (IP:port) from STUN or `static_ip`, if known.
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
         None
     }
     /// Register an endpoint IP:port via the engine's DDB client.
@@ -355,7 +355,7 @@ macro_rules! impl_bingle_api_internal_noop {
                 $crate::engine::EngineState::StunIdentify
             }
             fn set_nat_type(&self, _nat: $crate::engine::NatType) {}
-            fn get_last_public_addr(&self) -> Option<std::net::SocketAddr> {
+            fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
                 None
             }
             fn ddb_register_ip(

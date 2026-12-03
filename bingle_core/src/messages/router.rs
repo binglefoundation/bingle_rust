@@ -279,9 +279,9 @@ impl BingleApiInternal for LockingApiWrapper {
             .map(|a| a.get_nat_type())
             .unwrap_or(crate::engine::NatType::Unknown)
     }
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
-        self.api("get_last_public_addr")
-            .and_then(|a| a.get_last_public_addr())
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.api("get_last_public_addr4")
+            .and_then(|a| a.get_last_public_addr4())
     }
     fn ddb_register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
         self.api("ddb_register_ip")

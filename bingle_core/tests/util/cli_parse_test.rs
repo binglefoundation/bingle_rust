@@ -93,6 +93,32 @@ pub fn error_on_invalid_static_ip() {
     assert!(err.contains("Invalid --static-ip"));
 }
 
+// The engine's public address is IPv4 (`last_public_addr4`): an IPv6 address goes in --static-ip6.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn error_on_ipv6_static_ip() {
+    let args = vec![
+        "dave".to_string(),
+        "--static-ip".to_string(),
+        "[2001:db8::1]:12121".to_string(),
+    ];
+    let err = parse_start_options_from_args(args).unwrap_err();
+    assert!(err.contains("must be IPv4"), "{}", err);
+    assert!(err.contains("--static-ip6"), "{}", err);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv4_mapped_static_ip_is_stored_as_ipv4() {
+    let args = vec![
+        "dave".to_string(),
+        "--static-ip".to_string(),
+        "[::ffff:203.0.113.5]:12121".to_string(),
+    ];
+    let opts = parse_start_options_from_args(args).expect("parses");
+    assert_eq!(opts.static_ip, Some("203.0.113.5:12121".parse().unwrap()));
+}
+
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn error_on_unknown_option() {

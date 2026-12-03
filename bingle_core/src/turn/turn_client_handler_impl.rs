@@ -91,7 +91,7 @@ impl TurnHandler for TurnClientHandlerImpl {
     fn handle_turn_incoming(
         &self,
         sender_address: Option<&SocketAddr>,
-        _local_public_address: Option<SocketAddr>,
+        _public_addr4: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<WrappedMessageWithNetworkEndpoint> {
         tracing::info!(
