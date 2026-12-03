@@ -432,8 +432,8 @@ impl bingle_core::api::bingle_api::BingleApiInternal for MockApiBoth {
         self.inner_bingle_api_internal.get_nat_type()
     }
 
-    fn get_last_public_addr(&self) -> Option<std::net::SocketAddr> {
-        self.inner_bingle_api_internal.get_last_public_addr()
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.inner_bingle_api_internal.get_last_public_addr4()
     }
 
     fn ddb_register_ip(
@@ -599,7 +599,7 @@ pub trait InnerBingleApiInternal {
         bingle_core::engine::NatType::Unknown
     }
 
-    fn get_last_public_addr(&self) -> Option<std::net::SocketAddr> {
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
         None
     }
 

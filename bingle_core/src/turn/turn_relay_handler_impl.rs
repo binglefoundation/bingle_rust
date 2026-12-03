@@ -142,15 +142,15 @@ impl TurnHandler for TurnRelayHandlerImpl {
     fn handle_turn_incoming(
         &self,
         sender_address: Option<&SocketAddr>,
-        local_public_address: Option<SocketAddr>,
+        public_addr4: Option<SocketAddr>,
         packet: &[u8],
     ) -> Option<WrappedMessageWithNetworkEndpoint> {
         info_theme!(
             themes::TURN,
-            "[TurnRelayHandlerImpl::handle_turn_incoming] {} bytes from {:?}, local_public_address={:?}",
+            "[TurnRelayHandlerImpl::handle_turn_incoming] {} bytes from {:?}, public_addr4={:?}",
             packet.len(),
             sender_address,
-            local_public_address
+            public_addr4
         );
         let (ch, len, _pad) = match parse_channel_data_header(packet) {
             Some(v) => v,
@@ -292,16 +292,16 @@ impl TurnHandler for TurnRelayHandlerImpl {
                 .ok()
                 .and_then(|m| m.get(sender_addr).cloned())
             {
-                let local_pub = match local_public_address {
+                let relay_public_addr4 = match public_addr4 {
                     Some(addr) => addr,
                     None => {
                         tracing::warn!(
-                            "[TurnRelayHandlerImpl::handle_turn_incoming] local_public_address is None for relayed message"
+                            "[TurnRelayHandlerImpl::handle_turn_incoming] public_addr4 is None for relayed message"
                         );
                         return None;
                     }
                 };
-                NetworkEndpoint::new_relay(relay_id, Some(local_pub), Some(ch))
+                NetworkEndpoint::new_relay(relay_id, Some(relay_public_addr4), Some(ch))
             } else {
                 NetworkEndpoint::new_direct(*sender_addr)
             }

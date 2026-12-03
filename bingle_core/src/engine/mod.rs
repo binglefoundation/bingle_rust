@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -250,12 +250,14 @@ pub struct Engine {
     state: std::sync::atomic::AtomicU8,
     // Relay role state. Atomic for the same cross-thread reason as `state`.
     relay_state: std::sync::atomic::AtomicU8,
-    last_public_addr_shared: Arc<Mutex<Option<SocketAddr>>>,
+    // The IPv4 public address, from IPv4 STUN or a relay's --static-ip. IPv4 by type: the IPv6
+    // address is last_public_addr6 (#498), and a relay's IPv6 static endpoint is --static-ip6.
+    last_public_addr4_shared: Arc<Mutex<Option<SocketAddrV4>>>,
     // Debounce state for a candidate public-IP change: (new IP, consecutive polls seen).
     // A new IP must persist for PENDING_IP_CHANGE_POLLS polls before we tear down. Cleared
     // whenever a poll matches the committed IP (flap resolved) or a port-only change arrives.
     // See stun_consistent_process / issue #40.
-    pending_ip_change: Mutex<Option<(std::net::IpAddr, u32)>>,
+    pending_ip_change: Mutex<Option<(Ipv4Addr, u32)>>,
     stun: Mutex<Option<SharedStunFinder>>, // background STUN
     relay_finder: Mutex<Option<Arc<RelayFinder>>>, // used to locate peer relay
     // Relays that recently could not be reached, skipped by relay selection for a cooldown.
@@ -294,7 +296,7 @@ pub struct Engine {
     nat_type: std::sync::atomic::AtomicU8,
     // IPv6 reachability, classified on its own (issue #498); a NatTypeV6 as u8.
     nat_type_v6: std::sync::atomic::AtomicU8,
-    // The IPv6 public address, kept apart from last_public_addr_shared so a change of family is
+    // The IPv6 public address, kept apart from last_public_addr4_shared so a change of family is
     // never read as a NAT rebind (issue #498).
     last_public_addr6: Mutex<Option<SocketAddr>>,
     // The latest IPv6 STUN state and endpoint, kept to reclassify when the triangle result or the
@@ -435,15 +437,40 @@ impl Engine {
         self.relay_state.store(new_state as u8, Ordering::SeqCst);
     }
 
-    pub fn set_last_public_addr(&self, addr: Option<SocketAddr>) {
-        info_theme!(themes::ENGINE, "[Engine] set_last_public_addr: {:?}", addr);
-        if let Ok(mut g) = self.last_public_addr_shared.lock() {
+    /// `addr` as an IPv4 address, or `None` if it is IPv6. An IPv4-mapped IPv6 address
+    /// (`::ffff:a.b.c.d`) counts as IPv4, as in `AddrFamily::of`.
+    pub fn ipv4_socket_addr(addr: SocketAddr) -> Option<SocketAddrV4> {
+        match addr.ip().to_canonical() {
+            IpAddr::V4(ip) => Some(SocketAddrV4::new(ip, addr.port())),
+            IpAddr::V6(_) => None,
+        }
+    }
+
+    /// The configured `static_ip`, which must be IPv4: a relay's IPv6 static endpoint is
+    /// `static_ip6`. An IPv6 `static_ip` is refused with an error and treated as none.
+    fn static_ip4(options: &StartOptions) -> Option<SocketAddrV4> {
+        let addr = options.static_ip?;
+        let v4 = Self::ipv4_socket_addr(addr);
+        if v4.is_none() {
+            tracing::error!(
+                "[Engine] static_ip {} is IPv6; it must be IPv4 (give an IPv6 static endpoint as static_ip6)",
+                addr
+            );
+        }
+        v4
+    }
+
+    pub fn set_last_public_addr4(&self, addr: Option<SocketAddrV4>) {
+        info_theme!(themes::ENGINE, "[Engine] set_last_public_addr4: {:?}", addr);
+        if let Ok(mut g) = self.last_public_addr4_shared.lock() {
             *g = addr;
         } else {
-            tracing::error!("[Engine] last_public_addr_shared lock poisoned; dropping update");
+            tracing::error!("[Engine] last_public_addr4_shared lock poisoned; dropping update");
         }
         // The DTLS layer breaks simultaneous-connect ties on this address (issue #288).
-        self.packet_transport.dtls().set_public_endpoint(addr);
+        self.packet_transport
+            .dtls()
+            .set_public_endpoint(addr.map(SocketAddr::V4));
     }
 
     /// Return the appropriate TURN handler for current role (client vs relay)
@@ -567,30 +594,32 @@ impl Engine {
     fn create_turn_handler(&self) -> crate::dtls::network_mux_trait::HandleTurn {
         let am_relay = self.opts().am_relay;
         let turn: Arc<dyn TurnHandler + Send + Sync> = self.get_approp_turn_handler();
-        let last_public_addr_shared = self.last_public_addr_shared.clone();
+        let last_public_addr4_shared = self.last_public_addr4_shared.clone();
 
         Arc::new(
             move |source: &dyn NetworkMux, from: &SocketAddr, packet: &[u8]| {
-                let local_public_addr = match last_public_addr_shared.lock() {
+                let last_public_addr4_locked = match last_public_addr4_shared.lock() {
                     Ok(g) => *g,
                     Err(_) => {
                         tracing::error!(
-                            "[Engine][TURN] failed to lock last_public_addr_shared; cannot handle TURN packet"
+                            "[Engine][TURN] failed to lock last_public_addr4_shared; cannot handle TURN packet"
                         );
                         return;
                     }
                 };
-                if am_relay && local_public_addr.is_none() {
+                if am_relay && last_public_addr4_locked.is_none() {
                     tracing::error!(
-                        "[Engine][TURN relay] no last_public_addr_shared; cannot handle TURN packet"
+                        "[Engine][TURN relay] no last_public_addr4_shared; cannot handle TURN packet"
                     );
                     return;
                 }
 
                 // Parse/unwrap the TURN ChannelData using our handler
-                if let Some(wrapped) =
-                    turn.handle_turn_incoming(Some(from), local_public_addr, packet)
-                {
+                if let Some(wrapped) = turn.handle_turn_incoming(
+                    Some(from),
+                    last_public_addr4_locked.map(SocketAddr::V4),
+                    packet,
+                ) {
                     if am_relay {
                         if wrapped.is_relay_local {
                             // This is the special case where a relay (us) is sending via another relay
@@ -734,7 +763,7 @@ impl Engine {
             packet_transport: DtlsReliablePacketTransport::new(dtls, MINIMUM_MTU),
             state: std::sync::atomic::AtomicU8::new(EngineState::StunIdentify as u8),
             relay_state: std::sync::atomic::AtomicU8::new(RelayState::Off as u8),
-            last_public_addr_shared: Arc::new(Mutex::new(None)),
+            last_public_addr4_shared: Arc::new(Mutex::new(None)),
             stun: Mutex::new(None),
             relay_finder: Mutex::new(None),
             relay_probe_failures: Arc::new(
@@ -817,7 +846,7 @@ impl Engine {
             advert_refresher: Mutex::new(None),
             advert_sweeper: Mutex::new(None),
         };
-        eng.set_last_public_addr(options.static_ip);
+        eng.set_last_public_addr4(Self::static_ip4(options));
 
         // Wire the DTLS-rebuild reconnect trigger (issue #50): when a fresh outbound session is
         // established to our home relay, refresh the listener registration immediately instead of
@@ -1392,7 +1421,7 @@ impl Engine {
         }
         // Guard: do not send to ourselves
         if let Some(target_addr) = to.inet_socket_address()
-            && self.last_public_addr() == Some(target_addr)
+            && self.last_public_addr4().map(SocketAddr::V4) == Some(target_addr)
         {
             return Err(SendToPeerError::Rejected(format!(
                 "[Engine::send_to_peer] rejecting send to self: {}",
@@ -2015,12 +2044,12 @@ impl Engine {
         let mut all_relays = finder.list_all_relays(&my_id, true);
         if !all_relays.iter().any(|r| r.id() == my_id) {
             let addr = self
-                .last_public_addr()
+                .last_public_addr4()
                 .unwrap_or_else(|| "0.0.0.0:0".parse().expect("valid fallback addr"));
             if let Some(signing_key) = self.get_signing_key() {
                 let record = AdvertRecord::new(
                     my_id.clone(),
-                    Some(InetSocketAddress::from(addr)),
+                    Some(InetSocketAddress::from(SocketAddr::V4(addr))),
                     Some(true),
                     None,
                     None,
@@ -2127,12 +2156,9 @@ impl Engine {
                                 // for ourselves so the DDB contains both the old state and our
                                 // new relay entry.
                                 let self_addr = self
-                                    .last_public_addr()
+                                    .last_public_addr4()
                                     .unwrap_or_else(|| "0.0.0.0:0".parse().expect("valid fallback addr"));
-                                let self_host = match self_addr.ip() {
-                                    IpAddr::V4(v4) => v4.to_string(),
-                                    IpAddr::V6(v6) => v6.to_string(),
-                                };
+                                let self_host = self_addr.ip().to_string();
                                 let date = self.advert_dates.next_date();
                                 let endpoint = Some(InetSocketAddress { host: self_host, port: self_addr.port() });
                                 let self_rec = if let Some(sk) = self.get_signing_key() {
@@ -2197,11 +2223,13 @@ impl Engine {
     ) -> Result<(), BingleError> {
         tracing::info!("[Engine] start_with_addr: bind_addr={:?}", bind_addr);
 
-        self.set_last_public_addr(Some(
-            self.opts()
-                .static_ip
-                .expect("start_with_address when no static address"),
-        ));
+        let Some(static_ip4) = Self::static_ip4(&self.opts()) else {
+            return Err(BingleError::Other(
+                "start_with_addr needs an IPv4 static_ip (an IPv6 static endpoint is static_ip6)"
+                    .to_string(),
+            ));
+        };
+        self.set_last_public_addr4(Some(static_ip4));
 
         // Always bind UDP to every local address of the configured family at <port>, so that we
         // listen on all interfaces even when a static external IP is configured. The static
@@ -2376,8 +2404,8 @@ impl Engine {
     /// debounced over `PENDING_IP_CHANGE_POLLS` polls before it counts as a confirmed change.
     fn classify_public_addr_change(
         &self,
-        prev_addr: Option<SocketAddr>,
-        new_addr: Option<SocketAddr>,
+        prev_addr: Option<SocketAddrV4>,
+        new_addr: Option<SocketAddrV4>,
     ) -> PublicAddrChange {
         // No prior address: this is a first identification, not a change.
         let Some(prev) = prev_addr else {
@@ -2413,7 +2441,7 @@ impl Engine {
                     return PublicAddrChange::PendingIpDebounce;
                 };
                 let count = match *g {
-                    Some((ip, n)) if ip == new.ip() => n + 1,
+                    Some((ip, n)) if ip == *new.ip() => n + 1,
                     _ => 1,
                 };
                 if count >= PENDING_IP_CHANGE_POLLS {
@@ -2426,7 +2454,7 @@ impl Engine {
                     );
                     PublicAddrChange::Reset
                 } else {
-                    *g = Some((new.ip(), count));
+                    *g = Some((*new.ip(), count));
                     tracing::info!(
                         "[Engine] STUN IP change candidate {:?} -> {:?} ({}/{} polls); waiting for stability before reset",
                         prev,
@@ -2470,7 +2498,9 @@ impl Engine {
         // endless teardown/re-listen loop (listening stuck false, NAT Unknown — issue #40). So a
         // port-only change on a stable IP is treated as benign endpoint churn (no reset), and a
         // genuinely new IP is debounced over several polls before we commit to the reset.
-        let prev_addr = self.last_public_addr();
+        // IPv6 went to the IPv6 state above, so what is left is IPv4.
+        let public_addr = public_addr.and_then(Self::ipv4_socket_addr);
+        let prev_addr = self.last_public_addr4();
         let change = self.classify_public_addr_change(prev_addr, public_addr);
         let addr_changed = change == PublicAddrChange::Reset;
         if addr_changed {
@@ -2496,7 +2526,7 @@ impl Engine {
         // where we must keep the previously committed address so the debounce can accumulate
         // across polls (otherwise the candidate becomes "current" and never confirms). Issue #40.
         if change != PublicAddrChange::PendingIpDebounce {
-            self.set_last_public_addr(public_addr);
+            self.set_last_public_addr4(public_addr);
         }
 
         // On a public-endpoint change while we were already registered, re-register with the
@@ -2666,7 +2696,7 @@ impl Engine {
                 *g = Some(target.clone());
             }
             let to_addr = target.address();
-            let checking_ep = public_addr.unwrap_or(to_addr);
+            let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
             let seen = self
                 .seen_endpoints
                 .lock()
@@ -3516,7 +3546,7 @@ impl Engine {
 
     /// Stop the engine and background tasks if started.
     pub fn stop(&self) {
-        let last_addr = self.last_public_addr();
+        let last_addr = self.last_public_addr4();
         tracing::info!("[Engine::stop] starting {:?}:{:?}", self.issuer, last_addr);
         // Stop the relay keep-alive first so no send races the teardown below
         self.stop_relay_keep_alive();
@@ -3578,7 +3608,7 @@ impl Engine {
         // from a prior registration — the next stun_consistent_process on restart hits the
         // `if self.state == TrianglePing { return }` guard and early-returns ("already in
         // TrianglePing"), never re-sending TriangleTest1 and never re-registering. Clearing
-        // last_public_addr too means the first STUN-consistent after restart is treated as a
+        // last_public_addr4 too means the first STUN-consistent after restart is treated as a
         // fresh identification (addr_changed == false) rather than an address change.
         self.set_state_field(EngineState::StunIdentify);
         self.registered
@@ -3588,7 +3618,7 @@ impl Engine {
         self.nat_restricted
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.set_nat_type(NatType::Unknown);
-        self.set_last_public_addr(None);
+        self.set_last_public_addr4(None);
         *self.last_registered_relay.lock().unwrap() = None;
         if let Ok(mut g) = self.triangle_relay.lock() {
             *g = None;
@@ -3643,12 +3673,12 @@ impl Engine {
             _ => RelayState::Unknown,
         }
     }
-    pub fn last_public_addr(&self) -> Option<SocketAddr> {
-        self.last_public_addr_shared.lock().ok().and_then(|g| *g)
+    pub fn last_public_addr4(&self) -> Option<SocketAddrV4> {
+        self.last_public_addr4_shared.lock().ok().and_then(|g| *g)
     }
 
-    pub fn last_public_addr_shared_for_tests(&self) -> Option<SocketAddr> {
-        self.last_public_addr_shared.lock().ok().and_then(|g| *g)
+    pub fn last_public_addr4_shared_for_tests(&self) -> Option<SocketAddrV4> {
+        self.last_public_addr4_shared.lock().ok().and_then(|g| *g)
     }
 
     pub fn peer_ddb_records(&self) -> Option<usize> {
@@ -3846,7 +3876,7 @@ impl Engine {
             let api = self.bingle_api.clone();
             let finder = RelayFinder::new(api, discover);
             *self.relay_finder.lock().unwrap() = Some(Arc::new(finder));
-            self.set_last_public_addr(Some(addr));
+            self.set_last_public_addr4(Self::ipv4_socket_addr(addr));
             let prev = self.state_field();
             self.set_state_field(EngineState::TrianglePing);
             tracing::info!("[Engine] test state change: {:?} -> TrianglePing", prev);
@@ -3882,7 +3912,7 @@ impl Engine {
         NatTypeV6::from_u8(self.nat_type_v6.load(Ordering::SeqCst))
     }
 
-    /// The IPv6 public address from STUN, kept apart from the IPv4 `last_public_addr`.
+    /// The IPv6 public address from STUN, kept apart from the IPv4 `last_public_addr4`.
     pub fn last_public_addr6(&self) -> Option<SocketAddr> {
         match self.last_public_addr6.lock() {
             Ok(g) => *g,

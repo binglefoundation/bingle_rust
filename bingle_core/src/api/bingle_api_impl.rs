@@ -342,11 +342,11 @@ impl BingleApiImpl {
         t
     }
     #[doc(hidden)]
-    pub fn engine_last_public_addr_for_tests(&self) -> Option<SocketAddr> {
-        tracing::info!("[BingleApiImpl::engine_last_public_addr_for_tests][enter]");
-        let a = self.engine.access(|e| e.last_public_addr());
+    pub fn engine_last_public_addr4_for_tests(&self) -> Option<std::net::SocketAddrV4> {
+        tracing::info!("[BingleApiImpl::engine_last_public_addr4_for_tests][enter]");
+        let a = self.engine.access(|e| e.last_public_addr4());
         tracing::info!(
-            "[BingleApiImpl::engine_last_public_addr_for_tests][exit] addr={:?}",
+            "[BingleApiImpl::engine_last_public_addr4_for_tests][exit] addr={:?}",
             a
         );
         a
@@ -459,8 +459,8 @@ impl BingleApiImpl {
 
     /// Test-only: set the engine's last public address (for self-send guard tests).
     #[doc(hidden)]
-    pub fn engine_set_public_addr_for_tests(&mut self, addr: Option<SocketAddr>) {
-        self.engine.set_last_public_addr(addr);
+    pub fn engine_set_public_addr_for_tests(&mut self, addr: Option<std::net::SocketAddrV4>) {
+        self.engine.set_last_public_addr4(addr);
     }
 
     /// Exposed for integration tests: whether a DTLS instance has been created.
@@ -525,8 +525,8 @@ impl BingleApiImpl {
         }
         // Guard: do not send to ourselves
         if let Some(target_addr) = nsk.inet_socket_address() {
-            let my_addr = self.engine.access(|e| e.last_public_addr());
-            if my_addr == Some(target_addr) {
+            let my_addr = self.engine.access(|e| e.last_public_addr4());
+            if my_addr.map(SocketAddr::V4) == Some(target_addr) {
                 warn!(
                     "[BingleApiImpl::send_over_dtls] rejecting send to self: {}",
                     target_addr
@@ -920,7 +920,7 @@ impl BingleApi for BingleApiImpl {
         tracing::info!(
             "[BingleApiImpl::stop][enter] {:?}:{:?}",
             self.engine.issuer(),
-            self.engine.last_public_addr()
+            self.engine.last_public_addr4()
         );
         // Notify listeners that we are no longer listening
         let on_listening = self.on_listening.lock().expect("on_listening lock").clone();
@@ -945,7 +945,7 @@ impl BingleApi for BingleApiImpl {
         tracing::info!(
             "[BingleApiImpl::stop][exit] {:?}:{:?}",
             self.engine.issuer(),
-            self.engine.last_public_addr()
+            self.engine.last_public_addr4()
         );
     }
 
@@ -1824,8 +1824,8 @@ impl crate::api::bingle_api::BingleApiInternal for BingleApiImpl {
     fn get_nat_type(&self) -> crate::engine::NatType {
         self.engine.access(|e| e.nat_type())
     }
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
-        self.engine.access(|e| e.last_public_addr())
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.engine.access(|e| e.last_public_addr4())
     }
     fn ddb_register_ip(&self, endpoint: SocketAddr, am_relay: bool) -> Result<(), BingleError> {
         tracing::info!(

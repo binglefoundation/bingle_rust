@@ -12,14 +12,14 @@ use bingle_core::messages::{Message, RelayMessage};
 
 // Mock internal that simulates registering our discovered IP and records state transitions
 struct MockInternal {
-    last_public_addr: SocketAddr,
+    last_public_addr4: SocketAddr,
     register_called: AtomicBool,
     set_registered: AtomicBool,
 }
 impl MockInternal {
     fn new(addr: SocketAddr) -> Self {
         Self {
-            last_public_addr: addr,
+            last_public_addr4: addr,
             register_called: AtomicBool::new(false),
             set_registered: AtomicBool::new(false),
         }
@@ -32,8 +32,8 @@ impl InnerBingleApiInternal for MockInternal {
         }
         // Accept EndpointAvailable too but do not record; test only checks final Registered
     }
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
-        Some(self.last_public_addr)
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        Some(crate::util::test_util::ipv4(self.last_public_addr4))
     }
     fn ddb_register_ip(
         &self,
@@ -41,7 +41,7 @@ impl InnerBingleApiInternal for MockInternal {
         am_relay: bool,
     ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
         assert_eq!(
-            endpoint, self.last_public_addr,
+            endpoint, self.last_public_addr4,
             "handler should register the discovered public address"
         );
         assert!(!am_relay, "this test simulates a non-relay");
@@ -101,8 +101,8 @@ pub fn triangle_test3_triggers_relay_registration_sequence() {
         fn is_relay(&self) -> bool {
             true
         }
-        fn get_last_public_addr(&self) -> Option<SocketAddr> {
-            Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 45002))
+        fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+            Some(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 45002))
         }
         fn initialize_relay(&self) {
             self.calls.lock().unwrap().push(("init".to_string(), false));

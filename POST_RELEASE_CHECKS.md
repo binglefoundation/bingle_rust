@@ -143,8 +143,8 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #600 a client behind a symmetric NAT gets messages live through a relay
 
-- **Merged in:** the PR for #600; first ships in `react-native-bingle-jsi` 0.3.44. The app must also have bingle_ux_rn #251 (the indicator shows `Symmetric` as connected through relays) in the same build.
-- **Needs:** a TestNet build of the app (bingle_ux_rn or Bingler) with 0.3.44 on an iPhone; a Mac with Internet Sharing and "Create NAT64 Network" turned on, the iPhone on that Wi-Fi with mobile data off; a second account on another device or a simulator on ordinary Wi-Fi. This is also bingle_ux_rn #205's device run.
+- **Merged in:** the PR for #600; first ships in `react-native-bingle-jsi` 0.4.0. The app must also have bingle_ux_rn #251 (the indicator shows `Symmetric` as connected through relays) in the same build.
+- **Needs:** a TestNet build of the app (bingle_ux_rn or Bingler) with 0.4.0 on an iPhone; a Mac with Internet Sharing and "Create NAT64 Network" turned on, the iPhone on that Wi-Fi with mobile data off; a second account on another device or a simulator on ordinary Wi-Fi. This is also bingle_ux_rn #205's device run.
 - **Steps:**
   1. Open the app on the iPhone and wait until the indicator settles.
   2. Send a message from the iPhone to the other account, then one back.

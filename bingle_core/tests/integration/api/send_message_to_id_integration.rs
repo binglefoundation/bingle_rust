@@ -1482,7 +1482,7 @@ pub fn bingle_api_send_message_to_id_relay1_to_client_on_relay2_localnet() {
     tracing::info!(
         "[Test] client_a reached Registered state, endpoint={}",
         client_a
-            .access_unsafe_for_tests(|c| c.engine_last_public_addr_for_tests())
+            .access_unsafe_for_tests(|c| c.engine_last_public_addr4_for_tests())
             .expect("client_a endpoint")
     );
 

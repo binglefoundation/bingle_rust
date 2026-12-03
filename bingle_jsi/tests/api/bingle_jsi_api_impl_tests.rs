@@ -335,6 +335,19 @@ fn init_with_no_handle_and_no_local_fails() {
     }
 }
 
+// The engine's public address is IPv4 (`last_public_addr4`, bingle_rust #600).
+#[test]
+fn init_rejects_an_ipv6_static_ip() {
+    let mut config = config_with_handle("alice");
+    config.static_ip = Some("[2001:db8::1]:12121".to_string());
+    match BingleJsiApiImpl::init(config) {
+        Err(BingleJsiError::InvalidRequest { reason }) => {
+            assert!(reason.contains("must be IPv4"), "{reason}")
+        }
+        other => panic!("Expected InvalidRequest, got {:?}", other.err()),
+    }
+}
+
 #[test]
 fn init_rejects_an_invalid_ip_family() {
     let mut config = config_with_handle("alice");

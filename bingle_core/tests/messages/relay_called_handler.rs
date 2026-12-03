@@ -18,8 +18,8 @@ struct CapturingInternal {
 }
 
 impl InnerBingleApiInternal for CapturingInternal {
-    fn get_last_public_addr(&self) -> Option<SocketAddr> {
-        self.public_addr
+    fn get_last_public_addr4(&self) -> Option<std::net::SocketAddrV4> {
+        self.public_addr.map(crate::util::test_util::ipv4)
     }
     fn turn_handle_called(&self, source: SocketAddr, dest: SocketAddr, channel: u16) {
         self.called.lock().unwrap().push((source, dest, channel));

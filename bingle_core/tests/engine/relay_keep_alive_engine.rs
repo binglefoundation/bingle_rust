@@ -298,7 +298,7 @@ pub fn stun_port_change_after_register_reconnects_relay() {
     let relay_addr: SocketAddr = "127.0.0.1:19920".parse().unwrap();
 
     // STUN became consistent on port P and we registered with a relay: keep-alive is running.
-    eng.set_last_public_addr(Some(port_p));
+    eng.set_last_public_addr4(Some(crate::util::test_util::ipv4(port_p)));
     eng.test_register_with_relay_direct(relay_info("relay_p", relay_addr));
     assert_eq!(
         eng.relay_keep_alive_target_for_tests(),

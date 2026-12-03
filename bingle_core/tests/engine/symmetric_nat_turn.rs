@@ -44,7 +44,7 @@ fn client_engine(public_addr: Option<SocketAddr>, relay_addr: SocketAddr) -> Eng
         &StartOptions::new("symmetric_client".into()),
         crate::util::mock_bingle_api::mock_api_weak(),
     );
-    eng.set_last_public_addr(public_addr);
+    eng.set_last_public_addr4(public_addr.map(crate::util::test_util::ipv4));
     eng.turn_client_handler_for_tests()
         .handle_listen_response(&relay_addr, "RELAY1");
     let placeholder = if relay_addr.is_ipv4() {
