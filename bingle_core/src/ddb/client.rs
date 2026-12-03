@@ -72,6 +72,9 @@ pub struct DdbClientImpl {
     // Dates every advert this client signs (issue #583); the engine shares it with its relay
     // self-advert.
     advert_dates: Arc<crate::ddb::AdvertDateSource>,
+    // Whether a peer's loopback endpoint6 may be connected to (issue #611). Only the loopback
+    // test topologies turn it on, through `set_allow_loopback_endpoint6_for_tests`.
+    allow_loopback_endpoint6: std::sync::atomic::AtomicBool,
 }
 
 /// Log a relay's refusal of an advert (issue #434), from the `text` of its update response.
@@ -131,6 +134,7 @@ impl DdbClientImpl {
             api,
             discover,
             advert_dates: Arc::new(crate::ddb::AdvertDateSource::new()),
+            allow_loopback_endpoint6: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -832,6 +836,7 @@ impl DdbClient for DdbClientImpl {
         let (advert, record) = self.fetch_advert(id)?;
         let direct6 = record
             .usable_endpoint6()
+            .filter(|addr| self.connectable_endpoint6(addr))
             .filter(|_| can_send_ipv6(Some(&self.api)))
             .map(NetworkEndpoint::new_direct);
         let rest = self.endpoint_from_advert(id, &advert);
@@ -846,6 +851,26 @@ impl DdbClient for DdbClientImpl {
 }
 
 impl DdbClientImpl {
+    /// Whether a peer's `endpoint6` may be connected to (issue #611): an address a node may
+    /// publish (global unicast). A peer's own client refuses to sign loopback, but a modified one
+    /// could, and the sender would then try that port on its own device first. Loopback is
+    /// accepted only when a loopback test topology allows it.
+    fn connectable_endpoint6(&self, addr: &SocketAddr) -> bool {
+        crate::ddb::is_emittable_endpoint6(addr)
+            || (addr.ip().is_loopback()
+                && self
+                    .allow_loopback_endpoint6
+                    .load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Test-only: let `lookup_candidates` use a peer's loopback `endpoint6`, for the loopback
+    /// test topologies (issue #611).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_allow_loopback_endpoint6_for_tests(&self, allow: bool) {
+        self.allow_loopback_endpoint6
+            .store(allow, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Find the advert for `id` through a relay, and check its signature (issue #501 split this
     /// out of `lookup`). Returns the advert as JSON, which `endpoint_from_advert` reads, and as a
     /// record.
