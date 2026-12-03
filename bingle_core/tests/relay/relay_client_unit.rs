@@ -55,6 +55,15 @@ impl DdbMock {
 }
 
 impl DdbClient for DdbMock {
+    fn lookup_candidates(
+        &self,
+        id: &str,
+    ) -> Result<
+        Vec<bingle_core::api::bingle_api::NetworkEndpoint>,
+        bingle_core::api::bingle_api::BingleError,
+    > {
+        self.lookup(id).map(|endpoint| vec![endpoint])
+    }
     fn register_ip(
         &self,
         _endpoint: SocketAddr,
