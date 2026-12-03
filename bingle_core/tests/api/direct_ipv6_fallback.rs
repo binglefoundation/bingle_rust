@@ -25,10 +25,12 @@ fn v4() -> SocketAddr {
 /// Every send attempt: where it went and the connect deadline it carried.
 type Attempts = Arc<Mutex<Vec<(SocketAddr, Option<Duration>)>>>;
 
-/// Records every send; fails those to `unreachable`, acknowledges the rest as a peer would.
+/// Records every send. Fails those to `unreachable` (no connection), takes those to `unacked`
+/// without an acknowledgement (sent, then lost), and acknowledges the rest as a peer would.
 struct PathDtls {
     attempts: Attempts,
     unreachable: HashSet<SocketAddr>,
+    unacked: HashSet<SocketAddr>,
     handle_message: Arc<Mutex<Option<HandleMessage>>>,
 }
 
@@ -48,6 +50,9 @@ impl Dtls for PathDtls {
         if self.unreachable.contains(&addr) {
             return Err("dtls client connect timeout".to_string());
         }
+        if self.unacked.contains(&addr) {
+            return Ok(());
+        }
         if data.len() >= 4
             && (data[0] & 0x0F) == 0x01
             && let Some(h) = self.handle_message.lock().unwrap().clone()
@@ -56,6 +61,8 @@ impl Dtls for PathDtls {
         }
         Ok(())
     }
+    // An unacknowledged send is retried on a fresh session (issue #46).
+    fn forget_peer(&self, _endpoint: &NetworkEndpoint) {}
     fn get_handle_message(&self) -> Option<HandleMessage> {
         self.handle_message.lock().unwrap().clone()
     }
@@ -208,10 +215,20 @@ fn api_with(
     candidates: Vec<SocketAddr>,
     unreachable: &[SocketAddr],
 ) -> (Arc<BingleApiImpl>, Attempts) {
+    api_with_lost_acks(candidates, unreachable, &[])
+}
+
+/// As `api_with`, with sends to `unacked` going out but never acknowledged.
+fn api_with_lost_acks(
+    candidates: Vec<SocketAddr>,
+    unreachable: &[SocketAddr],
+    unacked: &[SocketAddr],
+) -> (Arc<BingleApiImpl>, Attempts) {
     let attempts: Attempts = Arc::new(Mutex::new(Vec::new()));
     let dtls = PathDtls {
         attempts: attempts.clone(),
         unreachable: unreachable.iter().copied().collect(),
+        unacked: unacked.iter().copied().collect(),
         handle_message: Arc::new(Mutex::new(None)),
     };
     let api = BingleApiImpl::new_with_dtls(Box::new(dtls));
@@ -223,6 +240,10 @@ fn api_with(
             .collect(),
     )));
     engine.test_set_direct_ipv6_deadline(SHORT);
+    engine.set_retry_delays_for_packet_transport(vec![
+        Duration::from_millis(20),
+        Duration::from_millis(20),
+    ]);
     (api, attempts)
 }
 
@@ -306,4 +327,28 @@ fn without_endpoint6_the_send_is_as_before() {
     assert!(send(&api).unwrap());
     assert_eq!(taken(&attempts), vec![(v4(), None)]);
     assert_eq!(api.engine_for_tests().direct_ipv6_worked(PEER), None);
+}
+
+// The data went out, so the peer may have it: falling back to the next path could deliver the
+// message twice. The error is returned as for any send, and bingle_local retries it.
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn a_direct_send_that_went_out_unacknowledged_doesnt_fall_back() {
+    let (api, attempts) = api_with_lost_acks(vec![v6(), v4()], &[], &[v6()]);
+    match send(&api) {
+        Err(BingleError::Send {
+            kind: SendFailureKind::PeerUnreachable,
+            ..
+        }) => {}
+        other => panic!("expected PeerUnreachable, got {:?}", other),
+    }
+    let tried = taken(&attempts);
+    assert!(!tried.is_empty());
+    assert!(
+        tried.iter().all(|(addr, _)| *addr == v6()),
+        "never sent to the next path: {:?}",
+        tried
+    );
+    // The connection opened, so direct IPv6 works on this network.
+    assert_eq!(api.engine_for_tests().direct_ipv6_worked(PEER), Some(true));
 }

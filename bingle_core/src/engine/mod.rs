@@ -52,9 +52,14 @@ pub enum SendToPeerError {
     /// and nothing was sent.
     #[error("Sending is failing")]
     Backoff,
-    /// The transport tried to send, and failed.
+    /// The transport tried to send, and failed. The peer may still have the data: the failure may
+    /// have come after it went out, as with a lost acknowledgement.
     #[error("{0}")]
     Failed(String),
+    /// The transport couldn't connect, so nothing reached the peer (issue #501): the DTLS
+    /// connect, handshake or certificate check failed before the first write.
+    #[error("{0}")]
+    NotConnected(String),
 }
 /// If relay registration is still pending (TrianglePing or NATRestricted) this long after the
 /// last attempt, a subsequent STUN-consistent event re-drives it (re-sends TriangleTest1, which
@@ -1474,10 +1479,13 @@ impl Engine {
         // Perform the packet transport send using the configured transport (avoid pre-locking connections to
         // prevent rare OS mutex EINVAL during early send paths). We update the connection map only
         // after a successful send.
-        let res = self
-            .packet_transport
-            .send(to, data)
-            .map_err(SendToPeerError::Failed);
+        let res = self.packet_transport.send(to, data).map_err(|e| {
+            if crate::packet_transport::was_not_sent(&e) {
+                SendToPeerError::NotConnected(e)
+            } else {
+                SendToPeerError::Failed(e)
+            }
+        });
         // Update send_status regardless of success or failure
         if let Some(key) = to.get_key() {
             match &res {
