@@ -26,6 +26,15 @@ impl RecordingDdbClient {
 }
 
 impl DdbClient for RecordingDdbClient {
+    fn lookup_candidates(
+        &self,
+        id: &str,
+    ) -> Result<
+        Vec<bingle_core::api::bingle_api::NetworkEndpoint>,
+        bingle_core::api::bingle_api::BingleError,
+    > {
+        self.lookup(id).map(|endpoint| vec![endpoint])
+    }
     fn register_ip(
         &self,
         endpoint: SocketAddr,
@@ -181,6 +190,15 @@ pub fn zero_ttl_disables_the_refresh() {
 pub fn failed_registration_does_not_start_the_refresh() {
     struct FailingDdbClient;
     impl DdbClient for FailingDdbClient {
+        fn lookup_candidates(
+            &self,
+            id: &str,
+        ) -> Result<
+            Vec<bingle_core::api::bingle_api::NetworkEndpoint>,
+            bingle_core::api::bingle_api::BingleError,
+        > {
+            self.lookup(id).map(|endpoint| vec![endpoint])
+        }
         fn register_ip(
             &self,
             _e: SocketAddr,

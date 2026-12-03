@@ -52,6 +52,11 @@ pub trait DdbClient: Send + Sync {
     /// Lookup an id in the DDB and build a NetworkSourceKey from its AdvertRecord.
     fn lookup(&self, id: &str) -> Result<NetworkEndpoint, BingleError>;
 
+    /// Like [`DdbClient::lookup`], but every way to reach the peer, best first (issue #501): its
+    /// direct IPv6 endpoint when it advertises one and this node can send over IPv6, then what
+    /// `lookup` returns. Never empty on success.
+    fn lookup_candidates(&self, id: &str) -> Result<Vec<NetworkEndpoint>, BingleError>;
+
     /// Tell a relay we are shutting down so it removes our DDB entry.
     /// Best-effort, fire-and-forget: relies on the transport ACK, no reply is awaited.
     fn signoff(&self) -> Result<(), BingleError>;
@@ -423,6 +428,9 @@ impl DdbClient for NullDdbClient {
         Err(BingleError::Other(
             "DDB client not configured (missing app_id or unsupported platform)".to_string(),
         ))
+    }
+    fn lookup_candidates(&self, id: &str) -> Result<Vec<NetworkEndpoint>, BingleError> {
+        self.lookup(id).map(|endpoint| vec![endpoint])
     }
     fn start_load_from_peer(&self, _peer_id: &str) -> Result<usize, BingleError> {
         Err(BingleError::Other(
@@ -816,6 +824,32 @@ impl DdbClient for DdbClientImpl {
     }
 
     fn lookup(&self, id: &str) -> Result<NetworkEndpoint, BingleError> {
+        let (advert, _record) = self.fetch_advert(id)?;
+        self.endpoint_from_advert(id, &advert)
+    }
+
+    fn lookup_candidates(&self, id: &str) -> Result<Vec<NetworkEndpoint>, BingleError> {
+        let (advert, record) = self.fetch_advert(id)?;
+        let direct6 = record
+            .usable_endpoint6()
+            .filter(|_| can_send_ipv6(Some(&self.api)))
+            .map(NetworkEndpoint::new_direct);
+        let rest = self.endpoint_from_advert(id, &advert);
+        match (direct6, rest) {
+            (Some(v6), Ok(rest)) => Ok(vec![v6, rest]),
+            // A peer whose other endpoint this node can't reach (a direct IPv4 endpoint, from an
+            // IPv6-only node) is still reachable at its endpoint6.
+            (Some(v6), Err(_)) => Ok(vec![v6]),
+            (None, rest) => rest.map(|endpoint| vec![endpoint]),
+        }
+    }
+}
+
+impl DdbClientImpl {
+    /// Find the advert for `id` through a relay, and check its signature (issue #501 split this
+    /// out of `lookup`). Returns the advert as JSON, which `endpoint_from_advert` reads, and as a
+    /// record.
+    fn fetch_advert(&self, id: &str) -> Result<(JsonValue, AdvertRecord), BingleError> {
         // 1) Find relay to talk to
         let relay = match self.find_relay() {
             Ok(r) => r,
@@ -873,6 +907,16 @@ impl DdbClient for DdbClientImpl {
             });
         }
 
+        Ok((advert.clone(), record))
+    }
+
+    /// The endpoint `lookup` returns for an advert: its relay when it names one, otherwise its
+    /// direct endpoint.
+    fn endpoint_from_advert(
+        &self,
+        id: &str,
+        advert: &JsonValue,
+    ) -> Result<NetworkEndpoint, BingleError> {
         // Check if this is a relay-based record
         if let Some(relay_id_value) = advert.get("relayId") {
             let relay_id = match relay_id_value.as_str() {
@@ -955,4 +999,21 @@ impl DdbClient for DdbClientImpl {
             detail: "AdvertRecord contains neither relayId nor endpoint".to_string(),
         })
     }
+}
+
+/// Whether this node can send over IPv6: IPv6 STUN answered through its socket, so it has an IPv6
+/// route and a socket that sends IPv6 (`nat_type_v6` is `OpenFirewalled` or `Open`). A firewalled
+/// node can still connect out to an `Open` peer (issue #501). Without an engine, no.
+fn can_send_ipv6(api: Option<&crate::api::bingle_api::BingleApiBothType>) -> bool {
+    let Some(api) = api.and_then(|a| a.upgrade()) else {
+        return false;
+    };
+    let mut can = false;
+    api.with_engine(&mut |engine| {
+        can = matches!(
+            engine.nat_type_v6(),
+            crate::engine::NatTypeV6::OpenFirewalled | crate::engine::NatTypeV6::Open
+        )
+    });
+    can
 }

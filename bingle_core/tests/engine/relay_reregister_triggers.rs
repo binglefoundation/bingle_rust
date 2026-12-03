@@ -435,6 +435,15 @@ impl InnerBingleApiInternal for RelayedClientInternal {
 struct RecordingDdb(Arc<RelayedClient>);
 
 impl DdbClient for RecordingDdb {
+    fn lookup_candidates(
+        &self,
+        id: &str,
+    ) -> Result<
+        Vec<bingle_core::api::bingle_api::NetworkEndpoint>,
+        bingle_core::api::bingle_api::BingleError,
+    > {
+        self.lookup(id).map(|endpoint| vec![endpoint])
+    }
     fn register_ip(
         &self,
         _endpoint: SocketAddr,
