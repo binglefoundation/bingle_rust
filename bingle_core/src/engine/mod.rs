@@ -3489,17 +3489,33 @@ impl Engine {
 
     /// Called when the STUN finder reports IPv4 as None: no IPv4 server answered for the
     /// no-response timeout (default 30s), or for a whole re-poll round while IPv6 servers kept
-    /// answering (issue #549). This signals a network outage or IP change: we reset the engine to
-    /// StunIdentify so it will re-identify NAT type once servers become reachable again.
+    /// answering (issue #549).
     ///
-    /// TODO(#551): registration runs on IPv4 alone, so this resets the whole engine even while
-    /// IPv6 still answers, and an IPv6-only host without NAT64 never registers at all (IPv4 never
-    /// leaves None, so this is never called and nothing else drives registration).
+    /// When IPv6 still answers, a client keeps its registration by moving it to IPv6 (issue #551,
+    /// see `register_v6`); already registered over IPv6, it stays as it is. Otherwise this is a
+    /// network outage or IP change: the engine resets to StunIdentify, so it re-identifies its NAT
+    /// type once servers answer again.
     pub(crate) fn on_stun_none(&self) {
+        use register_v6::Ipv4LossAction;
+        match self.ipv4_loss_action() {
+            Ipv4LossAction::Stay => {
+                tracing::info!(
+                    "[Engine] on_stun_none: no IPv4 STUN answers; staying registered over IPv6"
+                );
+            }
+            Ipv4LossAction::MoveToIpv6 => self.spawn_move_registration_to_ipv6(),
+            Ipv4LossAction::Reset => self.reset_to_stun_identify(),
+        }
+    }
+
+    /// Drop registration and go back to StunIdentify, telling the app it isn't listening. Relays
+    /// are reached over IPv4 again.
+    pub(crate) fn reset_to_stun_identify(&self) {
         use std::sync::atomic::Ordering;
         tracing::info!(
-            "[Engine] on_stun_none: no IPv4 STUN answers (silence timeout or a whole re-poll round); resetting to StunIdentify"
+            "[Engine] no working STUN answers (silence timeout or a whole re-poll round); resetting to StunIdentify"
         );
+        self.set_relay_family(crate::stun::AddrFamily::V4);
         self.stop_relay_keep_alive();
         self.set_nat_type(NatType::Unknown);
         // Clear registered/endpoint_ready/nat_restricted flags so state() returns StunIdentify.
@@ -4067,7 +4083,8 @@ impl Engine {
         self.reclassify_nat_v6();
         // A new mapping is tested again (a no-op unless the option is on).
         self.maybe_start_ipv6_triangle();
-        // With no IPv4 answer, IPv6 carries registration (issue #551).
+        // With no IPv4 answer, IPv6 carries registration (issue #551), until it too is lost.
+        self.on_ipv6_lost();
         self.maybe_schedule_ipv6_registration();
     }
 
