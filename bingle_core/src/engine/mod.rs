@@ -296,8 +296,8 @@ pub struct Engine {
     nat_type: std::sync::atomic::AtomicU8,
     // IPv6 reachability, classified on its own (issue #498); a NatTypeV6 as u8.
     nat_type_v6: std::sync::atomic::AtomicU8,
-    // The address family this node reaches relays over (issue #551): 0 = IPv4, 1 = IPv6.
-    relay_family: std::sync::atomic::AtomicU8,
+    // The address family this node reaches relays over (issue #551).
+    relay_family: Mutex<crate::stun::AddrFamily>,
     // The IPv6 public address, kept apart from last_public_addr4_shared so a change of family is
     // never read as a NAT rebind (issue #498).
     last_public_addr6: Mutex<Option<SocketAddr>>,
@@ -787,7 +787,7 @@ impl Engine {
             registered: std::sync::atomic::AtomicBool::new(false),
             nat_type: std::sync::atomic::AtomicU8::new(NatType::Unknown as u8),
             nat_type_v6: std::sync::atomic::AtomicU8::new(NatTypeV6::Unknown as u8),
-            relay_family: std::sync::atomic::AtomicU8::new(0),
+            relay_family: Mutex::new(crate::stun::AddrFamily::V4),
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
@@ -3936,22 +3936,20 @@ impl Engine {
 
     /// The address family this node reaches relays over (issue #551): IPv4 unless switched.
     pub fn relay_family(&self) -> crate::stun::AddrFamily {
-        use std::sync::atomic::Ordering;
-        match self.relay_family.load(Ordering::SeqCst) {
-            1 => crate::stun::AddrFamily::V6,
-            _ => crate::stun::AddrFamily::V4,
+        match self.relay_family.lock() {
+            Ok(g) => *g,
+            Err(poisoned) => *poisoned.into_inner(),
         }
     }
 
     /// Set the address family this node reaches relays over (issue #551).
     pub(crate) fn set_relay_family(&self, family: crate::stun::AddrFamily) {
-        use std::sync::atomic::Ordering;
-        let v = match family {
-            crate::stun::AddrFamily::V4 => 0,
-            crate::stun::AddrFamily::V6 => 1,
+        let mut g = match self.relay_family.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
         };
-        let old = self.relay_family.swap(v, Ordering::SeqCst);
-        if old != v {
+        if *g != family {
+            *g = family;
             tracing::info!("[Engine] relay family -> {:?}", family);
         }
     }
