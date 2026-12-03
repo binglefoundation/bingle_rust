@@ -18,6 +18,16 @@
 //!
 //! When IPv4 answers later, `Engine::return_relays_to_ipv4` puts the relay family back to IPv4
 //! before the IPv4 path registers as usual.
+//!
+//! Slice 3 covers a dual-stack client that loses one family:
+//! - **IPv4 lost while IPv6 answers** (`on_stun_none`): instead of resetting, the client moves its
+//!   registration to IPv6, with the same home relay at its IPv6 endpoint when it has one, or
+//!   another relay that does. The app is never told it stopped listening. If no relay accepts,
+//!   the engine resets as before, and the scheduled check above keeps trying.
+//! - **IPv6 lost while registered over IPv6** (`stun_v6_process`): with no IPv4 answer either,
+//!   nothing reaches the node, so the engine resets and tells the app it isn't listening.
+//! - **IPv4 returning** is `return_relays_to_ipv4`, as above: the IPv4 path re-runs the triangle
+//!   test and registers over IPv4.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -29,6 +39,17 @@ use crate::stun::{AddrFamily, StunState};
 /// matches the STUN finder's no-response timeout: an IPv4 server that hasn't answered by then is
 /// treated as unreachable everywhere else too.
 pub const IPV4_SETTLE_GRACE: Duration = Duration::from_secs(30);
+
+/// What to do when IPv4 STUN stops answering (`on_stun_none`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv4LossAction {
+    /// Already registered over IPv6, where IPv4 silence is expected: nothing to do.
+    Stay,
+    /// IPv6 answers: move the registration to IPv6 instead of resetting.
+    MoveToIpv6,
+    /// Reset to StunIdentify, as before #551.
+    Reset,
+}
 
 /// What a check for registering over IPv6 did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,15 +86,22 @@ impl Engine {
     /// IPv4 STUN is `None` or `Blocked` while IPv6 STUN has an answer, and that doesn't already
     /// reach relays over IPv6.
     pub fn ipv6_registration_wanted(&self) -> bool {
-        if self.opts().am_relay || self.opts().static_ip.is_some() {
+        if !self.can_register_over_ipv6() {
             return false;
         }
         if self.relay_family() == AddrFamily::V6 || self.state() == EngineState::Registered {
             return false;
         }
-        if !matches!(self.stun_v4_state(), StunState::None | StunState::Blocked) {
-            return false;
-        }
+        matches!(self.stun_v4_state(), StunState::None | StunState::Blocked) && self.ipv6_answers()
+    }
+
+    /// A client without a static IPv4 address: relays and static nodes register on IPv4 only.
+    fn can_register_over_ipv6(&self) -> bool {
+        !self.opts().am_relay && self.opts().static_ip.is_none()
+    }
+
+    /// Whether IPv6 STUN has an answer (`Single` or `Consistent`).
+    pub(crate) fn ipv6_answers(&self) -> bool {
         match self.stun_v6.lock() {
             Ok(g) => matches!(g.0, StunState::Single | StunState::Consistent),
             Err(_) => {
@@ -81,6 +109,97 @@ impl Engine {
                 false
             }
         }
+    }
+
+    /// What `on_stun_none` should do. A scheduled IPv6 registration check already running means
+    /// a plain reset: that check registers over IPv6 once the engine isn't registered.
+    pub fn ipv4_loss_action(&self) -> Ipv4LossAction {
+        if self.relay_family() == AddrFamily::V6 {
+            return Ipv4LossAction::Stay;
+        }
+        if self.can_register_over_ipv6()
+            && self.ipv6_answers()
+            && !self.ipv6_register_pending.load(Ordering::SeqCst)
+        {
+            return Ipv4LossAction::MoveToIpv6;
+        }
+        Ipv4LossAction::Reset
+    }
+
+    /// Run `move_registration_to_ipv6` on a worker thread, off the STUN callback path: it waits
+    /// for relay responses. Marked pending so a scheduled check doesn't run alongside it.
+    pub(crate) fn spawn_move_registration_to_ipv6(&self) {
+        self.ipv6_register_pending.store(true, Ordering::SeqCst);
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        std::thread::spawn(move || {
+            let _guard = span.enter();
+            let Some(api) = api_weak.upgrade() else {
+                tracing::warn!("[Engine] api dropped; not moving registration to IPv6");
+                return;
+            };
+            api.with_engine(&mut |e| {
+                e.move_registration_to_ipv6();
+            });
+        });
+    }
+
+    /// IPv4 stopped answering while IPv6 answers: register over IPv6 without telling the app it
+    /// stopped listening. The IPv4 state is cleared as a reset would, so an IPv4 answer later
+    /// re-identifies as usual. Tries the home relay at its IPv6 endpoint first, then any relay
+    /// with one. If none accepts, the engine resets, and a scheduled check retries. Returns
+    /// whether it registered.
+    pub fn move_registration_to_ipv6(&self) -> bool {
+        tracing::info!(
+            "[Engine] no IPv4 STUN answers but IPv6 answers; moving registration to IPv6"
+        );
+        let home = self
+            .last_registered_relay
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        self.stop_relay_keep_alive();
+        self.registered.store(false, Ordering::SeqCst);
+        self.endpoint_ready.store(false, Ordering::SeqCst);
+        self.nat_restricted.store(false, Ordering::SeqCst);
+        self.set_state_field(EngineState::StunIdentify);
+        self.set_relay_family(AddrFamily::V6);
+        self.set_nat_type(NatType::NoConnection);
+        self.ensure_relay_finder();
+
+        let home_v6 = home.filter(|r| r.usable_endpoint6().is_some());
+        let registered = match home_v6 {
+            Some(relay) => {
+                let id = relay.id().to_string();
+                self.register_with_relay(Some(relay)) || {
+                    tracing::warn!(
+                        "[Engine] home relay {} didn't accept over IPv6; trying another",
+                        id
+                    );
+                    self.register_with_relay(None)
+                }
+            }
+            None => self.register_with_relay(None),
+        };
+        self.ipv6_register_pending.store(false, Ordering::SeqCst);
+        if registered {
+            tracing::info!("[Engine] registration moved to IPv6");
+            return true;
+        }
+        tracing::warn!("[Engine] no relay accepted the registration over IPv6; resetting");
+        self.reset_to_stun_identify();
+        self.maybe_schedule_ipv6_registration();
+        false
+    }
+
+    /// IPv6 STUN stopped answering. Registered over IPv6 means IPv4 isn't answering either, so
+    /// nothing reaches the node: reset, and tell the app it isn't listening.
+    pub(crate) fn on_ipv6_lost(&self) {
+        if self.relay_family() != AddrFamily::V6 || self.ipv6_answers() {
+            return;
+        }
+        tracing::warn!("[Engine] IPv6 STUN stopped answering while registered over IPv6");
+        self.reset_to_stun_identify();
     }
 
     /// Schedule a check for registering over IPv6, [`IPV4_SETTLE_GRACE`] from now, unless one is

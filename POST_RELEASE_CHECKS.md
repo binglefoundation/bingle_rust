@@ -54,6 +54,28 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - every message in steps 2 and 3 arrives live, not through store-and-forward, in both directions;
   - with a Debug build, the log has no `[Engine][TURN] no last_public_addr_shared` or `No public address available to register TURN mapping` lines.
 
+### #551 a client registers over IPv6 when IPv4 is missing or lost
+
+- **Merged in:** #597, #599 and the slice 3 PR; first ships in `react-native-bingle-jsi` 0.4.0.
+- **Needs:**
+  - a TestNet build of the app (bingle_ux_rn or Bingler) with 0.4.0, as a Debug build, since the engine's `info` lines appear only in a Debug build's log;
+  - an IPv6-only network without NAT64, for example a router with IPv4 turned off and no NAT64 or DNS64;
+  - a dual-stack network where IPv4 can be turned off and on while IPv6 stays up;
+  - a second account on another device;
+  - at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
+- **Before starting:** on the IPv6-only network, check that the Algorand indexer and node hosts in the node file have IPv6 (AAAA) addresses: `dig AAAA testnet-idx.4160.nodely.dev`. Without them, relay discovery fails before registration runs.
+- **Steps:**
+  1. IPv6-only: start the app signed in and wait about a minute (the engine waits 30 seconds for IPv4 first).
+  2. Send a message to the other account, then one back.
+  3. Dual-stack: start the app, wait until it is connected, then turn IPv4 off and leave IPv6 on.
+  4. After a minute, send a message each way again.
+  5. Turn IPv4 back on, wait a minute, and send a message each way.
+- **Passes when:**
+  - step 1 logs `IPv4 STUN never settled; registering through a relay over IPv6`, then `registered over IPv6`;
+  - step 3 logs `moving registration to IPv6`, then `registration moved to IPv6`, and the indicator never shows no connection;
+  - step 5 logs `reaching relays over IPv4 again and re-registering`, and the node registers over IPv4;
+  - every message in steps 2, 4 and 5 is delivered.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

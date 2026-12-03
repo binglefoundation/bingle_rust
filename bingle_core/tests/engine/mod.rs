@@ -86,6 +86,9 @@ pub mod relay_reregister_triggers;
 
 #[path = "register_v6.rs"]
 pub mod register_v6;
+
+#[path = "ipv4_lost.rs"]
+pub mod ipv4_lost;
 #[path = "relay_family.rs"]
 pub mod relay_family;
 
