@@ -1,15 +1,12 @@
 // Tests that Engine::on_stun_inconsistent finds and registers with a relay,
 // mirroring the behaviour of post_triangle_relay_register.
 //
-// Before the fix, on_stun_inconsistent only set NatType::Symmetric and called
-// notify_listening(true) — it never contacted a relay or called ddb_register_relay.
-//
-// After the fix, on_stun_inconsistent must:
-//   - set NatType::Restricted (Symmetric NAT still routes via relay like Restricted does)
+// on_stun_inconsistent must:
 //   - send Relay::Listen to the chosen relay and get ListenResponse
 //   - call ddb_register_relay
 //   - set state to Registered
-//   - call notify_listening(true, NatType::Restricted)
+//   - call notify_listening(true, NatType::Symmetric): STUN servers saw different mapped
+//     ports, so the NAT is symmetric and reachable only through the relay (issue #600)
 
 use std::net::SocketAddr;
 use std::sync::{
@@ -20,7 +17,7 @@ use std::sync::{
 use bingle_core::api::bingle_api::{BingleError, NetworkEndpoint, StartOptions};
 use bingle_core::dtls::network_mux_udp::UdpNetworkMux;
 use bingle_core::dtls::{Dtls, HandleMessage, HandlePeerCertificate};
-use bingle_core::engine::Engine;
+use bingle_core::engine::{Engine, NatType};
 use bingle_core::messages::router::Router;
 use bingle_core::relay::relay_finder::RelayInfo;
 
@@ -187,6 +184,7 @@ struct TrackingInternal {
     notify_listening_true_count: Arc<AtomicUsize>,
     registered_state_set: Arc<AtomicBool>,
     set_state_values: Arc<Mutex<Vec<bingle_core::engine::EngineState>>>,
+    reported_nat: Arc<Mutex<Vec<NatType>>>,
 }
 
 impl InnerBingleApiInternal for TrackingInternal {
@@ -212,10 +210,13 @@ impl InnerBingleApiInternal for TrackingInternal {
         bingle_core::engine::EngineState::NATRestricted
     }
 
-    fn notify_listening(&self, listening: bool, _nat_type: bingle_core::engine::NatType) {
+    fn notify_listening(&self, listening: bool, nat_type: NatType) {
         if listening {
             self.notify_listening_true_count
                 .fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut v) = self.reported_nat.lock() {
+                v.push(nat_type);
+            }
         }
     }
 }
@@ -223,21 +224,24 @@ impl InnerBingleApiInternal for TrackingInternal {
 // ---------------------------------------------------------------------------
 // Helper: build a test engine wired with a fake relay finder.
 // ---------------------------------------------------------------------------
-fn build_engine_with_relay(
-    relay_addr: SocketAddr,
-    relay_id: &str,
-) -> (
-    Engine,
-    RelayInfo,        // relay_info to pass to test_register_with_relay_direct
-    Arc<AtomicUsize>, // register_relay_count
-    Arc<AtomicUsize>, // listen_response_count
-    Arc<AtomicUsize>, // notify_listening_true_count
-    Arc<AtomicBool>,  // registered_state_set
-) {
+struct TestEngine {
+    eng: Engine,
+    // To pass to test_register_with_relay_direct.
+    relay_info: RelayInfo,
+    register_relay_count: Arc<AtomicUsize>,
+    listen_response_count: Arc<AtomicUsize>,
+    notify_listening_true_count: Arc<AtomicUsize>,
+    registered_state_set: Arc<AtomicBool>,
+    // NAT types reported with notify_listening(true).
+    reported_nat: Arc<Mutex<Vec<NatType>>>,
+}
+
+fn build_engine_with_relay(relay_addr: SocketAddr, relay_id: &str) -> TestEngine {
     let register_relay_count = Arc::new(AtomicUsize::new(0));
     let listen_response_count = Arc::new(AtomicUsize::new(0));
     let notify_listening_true_count = Arc::new(AtomicUsize::new(0));
     let registered_state_set = Arc::new(AtomicBool::new(false));
+    let reported_nat = Arc::new(Mutex::new(Vec::new()));
 
     let inner_api = Arc::new(TrackingApi {
         relay_addr,
@@ -250,6 +254,7 @@ fn build_engine_with_relay(
         notify_listening_true_count: notify_listening_true_count.clone(),
         registered_state_set: registered_state_set.clone(),
         set_state_values: Arc::new(Mutex::new(Vec::new())),
+        reported_nat: reported_nat.clone(),
     });
 
     let mock_api = MockApiBoth::new_with_both_overrides(inner_api, inner_internal);
@@ -267,14 +272,15 @@ fn build_engine_with_relay(
     let relay_info = crate::util::test_util::signed_non_root_relay(relay_id, relay_addr);
     // (relay_info stored for caller's use)
 
-    (
+    TestEngine {
         eng,
         relay_info,
         register_relay_count,
         listen_response_count,
         notify_listening_true_count,
         registered_state_set,
-    )
+        reported_nat,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -287,14 +293,15 @@ pub fn on_stun_inconsistent_registers_with_relay() {
     let relay_addr: SocketAddr = "127.0.0.1:19999".parse().unwrap();
     let relay_id = "test_relay_id";
 
-    let (
+    let TestEngine {
         eng,
         relay_info,
         register_relay_count,
         listen_response_count,
         notify_listening_true_count,
         registered_state_set,
-    ) = build_engine_with_relay(relay_addr, relay_id);
+        ..
+    } = build_engine_with_relay(relay_addr, relay_id);
 
     eng.test_register_with_relay_direct(relay_info);
 
@@ -317,4 +324,68 @@ pub fn on_stun_inconsistent_registers_with_relay() {
         "on_stun_inconsistent must call notify_listening(true) after relay registration (count={})",
         notify_listening_true_count.load(Ordering::SeqCst)
     );
+}
+
+// An Inconsistent client is behind a symmetric NAT: once registered with a relay, it reports
+// Symmetric, not Restricted, and keeps Symmetric when it re-registers (issue #600).
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn stun_inconsistent_reports_symmetric() {
+    let relay_addr: SocketAddr = "127.0.0.1:19998".parse().unwrap();
+    let TestEngine {
+        eng,
+        relay_info,
+        registered_state_set,
+        reported_nat,
+        ..
+    } = build_engine_with_relay(relay_addr, "test_relay_id");
+
+    eng.test_stun_inconsistent_with_relay(relay_info.clone());
+
+    assert!(registered_state_set.load(Ordering::SeqCst));
+    assert_eq!(eng.nat_type(), NatType::Symmetric);
+    assert_eq!(*reported_nat.lock().unwrap(), vec![NatType::Symmetric]);
+
+    eng.test_register_with_relay_direct(relay_info);
+    assert_eq!(
+        *reported_nat.lock().unwrap(),
+        vec![NatType::Symmetric, NatType::Symmetric]
+    );
+}
+
+// A Consistent result after a symmetric NAT (the device moved networks) forgets Symmetric, so
+// the triangle test classifies the new network afresh.
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn stun_consistent_after_symmetric_forgets_it() {
+    let relay_addr: SocketAddr = "127.0.0.1:19997".parse().unwrap();
+    let TestEngine {
+        eng, relay_info, ..
+    } = build_engine_with_relay(relay_addr, "test_relay_id");
+    eng.test_stun_inconsistent_with_relay(relay_info);
+    assert_eq!(eng.nat_type(), NatType::Symmetric);
+
+    eng.test_stun_consistent_process_with_addr("203.0.113.7:40000".parse().unwrap());
+
+    assert_ne!(eng.nat_type(), NatType::Symmetric);
+}
+
+// A relay registered with directly (not from an Inconsistent result) still reports Restricted.
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn register_with_relay_reports_restricted_otherwise() {
+    let relay_addr: SocketAddr = "127.0.0.1:19996".parse().unwrap();
+    let TestEngine {
+        eng,
+        relay_info,
+        reported_nat,
+        ..
+    } = build_engine_with_relay(relay_addr, "test_relay_id");
+
+    eng.test_register_with_relay_direct(relay_info);
+
+    assert_eq!(*reported_nat.lock().unwrap(), vec![NatType::Restricted]);
 }

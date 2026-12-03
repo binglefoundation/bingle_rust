@@ -559,7 +559,11 @@ impl Engine {
             .store(listening, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Create a common TURN handler for both relay and client modes
+    /// Create a common TURN handler for both relay and client modes.
+    ///
+    /// Only the relay role needs our public address. A client behind a symmetric NAT (STUN
+    /// Inconsistent) has none, and must still accept channel data from its relay, or nothing
+    /// reaches it live through the relay (issue #600).
     fn create_turn_handler(&self) -> crate::dtls::network_mux_trait::HandleTurn {
         let am_relay = self.opts().am_relay;
         let turn: Arc<dyn TurnHandler + Send + Sync> = self.get_approp_turn_handler();
@@ -568,15 +572,7 @@ impl Engine {
         Arc::new(
             move |source: &dyn NetworkMux, from: &SocketAddr, packet: &[u8]| {
                 let local_public_addr = match last_public_addr_shared.lock() {
-                    Ok(g) => match *g {
-                        Some(addr) => addr,
-                        None => {
-                            tracing::error!(
-                                "[Engine][TURN] no last_public_addr_shared; cannot handle TURN packet"
-                            );
-                            return;
-                        }
-                    },
+                    Ok(g) => *g,
                     Err(_) => {
                         tracing::error!(
                             "[Engine][TURN] failed to lock last_public_addr_shared; cannot handle TURN packet"
@@ -584,10 +580,16 @@ impl Engine {
                         return;
                     }
                 };
+                if am_relay && local_public_addr.is_none() {
+                    tracing::error!(
+                        "[Engine][TURN relay] no last_public_addr_shared; cannot handle TURN packet"
+                    );
+                    return;
+                }
 
                 // Parse/unwrap the TURN ChannelData using our handler
                 if let Some(wrapped) =
-                    turn.handle_turn_incoming(Some(from), Some(local_public_addr), packet)
+                    turn.handle_turn_incoming(Some(from), local_public_addr, packet)
                 {
                     if am_relay {
                         if wrapped.is_relay_local {
@@ -2455,6 +2457,13 @@ impl Engine {
             return;
         }
 
+        // A Consistent result means the NAT is no longer symmetric (a network change): forget
+        // Symmetric so the triangle test classifies it afresh (issue #600).
+        if self.nat_type() == NatType::Symmetric {
+            tracing::info!("[Engine] on_stun_consistent: no longer symmetric; NAT type Unknown");
+            self.set_nat_type(NatType::Unknown);
+        }
+
         // Detect a public-address change that warrants tearing down and re-handshaking. A
         // port-randomising (symmetric) NAT flaps the mapped port on every STUN poll while the
         // public IP stays constant; reacting to each with a full reset traps the engine in an
@@ -2728,8 +2737,23 @@ impl Engine {
     }
 
     fn stun_inconsistent_process(&self) {
-        tracing::info!("[Engine] on_stun_inconsistent: attempting relay registration");
-        self.register_with_relay(None);
+        self.stun_inconsistent_register(None);
+    }
+
+    /// `relay_info_override` as in `register_with_relay`.
+    fn stun_inconsistent_register(&self, relay_info_override: Option<RelayInfo>) {
+        // STUN servers saw a different mapped port each: a symmetric NAT, which can only be
+        // reached through a relay. Report it as such, not as Restricted (issue #600).
+        tracing::info!(
+            "[Engine] on_stun_inconsistent: symmetric NAT; attempting relay registration"
+        );
+        // Set before registering, which reports the NAT type it finds. A failed registration
+        // leaves the node unreachable, so it puts back the type it had.
+        let previous = self.nat_type();
+        self.set_nat_type(NatType::Symmetric);
+        if !self.register_with_relay(relay_info_override) {
+            self.set_nat_type(previous);
+        }
     }
 
     /// Find the best relay (using the cached relay_finder if available, or relay_info_override
@@ -2835,7 +2859,14 @@ impl Engine {
                 relay_info.id()
             );
             api.set_state(EngineState::Registered);
-            api.notify_listening(true, NatType::Restricted);
+            // A symmetric NAT stays Symmetric through re-registration; anything else reached
+            // through a relay is Restricted.
+            let nat = if self.nat_type() == NatType::Symmetric {
+                NatType::Symmetric
+            } else {
+                NatType::Restricted
+            };
+            api.notify_listening(true, nat);
             // Remember the relay so we can re-register with it directly if our public endpoint
             // later changes (NAT port remap) without repeating relay discovery.
             *self.last_registered_relay.lock().unwrap() = Some(relay_info.clone());
@@ -3706,6 +3737,16 @@ impl Engine {
     /// without spawning a thread, so assertions run after the work completes.
     pub fn test_force_stun_inconsistent_sync(&self) {
         self.stun_inconsistent_process();
+    }
+
+    /// Test helper: the STUN Inconsistent path, registering with the given relay directly.
+    pub fn test_stun_inconsistent_with_relay(&self, relay_info: RelayInfo) {
+        self.stun_inconsistent_register(Some(relay_info));
+    }
+
+    /// Test helper: the TURN ChannelData handler the engine installs on its mux.
+    pub fn turn_handler_for_tests(&self) -> crate::dtls::network_mux_trait::HandleTurn {
+        self.create_turn_handler()
     }
 
     /// Synchronous variant for unit tests: registers with the given relay directly,

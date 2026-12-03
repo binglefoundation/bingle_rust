@@ -768,17 +768,24 @@ pub trait MessageHandler {
                 return;
             }
         };
-        // Our public address must be known (from STUN/static); use API to obtain
-        let my_pub = match api.get_last_public_addr() {
-            Some(a) => a,
-            None => {
-                warn!(
-                    "[handlers::on_relay_called] No public address available to register TURN mapping"
-                );
-                return;
-            }
-        };
-        api.turn_handle_called(relay_addr, my_pub, msg.channel);
+        // On a client, our own address is only the other half of the channel map key. Behind a
+        // symmetric NAT (STUN Inconsistent) we have none, and must still take the call, so key
+        // it on the relay and channel with an unspecified address of the relay's family
+        // (issue #600).
+        let my_addr = api.get_last_public_addr().unwrap_or_else(|| {
+            tracing::info!(
+                "[handlers::on_relay_called] no public address (symmetric NAT); registering channel {} from relay {} without one",
+                msg.channel,
+                relay_addr
+            );
+            let unspecified: std::net::IpAddr = if relay_addr.is_ipv4() {
+                std::net::Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                std::net::Ipv6Addr::UNSPECIFIED.into()
+            };
+            std::net::SocketAddr::new(unspecified, 0)
+        });
+        api.turn_handle_called(relay_addr, my_addr, msg.channel);
     }
 
     // Mutex messages
