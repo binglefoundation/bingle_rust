@@ -230,6 +230,11 @@ impl AdvertRecord {
     /// a record whatever its `endpoint6` holds (the signature covers the field, so it can't be
     /// stripped, and refusing the record would also lose its IPv4 endpoint); every consumer that
     /// would send to `endpoint6` must read it through this method instead.
+    ///
+    /// It accepts loopback, for the loopback test topologies. That's safe for relay records, which
+    /// come from registered relay accounts on chain. A peer's advert is signed by the peer alone,
+    /// so connecting to a peer's `endpoint6` also refuses loopback outside tests
+    /// (`DdbClient::lookup_candidates`, issue #611).
     pub fn usable_endpoint6(&self) -> Option<SocketAddr> {
         let addr = SocketAddr::try_from(self.endpoint6.clone()?).ok()?;
         match addr.ip() {

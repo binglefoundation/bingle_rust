@@ -116,6 +116,16 @@ fn advert(relayed: bool, endpoint6: Option<InetSocketAddress>) -> (Value, String
 }
 
 fn candidates(node: Node, advert: Value, id: &str) -> Result<Vec<NetworkEndpoint>, BingleError> {
+    candidates_with(node, advert, id, false)
+}
+
+/// As `candidates`, with a peer's loopback `endpoint6` allowed or not (issue #611).
+fn candidates_with(
+    node: Node,
+    advert: Value,
+    id: &str,
+    allow_loopback: bool,
+) -> Result<Vec<NetworkEndpoint>, BingleError> {
     let with_engine = Arc::new(WithEngine::default());
     let engine = Engine::new(
         &StartOptions::new("candidates".into()),
@@ -154,7 +164,9 @@ fn candidates(node: Node, advert: Value, id: &str) -> Result<Vec<NetworkEndpoint
         }),
         with_engine,
     );
-    DdbClientImpl::with_discovery(to_weak_api_both(api), discover).lookup_candidates(id)
+    let client = DdbClientImpl::with_discovery(to_weak_api_both(api), discover);
+    client.set_allow_loopback_endpoint6_for_tests(allow_loopback);
+    client.lookup_candidates(id)
 }
 
 fn direct(addr: &str) -> NetworkEndpoint {
@@ -236,5 +248,28 @@ fn an_unusable_endpoint6_is_left_out() {
     assert_eq!(
         candidates(DUAL_STACK, advert, &id).unwrap(),
         vec![peer_relay()]
+    );
+}
+
+// Issue #611: a peer's own client refuses to sign loopback, but a modified one could. The sender
+// would then try that port on its own device first, so a loopback endpoint6 is left out.
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn a_loopback_endpoint6_is_left_out() {
+    let (advert, id) = advert(true, Some(inet("::1", 4434)));
+    assert_eq!(
+        candidates(DUAL_STACK, advert, &id).unwrap(),
+        vec![peer_relay()]
+    );
+}
+
+// The loopback test topologies (#501's localnet test on ::1) turn the allowance on.
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn a_loopback_endpoint6_is_used_when_a_test_allows_it() {
+    let (advert, id) = advert(true, Some(inet("::1", 4434)));
+    assert_eq!(
+        candidates_with(DUAL_STACK, advert, &id, true).unwrap(),
+        vec![direct("[::1]:4434"), peer_relay()]
     );
 }
