@@ -9,7 +9,7 @@ use crate::messages::types::{
     DdbGetRelaysStatus, DdbMessage, DdbRelaysStatusResponse, Message, RelayReportFailed,
     ReportFailMessage,
 };
-use crate::relay::relay_finder::{RelayFinderTrait, RelayInfo};
+use crate::relay::relay_finder::{AddrFamily, RelayFinderTrait, RelayInfo, relay_family_of};
 use crate::relay::relay_info_cache::RelayInfoCache;
 use crate::relay::relay_probe_failures::RelayProbeFailures;
 
@@ -238,11 +238,14 @@ impl RelayUpdater {
     /// gives up after `selection_budget`.
     pub fn relay_select_and_query(&self, exclude_ids: &[String]) -> Option<RelayInfo> {
         let my_id_norm = self.my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
+        // Over IPv6, only a relay with a usable IPv6 endpoint can be reached (issue #551).
+        let family = relay_family_of(self.api.as_ref());
         let mut candidates = self.relay_info_cache.list_all_relays(my_id_norm, true);
         candidates.retain(|relay| {
             relay.state != Some(RelayState::Own)
                 && relay.id() != my_id_norm
                 && !exclude_ids.contains(&relay.id().to_string())
+                && relay.address_for(family).is_some()
         });
         candidates.sort_by(|left, right| left.id().cmp(right.id()));
         // A relay listed twice must not be probed twice.
@@ -283,7 +286,7 @@ impl RelayUpdater {
             // Start the next candidate when every started one has failed, or the latest has
             // not answered within the grace.
             if started < probed.len() && (resolved == started || now >= next_start_at) {
-                self.spawn_probe(started, &probed[started], &sender);
+                self.spawn_probe(started, &probed[started], family, &sender);
                 started += 1;
                 next_start_at = now + self.preference_grace;
             }
@@ -314,7 +317,7 @@ impl RelayUpdater {
                 Ok(status) if status.responder_state == RelayState::Available => {
                     self.update_cached_relay_state(candidate.id(), status.responder_state);
                     if let Some(relay) = self.accept_available(candidate, &status, my_id_norm) {
-                        self.report_failed_relays(&relay, &failed_relays);
+                        self.report_failed_relays(&relay, &failed_relays, family);
                         return Some(relay);
                     }
                     failed_relays.push((candidate.id().to_string(), ProbeFailure::BadStatus));
@@ -344,6 +347,7 @@ impl RelayUpdater {
         &self,
         rank: usize,
         relay: &RelayInfo,
+        family: AddrFamily,
         sender: &std::sync::mpsc::Sender<ProbeResult>,
     ) {
         let probe_sender = sender.clone();
@@ -353,7 +357,7 @@ impl RelayUpdater {
         let spawned = std::thread::Builder::new()
             .name("relay-probe".to_string())
             .spawn(move || {
-                let result = Self::query_relay_status(api.as_ref(), &probe_relay);
+                let result = Self::query_relay_status(api.as_ref(), &probe_relay, family);
                 match &result {
                     Ok(_) => failures.record_success(probe_relay.id()),
                     Err(_) => failures.record_failure(probe_relay.id()),
@@ -412,6 +416,7 @@ impl RelayUpdater {
         &self,
         selected_relay: &RelayInfo,
         failed_relays: &[(String, ProbeFailure)],
+        family: AddrFamily,
     ) {
         if failed_relays.is_empty() {
             return;
@@ -419,8 +424,16 @@ impl RelayUpdater {
         let Some(api) = &self.api else {
             return;
         };
+        let Some(addr) = selected_relay.address_for(family) else {
+            tracing::warn!(
+                "[report_failed_relays] relay {} has no {:?} address; failures not reported",
+                selected_relay.id(),
+                family
+            );
+            return;
+        };
         let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let nsk = NetworkEndpoint::new_direct(selected_relay.address());
+        let nsk = NetworkEndpoint::new_direct(addr);
         for (failed_id, failure) in failed_relays {
             let Some(fail_type) = failure.report_fail_type() else {
                 tracing::info!(
@@ -498,9 +511,16 @@ impl RelayUpdater {
     fn query_relay_status(
         api: Option<&BingleApiBothType>,
         relay: &RelayInfo,
+        family: AddrFamily,
     ) -> Result<DdbRelaysStatusResponse, ProbeError> {
         let Some(api) = api else {
             return Err((ProbeFailure::NotAttempted, "api unavailable".to_string()));
+        };
+        let Some(addr) = relay.address_for(family) else {
+            return Err((
+                ProbeFailure::NotAttempted,
+                format!("relay has no {:?} address", family),
+            ));
         };
 
         let request = Message::Ddb(DdbMessage::GetRelaysStatus(DdbGetRelaysStatus {
@@ -511,7 +531,7 @@ impl RelayUpdater {
             data: None,
         }));
 
-        let nsk = NetworkEndpoint::new_direct(relay.address());
+        let nsk = NetworkEndpoint::new_direct(addr);
         let api_ref = api.upgrade().ok_or_else(|| {
             let err = "api dropped".to_string();
             tracing::error!("[RelayUpdater::query_relay_status] {}", err);

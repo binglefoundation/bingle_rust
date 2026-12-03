@@ -117,6 +117,16 @@ impl Engine {
             tracing::warn!("[Engine] IPv6 triangle: send_via_bingle not installed; not sent");
             return false;
         };
+        // Reached over the node's relay family: IPv4 on a dual-stack host, IPv6 when registration
+        // runs over IPv6 (issue #551).
+        let Some(relay_addr) = self.relay_addr(&relay) else {
+            tracing::debug!(
+                "[Engine] IPv6 triangle: relay {} has no {:?} address; not sent",
+                relay.id(),
+                self.relay_family()
+            );
+            return false;
+        };
 
         let tag = uuid::Uuid::new_v4();
         // Register the waiter and record the run before sending, and send without holding the
@@ -136,14 +146,14 @@ impl Engine {
         }));
         let json = crate::messages::marshal::to_json_value(&msg);
         let ok = send(
-            &NetworkEndpoint::new_direct(relay.address()),
+            &NetworkEndpoint::new_direct(relay_addr),
             &relay.id().to_string(),
             json,
         );
         tracing::info!(
             "[Engine] IPv6 triangle: TriangleTest1 for {} sent to relay {} (id={}, tag={}) ok={}",
             mapped,
-            relay.address(),
+            relay_addr,
             relay.id(),
             tag,
             ok

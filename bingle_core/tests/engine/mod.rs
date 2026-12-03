@@ -84,6 +84,9 @@ pub mod relay_keep_alive_engine;
 #[path = "relay_reregister_triggers.rs"]
 pub mod relay_reregister_triggers;
 
+#[path = "relay_family.rs"]
+pub mod relay_family;
+
 #[path = "stun_inconsistent_relay.rs"]
 pub mod stun_inconsistent_relay;
 
