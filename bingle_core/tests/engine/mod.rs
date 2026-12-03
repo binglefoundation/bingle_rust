@@ -84,6 +84,8 @@ pub mod relay_keep_alive_engine;
 #[path = "relay_reregister_triggers.rs"]
 pub mod relay_reregister_triggers;
 
+#[path = "register_v6.rs"]
+pub mod register_v6;
 #[path = "relay_family.rs"]
 pub mod relay_family;
 

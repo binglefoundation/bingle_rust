@@ -22,6 +22,8 @@ mod advert_lifecycle;
 pub mod endpoint6_advert;
 /// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
 pub mod nat_v6;
+/// Registering over IPv6 when IPv4 never settles (issue #551).
+pub mod register_v6;
 mod relay_init_mutex;
 /// The client side of the IPv6 triangle test (issue #499).
 pub mod triangle_v6;
@@ -304,6 +306,12 @@ pub struct Engine {
     // The latest IPv6 STUN state and endpoint, kept to reclassify when the triangle result or the
     // host's addresses change.
     stun_v6: Mutex<(crate::stun::StunState, Option<SocketAddr>)>,
+    // The latest IPv4 STUN state; None until an IPv4 server answers (issue #551).
+    stun_v4_state: Mutex<crate::stun::StunState>,
+    // Set while a check for registering over IPv6 is scheduled, so only one runs (issue #551).
+    ipv6_register_pending: std::sync::atomic::AtomicBool,
+    // How long IPv4 has to answer after IPv6 before registering over IPv6 (shortened in tests).
+    ipv4_settle_grace: Mutex<Duration>,
     // IPv6 triangle test outcome (#499) for last_public_addr6; reset when that address changes.
     ipv6_triangle: Mutex<Ipv6Triangle>,
     // The IPv6 triangle test run for last_public_addr6 (#499), if one was sent; forgotten when
@@ -790,6 +798,9 @@ impl Engine {
             relay_family: Mutex::new(crate::stun::AddrFamily::V4),
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
+            stun_v4_state: Mutex::new(crate::stun::StunState::None),
+            ipv6_register_pending: std::sync::atomic::AtomicBool::new(false),
+            ipv4_settle_grace: Mutex::new(register_v6::IPV4_SETTLE_GRACE),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
             ipv6_triangle_run: Mutex::new(None),
             triangle_relay: Mutex::new(None),
@@ -2488,6 +2499,11 @@ impl Engine {
             return;
         }
 
+        // IPv4 answers: if registration went over IPv6 meanwhile, go back to IPv4 (issue #551).
+        if public_addr.is_some() {
+            self.return_relays_to_ipv4("IPv4 STUN answered");
+        }
+
         // A Consistent result means the NAT is no longer symmetric (a network change): forget
         // Symmetric so the triangle test classifies it afresh (issue #600).
         if self.nat_type() == NatType::Symmetric {
@@ -2775,6 +2791,8 @@ impl Engine {
 
     /// `relay_info_override` as in `register_with_relay`.
     fn stun_inconsistent_register(&self, relay_info_override: Option<RelayInfo>) {
+        // IPv4 answered: if registration went over IPv6 meanwhile, go back to IPv4 (issue #551).
+        self.return_relays_to_ipv4("IPv4 STUN answered (inconsistent)");
         // STUN servers saw a different mapped port each: a symmetric NAT, which can only be
         // reached through a relay. Report it as such, not as Restricted (issue #600).
         tracing::info!(
@@ -2892,12 +2910,15 @@ impl Engine {
                 relay_info.id()
             );
             api.set_state(EngineState::Registered);
-            // A symmetric NAT stays Symmetric through re-registration; anything else reached
+            // Registered over IPv6 means IPv4 never answered (issue #551). Over IPv4, a symmetric
+            // NAT stays Symmetric through re-registration (issue #600); anything else reached
             // through a relay is Restricted.
-            let nat = if self.nat_type() == NatType::Symmetric {
-                NatType::Symmetric
-            } else {
-                NatType::Restricted
+            let nat = match self.relay_family() {
+                crate::stun::AddrFamily::V6 => NatType::NoConnection,
+                crate::stun::AddrFamily::V4 if self.nat_type() == NatType::Symmetric => {
+                    NatType::Symmetric
+                }
+                crate::stun::AddrFamily::V4 => NatType::Restricted,
             };
             api.notify_listening(true, nat);
             // Remember the relay so we can re-register with it directly if our public endpoint
@@ -3539,6 +3560,7 @@ impl Engine {
                         e.stun_v6_process(st, ep);
                         return;
                     }
+                    e.note_stun_v4_state(st);
                     // An IPv4 state change is also the first chance to see that the host has no
                     // IPv6 route at all, when no IPv6 server ever answers.
                     e.reclassify_nat_v6();
@@ -3646,6 +3668,8 @@ impl Engine {
             *g = None;
         }
         self.reset_ipv6_state();
+        self.note_stun_v4_state(crate::stun::StunState::None);
+        self.set_relay_family(crate::stun::AddrFamily::V4);
         self.note_listening(false);
 
         tracing::info!("[Engine::stop] done {:?}:{:?}", self.issuer, last_addr);
@@ -3964,6 +3988,16 @@ impl Engine {
         relay.address_for(self.relay_family())
     }
 
+    /// The address to reach the relay `relay_id` at over this node's relay family, from the relay
+    /// finder's discovered relays (issue #551). `None` without a finder, or when the relay isn't
+    /// known or has no address in the family.
+    pub fn relay_address_by_id(&self, relay_id: &str) -> Option<SocketAddr> {
+        let finder = self.relay_finder.lock().ok().and_then(|g| g.clone())?;
+        finder
+            .lookup_root_id(relay_id)
+            .and_then(|nsk| nsk.inet_socket_address())
+    }
+
     /// The IPv6 public address from STUN, kept apart from the IPv4 `last_public_addr4`.
     pub fn last_public_addr6(&self) -> Option<SocketAddr> {
         match self.last_public_addr6.lock() {
@@ -4033,6 +4067,8 @@ impl Engine {
         self.reclassify_nat_v6();
         // A new mapping is tested again (a no-op unless the option is on).
         self.maybe_start_ipv6_triangle();
+        // With no IPv4 answer, IPv6 carries registration (issue #551).
+        self.maybe_schedule_ipv6_registration();
     }
 
     /// Recompute the IPv6 classification and report it to the app when it changed.

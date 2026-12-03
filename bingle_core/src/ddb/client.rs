@@ -933,6 +933,20 @@ impl DdbClient for DdbClientImpl {
                 }
             };
             let addr = SocketAddr::new(ip, port);
+            // A node that reaches relays over IPv6 has no IPv4 route, so it can't reach a peer's
+            // direct IPv4 endpoint. Direct IPv6 to the peer's endpoint6 comes with #501.
+            if addr.is_ipv4()
+                && crate::relay::relay_finder::relay_family_of(Some(&self.api))
+                    == crate::relay::relay_finder::AddrFamily::V6
+            {
+                return Err(BingleError::Send {
+                    kind: SendFailureKind::PeerUnreachable,
+                    detail: format!(
+                        "{} advertises only a direct IPv4 endpoint {}, and this node reaches the network over IPv6 only",
+                        id, addr
+                    ),
+                });
+            }
             return Ok(NetworkEndpoint::new_direct(addr));
         }
 
