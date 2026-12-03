@@ -371,6 +371,31 @@ pub mod openssl_impl {
         (own.port(), own.ip()) < (remote.port(), remote.ip())
     }
 
+    /// This node's public endpoint in each address family, for the tie-break (issues #288, #501).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct PublicEndpoints {
+        pub v4: Option<SocketAddr>,
+        pub v6: Option<SocketAddr>,
+    }
+
+    impl PublicEndpoints {
+        /// The endpoint the peer at `remote` sees: the one in `remote`'s family. An IPv4-mapped
+        /// remote counts as IPv4.
+        pub fn for_remote(&self, remote: SocketAddr) -> Option<SocketAddr> {
+            match crate::stun::AddrFamily::of(&remote) {
+                crate::stun::AddrFamily::V4 => self.v4,
+                crate::stun::AddrFamily::V6 => self.v6,
+            }
+        }
+
+        fn set(&mut self, family: crate::stun::AddrFamily, addr: Option<SocketAddr>) {
+            match family {
+                crate::stun::AddrFamily::V4 => self.v4 = addr,
+                crate::stun::AddrFamily::V6 => self.v6 = addr,
+            }
+        }
+    }
+
     /// Whether `data` is a datagram whose first record is a DTLS `ClientHello`: a handshake record
     /// (content type 22) at epoch 0 carrying handshake message type 1. Only a `ClientHello` can open
     /// a session; any other record from a peer with no session belongs to a session this side
@@ -1381,7 +1406,8 @@ pub mod openssl_impl {
             None
         }
         fn set_handle_peer_certificate(&self, _handler: Option<HandlePeerCertificate>) {}
-        fn set_public_endpoint(&self, _addr: Option<SocketAddr>) {}
+        fn set_public_endpoint(&self, _family: crate::stun::AddrFamily, _addr: Option<SocketAddr>) {
+        }
         fn with_handle_peer_certificate(self, _handler: HandlePeerCertificate) -> Self {
             self
         }
@@ -1535,9 +1561,9 @@ pub mod openssl_impl {
         pub(crate) dtls_async_runtime: Arc<tokio::runtime::Runtime>,
         pub(crate) handle: String,
         pub(crate) span: tracing::Span,
-        // This node's public endpoint, for the simultaneous-connect tie-break (issue #288). Shared
-        // with the accept handler; set through `Dtls::set_public_endpoint`.
-        public_endpoint: Arc<Mutex<Option<SocketAddr>>>,
+        // This node's public endpoints, for the simultaneous-connect tie-break (issues #288, #501).
+        // Shared with the accept handler; set through `Dtls::set_public_endpoint`.
+        public_endpoint: Arc<Mutex<PublicEndpoints>>,
     }
 
     /// What the server-side DTLS handler needs for each inbound packet: the listener's shared
@@ -1552,7 +1578,7 @@ pub mod openssl_impl {
         handle_new_session: Option<HandleNewSession>,
         peer_cert_handler: Option<HandlePeerCertificate>,
         reader_threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
-        public_endpoint: Arc<Mutex<Option<SocketAddr>>>,
+        public_endpoint: Arc<Mutex<PublicEndpoints>>,
         handle: String,
         cookie_key: Arc<crate::dtls::dtls_cookie::CookieKey>,
         peer_key_index: openssl::ex_data::Index<openssl::ssl::Ssl, String>,
@@ -1609,7 +1635,7 @@ pub mod openssl_impl {
                 dtls_async_runtime,
                 handle,
                 span,
-                public_endpoint: Arc::new(Mutex::new(None)),
+                public_endpoint: Arc::new(Mutex::new(PublicEndpoints::default())),
             }
         }
 
@@ -2045,7 +2071,7 @@ pub mod openssl_impl {
                 peer_key_index,
                 accept_handshake_timeout,
             } = ctx.clone();
-            let public_endpoint: &Mutex<Option<SocketAddr>> = &public_endpoint;
+            let public_endpoint: &Mutex<PublicEndpoints> = &public_endpoint;
             let tracing_span = tracing::info_span!("BingleApi", handle = %handle);
             let _tracing_span_guard = tracing_span.enter();
             // Check for looping back, verboten here
@@ -2111,12 +2137,11 @@ pub mod openssl_impl {
                     && ps.is_connecting_peer
                     && !ps.handshake_logged
                 {
-                    let own = public_endpoint
-                        .lock()
-                        .ok()
-                        .and_then(|g| *g)
-                        .unwrap_or(my_ip);
                     let remote = from.inet_socket_address();
+                    // Our endpoint in the remote's family, as the peer sees it (issue #501).
+                    let own = remote
+                        .and_then(|r| public_endpoint.lock().ok().and_then(|g| g.for_remote(r)))
+                        .unwrap_or(my_ip);
                     if let Some(remote) = remote
                         && is_designated_client(own, remote)
                     {
@@ -2984,9 +3009,9 @@ pub mod openssl_impl {
         fn get_handle_peer_certificate(&self) -> Option<HandlePeerCertificate> {
             *self.handle_peer_certificate.lock().unwrap()
         }
-        fn set_public_endpoint(&self, addr: Option<SocketAddr>) {
+        fn set_public_endpoint(&self, family: crate::stun::AddrFamily, addr: Option<SocketAddr>) {
             if let Ok(mut g) = self.public_endpoint.lock() {
-                *g = addr;
+                g.set(family, addr);
             }
         }
         fn set_handle_peer_certificate(&self, handler: Option<HandlePeerCertificate>) {

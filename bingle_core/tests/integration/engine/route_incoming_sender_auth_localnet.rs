@@ -80,7 +80,12 @@ impl Dtls for FakeDtls {
         None
     }
     fn set_handle_peer_certificate(&self, _handler: Option<HandlePeerCertificate>) {}
-    fn set_public_endpoint(&self, _addr: Option<std::net::SocketAddr>) {}
+    fn set_public_endpoint(
+        &self,
+        _family: bingle_core::stun::AddrFamily,
+        _addr: Option<std::net::SocketAddr>,
+    ) {
+    }
     fn with_handle_peer_certificate(self, _handler: HandlePeerCertificate) -> Self
     where
         Self: Sized,

@@ -491,7 +491,7 @@ impl Engine {
         // The DTLS layer breaks simultaneous-connect ties on this address (issue #288).
         self.packet_transport
             .dtls()
-            .set_public_endpoint(addr.map(SocketAddr::V4));
+            .set_public_endpoint(crate::stun::AddrFamily::V4, addr.map(SocketAddr::V4));
     }
 
     /// Return the appropriate TURN handler for current role (client vs relay)
@@ -4088,6 +4088,10 @@ impl Engine {
                 addr
             );
             *g = addr;
+            // The simultaneous-connect tie-break with an IPv6 peer compares IPv6 endpoints (#501).
+            self.packet_transport
+                .dtls()
+                .set_public_endpoint(crate::stun::AddrFamily::V6, addr);
             // A triangle result is for one address; a new address has not been tested.
             if let Ok(mut t) = self.ipv6_triangle.lock() {
                 *t = Ipv6Triangle::Untested;
@@ -4149,6 +4153,9 @@ impl Engine {
         if let Ok(mut g) = self.last_public_addr6.lock() {
             *g = None;
         }
+        self.packet_transport
+            .dtls()
+            .set_public_endpoint(crate::stun::AddrFamily::V6, None);
         if let Ok(mut g) = self.stun_v6.lock() {
             *g = (crate::stun::StunState::None, None);
         }

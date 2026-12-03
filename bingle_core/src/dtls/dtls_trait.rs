@@ -103,12 +103,17 @@ pub trait Dtls {
     fn set_handle_peer_certificate(&self, handler: Option<HandlePeerCertificate>);
 
     /**
-     * Tell the DTLS layer this node's own public endpoint: a relay's configured public `host:port`,
-     * or a client's STUN-discovered address (`None` while unknown). It breaks simultaneous-connect
-     * ties (issue #288): both peers must compare the same pair of endpoints, which behind NAT
-     * means the public ones, not the locally bound socket.
+     * Tell the DTLS layer this node's own public endpoint in one address family: a relay's
+     * configured public `host:port`, or a client's STUN-discovered address (`None` while
+     * unknown). It breaks simultaneous-connect ties (issue #288): both peers must compare the
+     * same pair of endpoints, which behind NAT means the public ones, not the locally bound
+     * socket, and for a peer reached over IPv6 means the IPv6 ones (issue #501).
      */
-    fn set_public_endpoint(&self, addr: Option<std::net::SocketAddr>);
+    fn set_public_endpoint(
+        &self,
+        family: crate::stun::AddrFamily,
+        addr: Option<std::net::SocketAddr>,
+    );
 
     /**
      * Fluently set the peer certificate handler function

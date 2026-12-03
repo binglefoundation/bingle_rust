@@ -8,8 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bingle_core::api::bingle_api::NetworkEndpoint;
-use bingle_core::dtls::dtls_openssl::openssl_impl::is_designated_client;
+use bingle_core::dtls::dtls_openssl::openssl_impl::{PublicEndpoints, is_designated_client};
 use bingle_core::dtls::{Dtls, DtlsOpenSsl, UdpNetworkMux};
+use bingle_core::stun::AddrFamily;
 
 use super::pki;
 
@@ -56,6 +57,57 @@ pub fn exactly_one_side_is_the_designated_client() {
     }
 }
 
+// Issue #501: a dual-stack node has a public endpoint in each family, and a peer reached over IPv6
+// sees its IPv6 one.
+#[test]
+pub fn the_endpoint_for_a_remote_is_in_its_family() {
+    let ours = PublicEndpoints {
+        v4: Some(addr("203.0.113.7:40000")),
+        v6: Some(addr("[2001:db8:1::7]:40000")),
+    };
+    assert_eq!(
+        ours.for_remote(addr("198.51.100.1:12121")),
+        Some(addr("203.0.113.7:40000"))
+    );
+    assert_eq!(
+        ours.for_remote(addr("[2001:db8:2::9]:5000")),
+        Some(addr("[2001:db8:1::7]:40000"))
+    );
+    // An IPv4-mapped remote is an IPv4 peer.
+    assert_eq!(
+        ours.for_remote(addr("[::ffff:198.51.100.1]:12121")),
+        Some(addr("203.0.113.7:40000"))
+    );
+    let v4_only = PublicEndpoints {
+        v4: Some(addr("203.0.113.7:40000")),
+        v6: None,
+    };
+    assert_eq!(v4_only.for_remote(addr("[2001:db8:2::9]:5000")), None);
+}
+
+#[test]
+pub fn dual_stack_peers_colliding_over_ipv6_reach_opposite_answers() {
+    // Each IPv4 port is below the other node's IPv6 port, so comparing our IPv4 endpoint with the
+    // peer's IPv6 one, as before #501, made both of them the client.
+    let a = PublicEndpoints {
+        v4: Some(addr("203.0.113.7:100")),
+        v6: Some(addr("[2001:db8:1::7]:1000")),
+    };
+    let b = PublicEndpoints {
+        v4: Some(addr("198.51.100.9:100")),
+        v6: Some(addr("[2001:db8:2::9]:2000")),
+    };
+    let (a6, b6) = (a.v6.unwrap(), b.v6.unwrap());
+    assert!(
+        is_designated_client(a.v4.unwrap(), b6) && is_designated_client(b.v4.unwrap(), a6),
+        "the old comparison: both would be the client"
+    );
+    let a_client = is_designated_client(a.for_remote(b6).unwrap(), b6);
+    let b_client = is_designated_client(b.for_remote(a6).unwrap(), a6);
+    assert_ne!(a_client, b_client, "exactly one is the client");
+    assert!(a_client, "the lower IPv6 port is the client");
+}
+
 fn accept_any_peer(_cert: &[u8], _ca: &[u8]) -> bingle_core::dtls::Result<String> {
     Ok("TEST-ISSUER".to_string())
 }
@@ -70,6 +122,12 @@ struct Node {
 }
 
 fn node(name: &str) -> Node {
+    node_on(name, "127.0.0.1", None)
+}
+
+/// A node bound to `bind_ip`, whose public endpoint is its bound address, plus `other_public` in
+/// the other family, as a dual-stack node has.
+fn node_on(name: &str, bind_ip: &str, other_public: Option<SocketAddr>) -> Node {
     let certs = pki::generate_ed25519_test_certs();
     let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = received.clone();
@@ -97,12 +155,15 @@ fn node(name: &str) -> Node {
     dtls.set_handle_new_outbound_session(Some(Arc::new(move |_to: &NetworkEndpoint| {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
-    let mux = Arc::new(UdpNetworkMux::bind(("127.0.0.1", 0)).expect("bind mux"));
+    let mux = Arc::new(UdpNetworkMux::bind((bind_ip, 0)).expect("bind mux"));
     let addr = mux.local_addr().expect("mux addr");
     mux.start().expect("mux start");
     dtls.start(mux).expect("dtls start");
     // On loopback the bound address is the public one.
-    dtls.set_public_endpoint(Some(addr));
+    dtls.set_public_endpoint(AddrFamily::of(&addr), Some(addr));
+    if let Some(other) = other_public {
+        dtls.set_public_endpoint(AddrFamily::of(&other), Some(other));
+    }
     Node {
         dtls,
         addr,
@@ -155,8 +216,12 @@ fn send_both_ways(
 }
 
 fn assert_converges(delay: Duration) {
-    let a = Arc::new(node("sim-a"));
-    let b = Arc::new(node("sim-b"));
+    assert_nodes_converge(node("sim-a"), node("sim-b"), delay);
+}
+
+fn assert_nodes_converge(a: Node, b: Node, delay: Duration) {
+    let a = Arc::new(a);
+    let b = Arc::new(b);
 
     let (a_to_b, b_to_a) = send_both_ways(&a, &b, delay);
     assert!(a_to_b.is_ok(), "a -> b send failed: {a_to_b:?}");
@@ -232,4 +297,18 @@ pub fn an_inbound_connect_after_the_outbound_one_failed_is_accepted() {
     ));
     let _ = a.dtls.stop();
     let _ = b.dtls.stop();
+}
+
+#[ntest::timeout(60_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn simultaneous_sends_over_ipv6_converge_on_one_session() {
+    // Two dual-stack nodes on ::1 whose IPv4 public ports are below both IPv6 ports, so comparing
+    // IPv4 with IPv6, as before #501, made both the client (issue #501). Repeated, since which
+    // side registers its connect first varies.
+    for _ in 0..3 {
+        let a = node_on("sim6-a", "::1", Some(addr("203.0.113.7:1")));
+        let b = node_on("sim6-b", "::1", Some(addr("198.51.100.9:2")));
+        assert_nodes_converge(a, b, Duration::ZERO);
+    }
 }
