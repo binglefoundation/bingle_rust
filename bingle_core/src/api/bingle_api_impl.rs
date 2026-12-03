@@ -503,12 +503,114 @@ impl BingleApiImpl {
         message
     }
 
+    /// Send to the first of `candidates` that works, in order (issue #501). A direct IPv6
+    /// candidate with another after it is speculative: it is tried with a short connect deadline,
+    /// and skipped when it already failed on this network. The next candidate is used only when
+    /// nothing reached the peer (the connection never opened, or the send was refused locally),
+    /// so a message is never sent twice. A send that went out but wasn't acknowledged returns its
+    /// error, as any send does. The last candidate is sent to as before, and its error is returned.
+    fn send_to_candidates(
+        &self,
+        user_id: &UserId,
+        candidates: Vec<NetworkEndpoint>,
+        message: JsonValue,
+        progress: Option<Arc<ProgressCallback>>,
+    ) -> Result<bool, BingleError> {
+        let last = candidates.len().saturating_sub(1);
+        for (i, nsk) in candidates.into_iter().enumerate() {
+            if i == last || !nsk.is_direct_ipv6() {
+                return self.send_message_to_network(&nsk, user_id, message, progress);
+            }
+            let (worked, deadline) = self
+                .engine
+                .access(|e| (e.direct_ipv6_worked(user_id), e.direct_ipv6_deadline()));
+            if worked == Some(false) {
+                info_theme!(
+                    themes::API,
+                    "[BingleApiImpl::send_to_candidates] direct IPv6 to {} failed on this network; skipping {}",
+                    user_id,
+                    nsk
+                );
+                continue;
+            }
+            // A path that worked keeps the usual deadline; an untried one gets the short one.
+            let attempt = if worked == Some(true) {
+                nsk
+            } else {
+                nsk.with_connect_deadline(deadline)
+            };
+            // A direct endpoint needs nothing from `send_message_to_network` beyond the DTLS send.
+            match self.send_over_dtls_typed(&attempt, user_id, message.clone()) {
+                Ok(true) => {
+                    self.engine
+                        .access(|e| e.remember_direct_ipv6(user_id, true));
+                    return Ok(true);
+                }
+                // The data went out, so the peer may have it: falling back could deliver it
+                // twice. The connection opened, so direct IPv6 works; the delivery is retried as
+                // for any send.
+                Err(err @ SendToPeerError::Failed(_)) => {
+                    self.engine
+                        .access(|e| e.remember_direct_ipv6(user_id, true));
+                    return Self::map_send_error(err);
+                }
+                // Nothing reached the peer: no connection, a local backoff, or a refusal.
+                outcome => {
+                    warn!(
+                        "[BingleApiImpl::send_to_candidates] direct IPv6 to {} at {} didn't connect ({:?}); trying the next path",
+                        user_id, attempt, outcome
+                    );
+                    self.engine
+                        .access(|e| e.remember_direct_ipv6(user_id, false));
+                }
+            }
+        }
+        Err(BingleError::Send {
+            kind: SendFailureKind::PeerUnreachable,
+            detail: format!("no path to {}", user_id),
+        })
+    }
+
     fn send_over_dtls(
         &self,
         nsk: &NetworkEndpoint,
         user_id: &UserId,
         message: JsonValue,
     ) -> Result<bool, BingleError> {
+        self.send_over_dtls_typed(nsk, user_id, message)
+            .or_else(Self::map_send_error)
+    }
+
+    /// The API error for a failed send, as callers outside the engine see it.
+    fn map_send_error(err: SendToPeerError) -> Result<bool, BingleError> {
+        match err {
+            SendToPeerError::Rejected(_) => Ok(false),
+            // A recent send to this endpoint failed, so the engine refused this one without
+            // sending: transient, but nothing was tried (#554).
+            SendToPeerError::Backoff => Err(BingleError::Send {
+                kind: SendFailureKind::SendBackoff,
+                detail: err.to_string(),
+            }),
+            // The endpoint resolved but the peer could not be reached over DTLS (connect timeout /
+            // no route, peer offline): a transient, retryable cause (issue #99). Whether anything
+            // reached the peer matters only to `send_to_candidates` (issue #501).
+            SendToPeerError::Failed(detail) | SendToPeerError::NotConnected(detail) => {
+                Err(BingleError::Send {
+                    kind: SendFailureKind::PeerUnreachable,
+                    detail,
+                })
+            }
+        }
+    }
+
+    /// `send_over_dtls` with the engine's error, which says whether anything reached the peer.
+    /// The guards' refusals are `Ok(false)`, as before.
+    fn send_over_dtls_typed(
+        &self,
+        nsk: &NetworkEndpoint,
+        user_id: &UserId,
+        message: JsonValue,
+    ) -> Result<bool, SendToPeerError> {
         tracing::info!(
             "[BingleApiImpl::send_over_dtls][enter] nsk={:?}, message={:?}",
             nsk,
@@ -545,21 +647,7 @@ impl BingleApiImpl {
                 // The single report of a failed send; an unreachable peer is expected, so not a
                 // warning (issue #278).
                 tracing::info!("[BingleApiImpl] Engine send_to_peer failed: {}", err);
-                match err {
-                    SendToPeerError::Rejected(_) => Ok(false),
-                    // A recent send to this endpoint failed, so the engine refused this one
-                    // without sending: transient, but nothing was tried (#554).
-                    SendToPeerError::Backoff => Err(BingleError::Send {
-                        kind: SendFailureKind::SendBackoff,
-                        detail: err.to_string(),
-                    }),
-                    // The endpoint resolved but the peer could not be reached over DTLS (connect
-                    // timeout / no route — peer offline): a transient, retryable cause (issue #99).
-                    SendToPeerError::Failed(detail) => Err(BingleError::Send {
-                        kind: SendFailureKind::PeerUnreachable,
-                        detail,
-                    }),
-                }
+                Err(err)
             }
         }
     }
@@ -1168,12 +1256,12 @@ impl BingleApi for BingleApiImpl {
         if let Some(cb) = progress.as_ref() {
             cb(20, "Looking up recipient via DDB".to_string());
         }
-        match ddb.lookup(user_id) {
-            Ok(nsk) => {
+        match ddb.lookup_candidates(user_id) {
+            Ok(candidates) => {
                 if let Some(cb) = progress.as_ref() {
-                    cb(40, format!("DDB lookup ok: {}", nsk));
+                    cb(40, format!("DDB lookup ok: {} path(s)", candidates.len()));
                 }
-                let ok = self.send_message_to_network(&nsk, user_id, message, progress.clone())?;
+                let ok = self.send_to_candidates(user_id, candidates, message, progress)?;
                 info_theme!(
                     themes::API,
                     "[BingleApiImpl::send_message_to_id][exit] return={}",

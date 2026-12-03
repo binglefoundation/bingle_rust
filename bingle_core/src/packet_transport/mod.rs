@@ -39,6 +39,21 @@ pub type PacketTransportHandleMessage = Arc<
 /// relay registration (issue #50).
 pub type NewOutboundSessionObserver = Arc<dyn Fn(&NetworkEndpoint) + Send + Sync>;
 
+/// Starts the error of a send whose first write failed, so nothing reached the peer: the DTLS
+/// connect, handshake or certificate check failed (issue #501). Any other send error may come
+/// after data went out, so the peer may have the block.
+pub const NOT_SENT_PREFIX: &str = "[not sent] ";
+
+/// Whether a `PacketTransport::send` error means nothing reached the peer (see
+/// [`NOT_SENT_PREFIX`]).
+pub fn was_not_sent(err: &str) -> bool {
+    err.starts_with(NOT_SENT_PREFIX)
+}
+
+fn not_sent(err: String) -> String {
+    format!("{NOT_SENT_PREFIX}{err}")
+}
+
 pub trait PacketTransport {
     fn send(&self, to: &NetworkEndpoint, block: &[u8]) -> Result<(), String>;
 
@@ -802,7 +817,8 @@ impl DtlsReliablePacketTransport {
                     cleanup_err
                 );
             }
-            return Err(e);
+            // The first write failed, so the peer has nothing.
+            return Err(not_sent(e));
         }
 
         // Wait for ACK with retry backoff: try each delay in sequence, re-sending on timeout.
@@ -1026,7 +1042,10 @@ impl DtlsReliablePacketTransport {
             while next_unsent < window_end {
                 self.dtls
                     .send(to, &fragments.packet(next_unsent))
-                    .map_err(FragSendError::Other)?;
+                    .map_err(|e| {
+                        // The first fragment's write failed, so the peer has nothing.
+                        FragSendError::Other(if next_unsent == 0 { not_sent(e) } else { e })
+                    })?;
                 next_unsent += 1;
             }
 
