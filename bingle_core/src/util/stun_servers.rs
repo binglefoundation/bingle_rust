@@ -7,15 +7,21 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// The built-in STUN servers, by hostname, used when no list is supplied. Each operator is listed
-/// once: the measured alternatives (2026-11-24) were Cloudflare (documented free service, IPv4 and
-/// IPv6), Google (long-standing but undocumented, IPv4 and IPv6; `stun1`–`stun4.l.google.com` are
-/// the same server, so only one name counts) and Twilio (documented free service, IPv4 only).
+/// once:
+/// - Cloudflare: a documented free service, IPv4 and IPv6.
+/// - Google: long-standing but undocumented, IPv4 and IPv6. `stun1`–`stun4.l.google.com` are the
+///   same server, so only one name counts.
+/// - Twilio: a documented free service, IPv4 only.
+/// - Nextcloud: the default STUN server of Nextcloud Talk, documented on port 443, IPv4 and IPv6.
+///   Added on 2026-12-04 as a third IPv6 operator, after it answered Binding requests on both.
+///
 /// NAT classification needs replies from at least two servers at different addresses, so three
-/// operators keep it working through one outage.
+/// operators per family keep it working through one outage.
 pub const DEFAULT_STUN_SERVERS: &[&str] = &[
     "stun.cloudflare.com:3478",
     "stun.l.google.com:19302",
     "global.stun.twilio.com:3478",
+    "stun.nextcloud.com:443",
 ];
 
 /// How long resolving the whole STUN list may take before the servers resolved so far are used.

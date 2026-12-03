@@ -137,6 +137,8 @@ pub fn default_list_is_used_without_a_configured_one() {
     let configured = vec!["192.0.2.1:3478".to_string()];
     assert_eq!(effective_entries(Some(&configured)), configured);
     assert!(DEFAULT_STUN_SERVERS.len() >= 3, "three operators");
+    // Three answer over IPv6 too: Cloudflare, Google and Nextcloud (Twilio is IPv4 only).
+    assert!(DEFAULT_STUN_SERVERS.contains(&"stun.nextcloud.com:443"));
 }
 
 #[test]

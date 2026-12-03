@@ -7,3 +7,4 @@
 stun.cloudflare.com:3478
 stun.l.google.com:19302
 global.stun.twilio.com:3478
+stun.nextcloud.com:443
