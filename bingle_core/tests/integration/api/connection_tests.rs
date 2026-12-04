@@ -81,59 +81,84 @@ fn setup_on_listening(
     api.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.set_on_listening(Some(handler)));
 }
 
-/// Start two STUN servers that report a fixed external port (simulating a NAT mapping).
-/// `external_port` is the port that both servers will report back to the client.
-/// `broken_nat` controls whether the second server refuses to respond (simulating restricted cone NAT).
-fn start_stun_pair_with_external_port(
-    external_port: u16,
-    broken_nat: bool,
-) -> (SimpleStunServer, SimpleStunServer, Vec<SocketAddr>) {
+/// The NAT a STUN pair simulates for a relayed client.
+#[derive(Debug, Clone, Copy)]
+enum SimulatedNat {
+    /// The two servers report different mappings (STUN Inconsistent).
+    Symmetric,
+    /// Both servers report the same mapping (STUN Consistent), at an address nothing listens on,
+    /// so the triangle test gets no answer.
+    RestrictedCone,
+}
+
+/// Start two loopback STUN servers that simulate `nat`.
+///
+/// A server with `broken_nat` reports a mapping derived from the requester's address but not equal
+/// to it. The derivation doesn't depend on the server, so two such servers agree with each other
+/// (a restricted cone), while one such server and one honest server disagree (a symmetric NAT).
+fn start_stun_pair(nat: SimulatedNat) -> (SimpleStunServer, SimpleStunServer, Vec<SocketAddr>) {
     let p1 = test_util::find_unused_loopback_port();
     let p2 = test_util::find_unused_loopback_port();
     let a1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p1);
     let a2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), p2);
-
-    // attach_to makes the STUN server report the given address as the client's external address.
-    let external_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), external_port);
+    let (first_broken, second_broken) = match nat {
+        SimulatedNat::Symmetric => (false, true),
+        SimulatedNat::RestrictedCone => (true, true),
+    };
 
     let s1 = SimpleStunServer::start(SimpleStunStartOptions {
         bind_addr: a1,
-        attach_to: Some(external_addr),
-        broken_nat: false,
+        attach_to: None,
+        broken_nat: first_broken,
     })
     .expect("start stun s1");
-
-    // Second server: if broken_nat=true it won't respond (simulates restricted cone NAT where
-    // only one server sees the client).
     let s2 = SimpleStunServer::start(SimpleStunStartOptions {
         bind_addr: a2,
-        attach_to: Some(external_addr),
-        broken_nat,
+        attach_to: None,
+        broken_nat: second_broken,
     })
     .expect("start stun s2");
 
     (s1, s2, vec![a1, a2])
 }
 
-/// A restricted-NAT client re-registers correctly after a network change.
-///
-/// Steps:
-/// 1. Create and register two root relays.
-/// 2. Set up STUN reporting external PORT_1; second server uses broken_nat so only one server
-///    sees the client (simulating restricted cone NAT).
-/// 3. Create the client and wait for it to reach Registered state.
-/// 4. Validate on_listening is called with true and NatType::Restricted.
-/// 5. Stop the STUN servers.
-/// 6. After a timeout, expect on_listening to be called with false and state to become None.
-/// 7. Restart STUN reporting external PORT_2 (simulating IP/port change).
-/// 8. After a timeout, expect the client to re-register and on_listening called with true.
-/// 9. Validate that client can send a message to relay1.
-/// 10. Validate relay1 can look up client by handle and send it a message.
+/// A client behind a symmetric NAT re-registers correctly after a network change, and relayed
+/// messages reach it both ways (issue #600). The STUN servers disagree on its mapping, so its STUN
+/// result is Inconsistent.
+#[serial(send_message_to_id)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+#[ntest::timeout(1_800_000)]
+pub fn symmetric_nat_client_reregisters_after_network_change() {
+    nat_client_reregisters_after_network_change(SimulatedNat::Symmetric, NatType::Symmetric);
+}
+
+/// A client behind a restricted cone NAT re-registers correctly after a network change, and
+/// relayed messages reach it both ways. The STUN servers agree on its mapping, but nothing answers
+/// at the mapped address, so the triangle test fails and the client falls back to a relay.
 #[serial(send_message_to_id)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 #[ntest::timeout(1_800_000)]
 pub fn restricted_nat_client_reregisters_after_network_change() {
+    nat_client_reregisters_after_network_change(SimulatedNat::RestrictedCone, NatType::Restricted);
+}
+
+/// A relayed client re-registers correctly after a network change.
+///
+/// Steps:
+/// 1. Create and register two root relays.
+/// 2. Start a STUN pair that simulates `nat` ([`start_stun_pair`]).
+/// 3. Create the client and wait for it to reach Registered state.
+/// 4. Validate on_listening is called with true and `expected_nat`.
+/// 5. Stop the STUN servers.
+/// 6. After a timeout, expect on_listening to be called with false and state to become None.
+/// 7. Restart the client on a new socket with a new STUN pair (a network change).
+/// 8. After a timeout, expect the client to re-register and on_listening called with true and
+///    `expected_nat`.
+/// 9. Validate that client can send a message to relay1.
+/// 10. Validate relay1 can look up client by handle and send it a message.
+fn nat_client_reregisters_after_network_change(nat: SimulatedNat, expected_nat: NatType) {
     test_util::init_test_logging_with_filter("info,bingle_core::dtls=info,bingle_core::stun=info");
     test_util::assert_localnet_available();
 
@@ -228,13 +253,9 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
         cfg.clone(),
     );
 
-    // Phase 1: start STUN with PORT_1, broken_nat=true (restricted cone: only one server responds)
-    let port_1 = test_util::find_unused_loopback_port();
-    tracing::info!(
-        "[Test] Phase 1: starting STUN with external PORT_1={}",
-        port_1
-    );
-    let (mut stun1_a, mut stun1_b, stun_list_1) = start_stun_pair_with_external_port(port_1, true);
+    // Phase 1: start a STUN pair that simulates the NAT
+    tracing::info!("[Test] Phase 1: starting STUN simulating {:?}", nat);
+    let (mut stun1_a, mut stun1_b, stun_list_1) = start_stun_pair(nat);
 
     // Start the client
     let opts = StartOptions {
@@ -277,7 +298,7 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
     );
     tracing::info!("[Test] client reached Registered state");
 
-    // Validate on_listening was called with true and NatType::Restricted
+    // Validate on_listening was called with true and the expected NAT type (issue #600)
     {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
@@ -295,10 +316,9 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
             .expect("lock nat_type_guard")
             .expect("nat_type should be set");
         assert_eq!(
-            nt,
-            NatType::Restricted,
-            "expected NatType::Restricted for broken_nat client, got {:?}",
-            nt
+            nt, expected_nat,
+            "expected {:?} for a client behind {:?}, got {:?}",
+            expected_nat, nat, nt
         );
         tracing::info!("[Test] on_listening(true, {:?}) confirmed", nt);
     }
@@ -318,7 +338,8 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
         .expect("relay1 should be able to look up client");
     assert!(
         ep.is_relay(),
-        "client should be registered as relay endpoint (restricted NAT)"
+        "client should be registered as relay endpoint ({:?})",
+        expected_nat
     );
     let relay_id_for_client = ep.relay_id().expect("relay_id should be set");
     assert!(
@@ -360,23 +381,15 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
     );
     tracing::info!("[Test] client state is None after STUN stopped");
 
-    // Phase 3: restart STUN with PORT_2 (simulating IP/port change after network outage).
-    // Stop the old client and restart it with new STUN servers pointing to PORT_2.
+    // Phase 3: a network change. Stop the old client and restart it on a new socket with a new
+    // STUN pair, so its mapping changes.
     tracing::info!("[Test] Phase 3: stopping client before restarting with new STUN");
     client.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.stop());
 
-    let port_2 = test_util::find_unused_loopback_port();
-    assert_ne!(
-        port_1, port_2,
-        "PORT_2 must differ from PORT_1 to simulate address change"
-    );
-    tracing::info!(
-        "[Test] Phase 3: restarting STUN with external PORT_2={}",
-        port_2
-    );
-    let (mut stun2_a, mut stun2_b, stun_list_2) = start_stun_pair_with_external_port(port_2, true);
+    tracing::info!("[Test] Phase 3: restarting STUN simulating {:?}", nat);
+    let (mut stun2_a, mut stun2_b, stun_list_2) = start_stun_pair(nat);
 
-    // Restart the client with the new STUN list (new external port = new public address)
+    // Restart the client with the new STUN list
     let opts2 = StartOptions {
         handle: "client_restricted".into(),
         algo_passphrase: Some(CLIENT_RESTRICTED_PASS.parse().unwrap()),
@@ -403,10 +416,11 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
     client
         .access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts2))
         .expect("client restart");
-    tracing::info!("[Test] client restarted with PORT_2={}", port_2);
+    tracing::info!("[Test] client restarted with new STUN pair");
 
     // Re-install on_listening handler on the new client instance
     listening_flag.store(false, Ordering::SeqCst);
+    *nat_type_guard.lock().expect("lock nat_type_guard") = None;
     setup_on_listening(&client, &listening_flag, &nat_type_guard);
 
     // Wait for client to re-register
@@ -429,6 +443,15 @@ pub fn restricted_nat_client_reregisters_after_network_change() {
         assert!(
             listening_flag.load(Ordering::SeqCst),
             "on_listening(true) was not called after re-registration"
+        );
+        let nt = nat_type_guard
+            .lock()
+            .expect("lock nat_type_guard")
+            .expect("nat_type should be set after re-registration");
+        assert_eq!(
+            nt, expected_nat,
+            "expected {:?} after re-registration, got {:?}",
+            expected_nat, nt
         );
         tracing::info!("[Test] on_listening(true) confirmed after re-registration");
     }
