@@ -79,6 +79,29 @@ impl Engine {
         }
     }
 
+    /// Whether a loopback `endpoint6` (`::1`) may be published and connected to. Only the
+    /// loopback test topologies allow it (issues #501, #611): a real node never publishes
+    /// loopback, and a peer's loopback `endpoint6` would point at a port on this device.
+    pub fn allows_loopback_endpoint6(&self) -> bool {
+        self.allow_loopback_endpoint6
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Test-only: let this node publish a loopback `endpoint6` and connect to a peer's, for the
+    /// loopback test topologies (issues #501, #611).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_allow_loopback_endpoint6_for_tests(&self, allow: bool) {
+        self.allow_loopback_endpoint6
+            .store(allow, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether `addr` may be used as an `endpoint6`, published or connected to: a global unicast
+    /// IPv6 address, or loopback when [`Engine::allows_loopback_endpoint6`].
+    pub fn endpoint6_usable(&self, addr: &std::net::SocketAddr) -> bool {
+        crate::ddb::is_emittable_endpoint6(addr)
+            || (addr.is_ipv6() && addr.ip().is_loopback() && self.allows_loopback_endpoint6())
+    }
+
     /// Test helper: the remembered direct IPv6 results.
     pub fn direct_ipv6_paths_for_tests(&self) -> HashMap<String, bool> {
         self.direct_ipv6_paths

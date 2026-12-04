@@ -76,6 +76,29 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 5 logs `reaching relays over IPv4 again and re-registering`, and the node registers over IPv4;
   - every message in steps 2, 4 and 5 is delivered.
 
+### #501 a peer reaches an IPv6 `Open` peer directly, and a firewalled one through its relay
+
+- **Merged in:** #610, #612, #613, #614 and the slice 4 PR; first ships in 0.4.0. The localnet tests cover this on loopback; this check runs it across real networks.
+- **Needs:**
+  - two machines with a `bingle_cli` built from the release, each with a funded, registered TestNet account file (for example `SIDEWINDER_E2E_A.json` and `SIDEWINDER_E2E_B.json`);
+  - machine A on a network with native IPv6 and the router's IPv6 firewall off, so the IPv6 triangle test passes (`Open`);
+  - machine B on an ordinary home network with native IPv6 and the router's IPv6 firewall on (`OpenFirewalled`);
+  - at least two TestNet relays publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`), so the triangle test has a corner.
+- **Steps:**
+  1. On A, start a chat to B's handle with the IPv6 triangle test on:
+
+         bingle_cli chat --node-file nodely_staging_testnet_node.json --passphrase "<A passphrase>" --handle <A handle> --to <B handle> --state_file tmp/a_state.json --ipv6-triangle-test --info 2>&1 | tee tmp/direct6_a.log
+
+  2. On B, start a chat to A's handle the same way, logging to `tmp/direct6_b.log`.
+  3. Wait until A's log shows `advert re-published with endpoint6`, about two minutes.
+  4. Send a message from B to A, then one from A to B.
+  5. On each machine, look for the path chosen: `grep -E "endpoint6|direct IPv6|IPv6 triangle" tmp/direct6_*.log`
+- **Passes when:**
+  - A's log shows the IPv6 triangle test `Succeeded` and `advert re-published with endpoint6 Some([<A's IPv6 address>]:<port>)`; B's shows it failed, with no `endpoint6` published;
+  - B's log shows `direct IPv6 to <A's id> works`: the firewalled sender reached the `Open` peer directly;
+  - A's log shows no `direct IPv6 to <B's id>` line: B has no `endpoint6`, so A sent through B's relay;
+  - both messages arrive live, not through store-and-forward.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

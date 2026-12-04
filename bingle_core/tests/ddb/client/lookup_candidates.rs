@@ -146,6 +146,7 @@ fn candidates_with(
         ),
         "the engine's IPv6 state is as the test means it"
     );
+    engine.set_allow_loopback_endpoint6_for_tests(allow_loopback);
     if with_engine.0.set(engine).is_err() {
         panic!("engine already set");
     }
@@ -165,7 +166,6 @@ fn candidates_with(
         with_engine,
     );
     let client = DdbClientImpl::with_discovery(to_weak_api_both(api), discover);
-    client.set_allow_loopback_endpoint6_for_tests(allow_loopback);
     client.lookup_candidates(id)
 }
 
