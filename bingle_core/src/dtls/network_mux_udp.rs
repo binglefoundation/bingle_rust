@@ -94,19 +94,11 @@ fn mode_of(socket: &UdpSocket) -> std::io::Result<SocketMode> {
     }
 }
 
-/// The address a received datagram came from, with an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`,
-/// as a dual-stack socket reports an IPv4 peer) turned back into plain IPv4. Everything above the
-/// socket then sees one form per peer, so endpoint keys, STUN server matches and TURN maps compare
-/// equal whichever socket mode received the packet.
-pub fn canonical_peer(from: SocketAddr) -> SocketAddr {
-    SocketAddr::new(from.ip().to_canonical(), from.port())
-}
-
 /// The address to pass to `send_to` on a socket of `mode` for destination `to`. A dual-stack socket
 /// sends to an IPv4 peer through its IPv4-mapped form; a single-family socket refuses the other
 /// family. The mapped form stays local to the socket call and never reaches a message or advert.
 pub fn socket_target(mode: SocketMode, to: SocketAddr) -> std::result::Result<SocketAddr, String> {
-    let to = canonical_peer(to);
+    let to = crate::util::ip_addr::canonical_socket_addr(to);
     match (mode, to) {
         (SocketMode::V4, SocketAddr::V4(_)) => Ok(to),
         (SocketMode::V4, SocketAddr::V6(_)) => Err(format!(
@@ -279,7 +271,7 @@ impl UdpNetworkMux {
     /// The peer address as the layers above the socket know it: IPv4-mapped and NAT64-synthesised
     /// sources are reported as their IPv4 peer.
     fn peer_from(&self, from: SocketAddr) -> SocketAddr {
-        let from = canonical_peer(from);
+        let from = crate::util::ip_addr::canonical_socket_addr(from);
         match self.nat64.get() {
             Some(n) => n.unsynthesise(from),
             None => from,
@@ -290,7 +282,7 @@ impl UdpNetworkMux {
     /// route (or the socket is IPv6-only). A first "no route" failure on a dual-stack socket marks
     /// the network as IPv6-only and retries through NAT64.
     fn send_datagram(&self, sock: &UdpSocket, buf: &[u8], to: SocketAddr) -> Result<()> {
-        let to = canonical_peer(to);
+        let to = crate::util::ip_addr::canonical_socket_addr(to);
         let nat64 = self.nat64.get();
         if let Some(n) = nat64
             && to.is_ipv4()

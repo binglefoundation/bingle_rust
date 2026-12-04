@@ -458,20 +458,11 @@ impl Engine {
         self.relay_state.store(new_state as u8, Ordering::SeqCst);
     }
 
-    /// `addr` as an IPv4 address, or `None` if it is IPv6. An IPv4-mapped IPv6 address
-    /// (`::ffff:a.b.c.d`) counts as IPv4, as in `AddrFamily::of`.
-    pub fn ipv4_socket_addr(addr: SocketAddr) -> Option<SocketAddrV4> {
-        match addr.ip().to_canonical() {
-            IpAddr::V4(ip) => Some(SocketAddrV4::new(ip, addr.port())),
-            IpAddr::V6(_) => None,
-        }
-    }
-
     /// The configured `static_ip`, which must be IPv4: a relay's IPv6 static endpoint is
     /// `static_ip6`. An IPv6 `static_ip` is refused with an error and treated as none.
     fn static_ip4(options: &StartOptions) -> Option<SocketAddrV4> {
         let addr = options.static_ip?;
-        let v4 = Self::ipv4_socket_addr(addr);
+        let v4 = crate::util::ip_addr::ipv4_socket_addr(addr);
         if v4.is_none() {
             tracing::error!(
                 "[Engine] static_ip {} is IPv6; it must be IPv4 (give an IPv6 static endpoint as static_ip6)",
@@ -2536,7 +2527,7 @@ impl Engine {
         // port-only change on a stable IP is treated as benign endpoint churn (no reset), and a
         // genuinely new IP is debounced over several polls before we commit to the reset.
         // IPv6 went to the IPv6 state above, so what is left is IPv4.
-        let public_addr = public_addr.and_then(Self::ipv4_socket_addr);
+        let public_addr = public_addr.and_then(crate::util::ip_addr::ipv4_socket_addr);
         let prev_addr = self.last_public_addr4();
         let change = self.classify_public_addr_change(prev_addr, public_addr);
         let addr_changed = change == PublicAddrChange::Reset;
@@ -3957,7 +3948,7 @@ impl Engine {
             let api = self.bingle_api.clone();
             let finder = RelayFinder::new(api, discover);
             *self.relay_finder.lock().unwrap() = Some(Arc::new(finder));
-            self.set_last_public_addr4(Self::ipv4_socket_addr(addr));
+            self.set_last_public_addr4(crate::util::ip_addr::ipv4_socket_addr(addr));
             let prev = self.state_field();
             self.set_state_field(EngineState::TrianglePing);
             tracing::info!("[Engine] test state change: {:?} -> TrianglePing", prev);

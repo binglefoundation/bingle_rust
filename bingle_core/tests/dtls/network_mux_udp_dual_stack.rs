@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use bingle_core::api::bingle_api::IpFamily;
 use bingle_core::api::bingle_api::NetworkEndpoint;
-use bingle_core::dtls::network_mux_udp::{SocketMode, canonical_peer, socket_target};
+use bingle_core::dtls::network_mux_udp::{SocketMode, socket_target};
 use bingle_core::dtls::{NetworkMux, UdpNetworkMux};
 
 /// A started mux of `family` whose STUN handler records each sender address. STUN-class datagrams
@@ -66,17 +66,6 @@ pub fn ip_family_parses_and_displays() {
         serde_json::from_str::<IpFamily>("\"auto\"").unwrap(),
         IpFamily::Auto
     );
-}
-
-#[test]
-#[cfg(not(target_os = "ios"))]
-pub fn canonical_peer_unmaps_ipv4_mapped_addresses() {
-    let mapped: SocketAddr = "[::ffff:192.0.2.1]:3478".parse().unwrap();
-    assert_eq!(canonical_peer(mapped), "192.0.2.1:3478".parse().unwrap());
-    let v6: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
-    assert_eq!(canonical_peer(v6), v6);
-    let v4: SocketAddr = "192.0.2.1:3478".parse().unwrap();
-    assert_eq!(canonical_peer(v4), v4);
 }
 
 #[test]

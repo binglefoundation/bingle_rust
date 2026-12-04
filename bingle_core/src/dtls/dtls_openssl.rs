@@ -371,30 +371,9 @@ pub mod openssl_impl {
         (own.port(), own.ip()) < (remote.port(), remote.ip())
     }
 
-    /// This node's public endpoint in each address family, for the tie-break (issues #288, #501).
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub struct PublicEndpoints {
-        pub v4: Option<SocketAddr>,
-        pub v6: Option<SocketAddr>,
-    }
-
-    impl PublicEndpoints {
-        /// The endpoint the peer at `remote` sees: the one in `remote`'s family. An IPv4-mapped
-        /// remote counts as IPv4.
-        pub fn for_remote(&self, remote: SocketAddr) -> Option<SocketAddr> {
-            match crate::stun::AddrFamily::of(&remote) {
-                crate::stun::AddrFamily::V4 => self.v4,
-                crate::stun::AddrFamily::V6 => self.v6,
-            }
-        }
-
-        fn set(&mut self, family: crate::stun::AddrFamily, addr: Option<SocketAddr>) {
-            match family {
-                crate::stun::AddrFamily::V4 => self.v4 = addr,
-                crate::stun::AddrFamily::V6 => self.v6 = addr,
-            }
-        }
-    }
+    /// This node's public endpoint in each address family, for the tie-break (issues #288, #501):
+    /// a peer compares its endpoint with ours in its own family.
+    pub type PublicEndpoints = crate::util::ip_addr::PerFamily<Option<SocketAddr>>;
 
     /// Whether `data` is a datagram whose first record is a DTLS `ClientHello`: a handshake record
     /// (content type 22) at epoch 0 carrying handshake message type 1. Only a `ClientHello` can open
@@ -2140,7 +2119,7 @@ pub mod openssl_impl {
                     let remote = from.inet_socket_address();
                     // Our endpoint in the remote's family, as the peer sees it (issue #501).
                     let own = remote
-                        .and_then(|r| public_endpoint.lock().ok().and_then(|g| g.for_remote(r)))
+                        .and_then(|r| public_endpoint.lock().ok().and_then(|g| *g.for_addr(&r)))
                         .unwrap_or(my_ip);
                     if let Some(remote) = remote
                         && is_designated_client(own, remote)

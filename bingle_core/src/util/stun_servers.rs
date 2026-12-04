@@ -124,7 +124,7 @@ pub fn resolve_stun_entries(
     }
     let mut out: Vec<SocketAddr> = Vec::new();
     for addr in results.into_iter().flatten().flatten() {
-        let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+        let addr = crate::util::ip_addr::canonical_socket_addr(addr);
         if !out.contains(&addr) {
             out.push(addr);
         }

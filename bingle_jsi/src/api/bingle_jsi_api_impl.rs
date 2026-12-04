@@ -1175,7 +1175,7 @@ impl BingleJsiApiImpl {
                         reason: format!("Invalid static_ip '{}': {}", v, e),
                     })?;
                 // The engine's public address is IPv4; an IPv6 static endpoint is not supported here.
-                bingle_core::engine::Engine::ipv4_socket_addr(addr)
+                bingle_core::util::ip_addr::ipv4_socket_addr(addr)
                     .map(SocketAddr::V4)
                     .ok_or_else(|| BingleJsiError::InvalidRequest {
                         reason: format!("Invalid static_ip '{}': it must be IPv4", v),

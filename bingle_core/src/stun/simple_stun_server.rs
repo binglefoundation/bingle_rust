@@ -84,7 +84,7 @@ impl SimpleStunServer {
 
                             // Compute reported address: the source as seen by this socket, with an
                             // IPv4-mapped source (from a dual-stack socket) reported as plain IPv4.
-                            let source = SocketAddr::new(from.ip().to_canonical(), from.port());
+                            let source = crate::util::ip_addr::canonical_socket_addr(from);
                             let (ip, port): (IpAddr, u16) = {
                                 let mut ip = source.ip();
                                 let mut port = source.port();

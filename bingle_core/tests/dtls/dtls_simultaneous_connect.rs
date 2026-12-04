@@ -57,34 +57,6 @@ pub fn exactly_one_side_is_the_designated_client() {
     }
 }
 
-// Issue #501: a dual-stack node has a public endpoint in each family, and a peer reached over IPv6
-// sees its IPv6 one.
-#[test]
-pub fn the_endpoint_for_a_remote_is_in_its_family() {
-    let ours = PublicEndpoints {
-        v4: Some(addr("203.0.113.7:40000")),
-        v6: Some(addr("[2001:db8:1::7]:40000")),
-    };
-    assert_eq!(
-        ours.for_remote(addr("198.51.100.1:12121")),
-        Some(addr("203.0.113.7:40000"))
-    );
-    assert_eq!(
-        ours.for_remote(addr("[2001:db8:2::9]:5000")),
-        Some(addr("[2001:db8:1::7]:40000"))
-    );
-    // An IPv4-mapped remote is an IPv4 peer.
-    assert_eq!(
-        ours.for_remote(addr("[::ffff:198.51.100.1]:12121")),
-        Some(addr("203.0.113.7:40000"))
-    );
-    let v4_only = PublicEndpoints {
-        v4: Some(addr("203.0.113.7:40000")),
-        v6: None,
-    };
-    assert_eq!(v4_only.for_remote(addr("[2001:db8:2::9]:5000")), None);
-}
-
 #[test]
 pub fn dual_stack_peers_colliding_over_ipv6_reach_opposite_answers() {
     // Each IPv4 port is below the other node's IPv6 port, so comparing our IPv4 endpoint with the
@@ -102,8 +74,8 @@ pub fn dual_stack_peers_colliding_over_ipv6_reach_opposite_answers() {
         is_designated_client(a.v4.unwrap(), b6) && is_designated_client(b.v4.unwrap(), a6),
         "the old comparison: both would be the client"
     );
-    let a_client = is_designated_client(a.for_remote(b6).unwrap(), b6);
-    let b_client = is_designated_client(b.for_remote(a6).unwrap(), a6);
+    let a_client = is_designated_client(a.for_addr(&b6).unwrap(), b6);
+    let b_client = is_designated_client(b.for_addr(&a6).unwrap(), a6);
     assert_ne!(a_client, b_client, "exactly one is the client");
     assert!(a_client, "the lower IPv6 port is the client");
 }

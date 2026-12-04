@@ -75,7 +75,7 @@ where
                     .map_err(|e| format!("Invalid --static-ip '{}': {}", v, e))?;
                 // The engine's public address is IPv4 (`last_public_addr4`); a relay's IPv6
                 // static endpoint is --static-ip6.
-                let v4 = crate::engine::Engine::ipv4_socket_addr(addr).ok_or_else(|| {
+                let v4 = crate::util::ip_addr::ipv4_socket_addr(addr).ok_or_else(|| {
                     format!(
                         "Invalid --static-ip '{}': it must be IPv4; give an IPv6 static endpoint with --static-ip6",
                         v
