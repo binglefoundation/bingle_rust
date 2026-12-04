@@ -299,6 +299,35 @@ pub fn a_non_global_ipv6_address_is_never_published_as_endpoint6() {
     }
 }
 
+// Issue #501: the loopback test topologies let a `::1` client publish its endpoint6. Other
+// non-global addresses are still refused.
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_loopback_endpoint6_is_published_only_when_a_test_allows_it() {
+    let loopback: SocketAddr = "[::1]:40000".parse().unwrap();
+    let (api, ddb) = client(true, vec![Ipv6Addr::LOCALHOST]);
+    api.engine_for_tests()
+        .set_allow_loopback_endpoint6_for_tests(true);
+    register(&api, &ddb);
+    pass_triangle(&api, loopback);
+    api.ddb_register_relay(RELAY_ID.to_string(), None)
+        .expect("registers");
+    assert_eq!(
+        api.engine_for_tests().endpoint6_to_publish(),
+        Some(loopback)
+    );
+    assert_eq!(ddb.endpoint6s().last(), Some(&Some(loopback)));
+
+    let unique_local: Ipv6Addr = "fd00::42".parse().unwrap();
+    let (api, ddb) = client(true, vec![unique_local]);
+    api.engine_for_tests()
+        .set_allow_loopback_endpoint6_for_tests(true);
+    register(&api, &ddb);
+    pass_triangle(&api, SocketAddr::new(unique_local.into(), 40000));
+    assert_eq!(api.engine_for_tests().endpoint6_to_publish(), None);
+    assert!(ddb.endpoint6s().iter().all(Option::is_none));
+}
+
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_relays_own_advert_never_carries_endpoint6() {

@@ -172,14 +172,14 @@ impl Endpoint6Advert {
 impl Engine {
     /// The `endpoint6` this node's advert should carry: the address the IPv6 triangle test reached
     /// unsolicited, when the option is on, this node is a client, and the address may be
-    /// advertised (never link-local, unique local, multicast, IPv4-mapped, unspecified or
-    /// loopback).
+    /// advertised (never link-local, unique local, multicast, IPv4-mapped, unspecified, or
+    /// loopback outside the loopback test topologies).
     pub fn endpoint6_to_publish(&self) -> Option<SocketAddr> {
         if !self.opts().ipv6_triangle_test || self.opts().am_relay {
             return None;
         }
         let addr = self.ipv6_open_endpoint()?;
-        if crate::ddb::is_emittable_endpoint6(&addr) {
+        if self.endpoint6_usable(&addr) {
             Some(addr)
         } else {
             tracing::warn!(

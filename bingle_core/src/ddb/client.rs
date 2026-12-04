@@ -72,9 +72,6 @@ pub struct DdbClientImpl {
     // Dates every advert this client signs (issue #583); the engine shares it with its relay
     // self-advert.
     advert_dates: Arc<crate::ddb::AdvertDateSource>,
-    // Whether a peer's loopback endpoint6 may be connected to (issue #611). Only the loopback
-    // test topologies turn it on, through `set_allow_loopback_endpoint6_for_tests`.
-    allow_loopback_endpoint6: std::sync::atomic::AtomicBool,
 }
 
 /// Log a relay's refusal of an advert (issue #434), from the `text` of its update response.
@@ -92,10 +89,17 @@ fn warn_if_refused(resp: &JsonValue, context: &str) {
 }
 
 /// The `endpoint6` to sign into an advert (issue #499): `endpoint6` when it may be advertised,
-/// else `None`, logged, so a non-global address never leaves the node.
-fn emitted_endpoint6(endpoint6: Option<SocketAddr>, context: &str) -> Option<InetSocketAddress> {
+/// else `None`, logged, so a non-global address never leaves the node. Loopback is signed only
+/// when `allow_loopback` (the loopback test topologies, issue #501).
+fn emitted_endpoint6(
+    endpoint6: Option<SocketAddr>,
+    allow_loopback: bool,
+    context: &str,
+) -> Option<InetSocketAddress> {
     let addr = endpoint6?;
-    if crate::ddb::is_emittable_endpoint6(&addr) {
+    if crate::ddb::is_emittable_endpoint6(&addr)
+        || (allow_loopback && addr.is_ipv6() && addr.ip().is_loopback())
+    {
         Some(InetSocketAddress::from(addr))
     } else {
         tracing::warn!(
@@ -134,7 +138,6 @@ impl DdbClientImpl {
             api,
             discover,
             advert_dates: Arc::new(crate::ddb::AdvertDateSource::new()),
-            allow_loopback_endpoint6: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -593,7 +596,11 @@ impl DdbClient for DdbClientImpl {
             None,
             date,
         )
-        .with_endpoint6(emitted_endpoint6(endpoint6, "register_ip"));
+        .with_endpoint6(emitted_endpoint6(
+            endpoint6,
+            allows_loopback_endpoint6(Some(&self.api)),
+            "register_ip",
+        ));
         let record = match self.api()?.get_signing_key() {
             Some(sk) => record.signed(&sk),
             None => record,
@@ -765,7 +772,11 @@ impl DdbClient for DdbClientImpl {
             relay_sig,
             date,
         )
-        .with_endpoint6(emitted_endpoint6(endpoint6, "register_relay"));
+        .with_endpoint6(emitted_endpoint6(
+            endpoint6,
+            allows_loopback_endpoint6(Some(&self.api)),
+            "register_relay",
+        ));
         let record = match self.api()?.get_signing_key() {
             Some(sk) => record.signed(&sk),
             None => record,
@@ -854,21 +865,13 @@ impl DdbClientImpl {
     /// Whether a peer's `endpoint6` may be connected to (issue #611): an address a node may
     /// publish (global unicast). A peer's own client refuses to sign loopback, but a modified one
     /// could, and the sender would then try that port on its own device first. Loopback is
-    /// accepted only when a loopback test topology allows it.
+    /// accepted only when the engine allows it (`Engine::allows_loopback_endpoint6`, the loopback
+    /// test topologies).
     fn connectable_endpoint6(&self, addr: &SocketAddr) -> bool {
         crate::ddb::is_emittable_endpoint6(addr)
-            || (addr.ip().is_loopback()
-                && self
-                    .allow_loopback_endpoint6
-                    .load(std::sync::atomic::Ordering::SeqCst))
-    }
-
-    /// Test-only: let `lookup_candidates` use a peer's loopback `endpoint6`, for the loopback
-    /// test topologies (issue #611).
-    #[cfg(feature = "test-hooks")]
-    pub fn set_allow_loopback_endpoint6_for_tests(&self, allow: bool) {
-        self.allow_loopback_endpoint6
-            .store(allow, std::sync::atomic::Ordering::SeqCst);
+            || (addr.is_ipv6()
+                && addr.ip().is_loopback()
+                && allows_loopback_endpoint6(Some(&self.api)))
     }
 
     /// Find the advert for `id` through a relay, and check its signature (issue #501 split this
@@ -1029,6 +1032,16 @@ impl DdbClientImpl {
 /// Whether this node can send over IPv6: IPv6 STUN answered through its socket, so it has an IPv6
 /// route and a socket that sends IPv6 (`nat_type_v6` is `OpenFirewalled` or `Open`). A firewalled
 /// node can still connect out to an `Open` peer (issue #501). Without an engine, no.
+/// Whether the engine behind `api` allows a loopback `endpoint6` (issues #501, #611).
+fn allows_loopback_endpoint6(api: Option<&crate::api::bingle_api::BingleApiBothType>) -> bool {
+    let Some(api) = api.and_then(|a| a.upgrade()) else {
+        return false;
+    };
+    let mut allows = false;
+    api.with_engine(&mut |engine| allows = engine.allows_loopback_endpoint6());
+    allows
+}
+
 fn can_send_ipv6(api: Option<&crate::api::bingle_api::BingleApiBothType>) -> bool {
     let Some(api) = api.and_then(|a| a.upgrade()) else {
         return false;

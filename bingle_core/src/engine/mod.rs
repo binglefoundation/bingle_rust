@@ -363,6 +363,9 @@ pub struct Engine {
     direct_ipv6_paths: Mutex<HashMap<String, bool>>,
     // The deadline for a speculative direct IPv6 connection (issue #501).
     direct_ipv6_deadline: Mutex<std::time::Duration>,
+    // Whether a loopback `endpoint6` may be published and connected to (issues #501, #611). Off
+    // except in the loopback test topologies.
+    allow_loopback_endpoint6: std::sync::atomic::AtomicBool,
     // Set once at start() via set_span(); read (cloned) on many paths.
     span: Mutex<tracing::Span>,
     // Optional custom message handler for tests: replaces DefaultPrintingHandler when set
@@ -841,6 +844,7 @@ impl Engine {
             endpoint_status: Arc::new(Mutex::new(HashMap::new())),
             direct_ipv6_paths: Mutex::new(HashMap::new()),
             direct_ipv6_deadline: Mutex::new(direct_ipv6::DIRECT_IPV6_DEADLINE),
+            allow_loopback_endpoint6: std::sync::atomic::AtomicBool::new(false),
             span: Mutex::new(tracing::Span::none()),
             custom_message_handler: Mutex::new(None),
             test_listen_drops: std::sync::atomic::AtomicUsize::new(0),

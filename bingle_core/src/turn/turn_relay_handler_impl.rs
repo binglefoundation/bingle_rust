@@ -79,6 +79,13 @@ impl TurnRelayHandlerImpl {
         self.allowed_addr_to_id.lock().ok()?.get(addr).cloned()
     }
 
+    /// Test-only: the number of channels this relay holds, one per relayed pair. A test can tell
+    /// a direct connection (none) from a relayed one.
+    #[cfg(feature = "test-hooks")]
+    pub fn channel_count_for_tests(&self) -> usize {
+        self.ch_to_pair.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     fn alloc_channel(&self) -> Option<u16> {
         use uuid::Uuid;
         const MIN_CH: u16 = 0x4000;

@@ -40,14 +40,14 @@ const CLIENT_HANDLE: &str = "client_v6";
 
 /// Which relays publish an `endpoint6` record.
 #[derive(Clone, Copy)]
-enum RelaysWithIpv6 {
+pub enum RelaysWithIpv6 {
     Both,
     /// Only the first relay: no relay can be an IPv6 corner for the other.
     FirstOnly,
 }
 
 /// How the IPv6 STUN responder answers the client.
-enum Ipv6Stun {
+pub enum Ipv6Stun {
     /// [`SimpleStunServer`] on ::1: reports the client's real source address.
     Reflect(SimpleStunServer),
     /// Reports `[::1]:<port of a socket that drops everything>`: the address is the host's own,
@@ -56,14 +56,14 @@ enum Ipv6Stun {
 }
 
 impl Ipv6Stun {
-    fn local_addr(&self) -> SocketAddr {
+    pub fn local_addr(&self) -> SocketAddr {
         match self {
             Ipv6Stun::Reflect(s) => s.local_addr(),
             Ipv6Stun::Firewalled(s) => s.local_addr,
         }
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         match self {
             Ipv6Stun::Reflect(s) => s.stop(),
             Ipv6Stun::Firewalled(s) => s.stop(),
@@ -72,17 +72,17 @@ impl Ipv6Stun {
 }
 
 /// A STUN responder on ::1 that answers every Binding Request with a fixed mapped address.
-struct FirewalledStun {
-    local_addr: SocketAddr,
+pub struct FirewalledStun {
+    pub local_addr: SocketAddr,
     /// The address it reports: ::1 at the port of `_sink`, which never reads.
-    mapped: SocketAddr,
+    pub mapped: SocketAddr,
     _sink: UdpSocket,
     running: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl FirewalledStun {
-    fn start() -> Self {
+    pub fn start() -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         let sink = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).expect("bind the sink on ::1");
         let mapped = sink.local_addr().expect("sink address");
@@ -153,17 +153,17 @@ fn binding_success(transaction_id: &[u8], mapped: SocketAddr) -> Vec<u8> {
 }
 
 /// Two root relays on loopback, both on-chain, with IPv6 `endpoint6` records as asked.
-struct Cluster {
-    relay1: Arc<BingleApiImpl>,
-    relay2: Arc<BingleApiImpl>,
-    app_id: u64,
-    asset_id: u64,
-    creator: algo_ops::AlgoOps,
-    cfg: algo_ops::AlgoChainConfig,
+pub struct Cluster {
+    pub relay1: Arc<BingleApiImpl>,
+    pub relay2: Arc<BingleApiImpl>,
+    pub app_id: u64,
+    pub asset_id: u64,
+    pub creator: algo_ops::AlgoOps,
+    pub cfg: algo_ops::AlgoChainConfig,
 }
 
 impl Cluster {
-    fn stop(&self) {
+    pub fn stop(&self) {
         self.relay1
             .access_unsafe_for_tests(|r: &mut BingleApiImpl| r.stop());
         self.relay2
@@ -218,7 +218,7 @@ fn wait_for_endpoint6_visible(
     })
 }
 
-fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     loop {
         if done() {
@@ -231,7 +231,7 @@ fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-fn start_cluster(with_ipv6: RelaysWithIpv6) -> Cluster {
+pub fn start_cluster(with_ipv6: RelaysWithIpv6) -> Cluster {
     test_util::init_test_logging_with_filter("info,bingle_core::dtls=info");
     test_util::assert_localnet_available();
     let cfg = test_util::localnet_config();
@@ -327,7 +327,7 @@ fn start_ipv4_stun() -> (SimpleStunServer, SimpleStunServer) {
     (start(), start())
 }
 
-fn start_reflecting_ipv6_stun() -> Ipv6Stun {
+pub fn start_reflecting_ipv6_stun() -> Ipv6Stun {
     Ipv6Stun::Reflect(
         SimpleStunServer::start(SimpleStunStartOptions {
             bind_addr: SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
@@ -380,15 +380,15 @@ fn start_client(cluster: &Cluster, stun_servers: Vec<SocketAddr>) -> Arc<BingleA
 
 /// The client's state for both families, read in one go for the assertions and their messages.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct FamilyResults {
-    nat_type: Option<NatType>,
-    ipv6_triangle: Ipv6Triangle,
-    nat_type_v6: NatTypeV6,
-    last_public_addr6: Option<SocketAddr>,
-    ipv6_open_endpoint: Option<SocketAddr>,
+pub struct FamilyResults {
+    pub nat_type: Option<NatType>,
+    pub ipv6_triangle: Ipv6Triangle,
+    pub nat_type_v6: NatTypeV6,
+    pub last_public_addr6: Option<SocketAddr>,
+    pub ipv6_open_endpoint: Option<SocketAddr>,
 }
 
-fn family_results(client: &Arc<BingleApiImpl>) -> FamilyResults {
+pub fn family_results(client: &Arc<BingleApiImpl>) -> FamilyResults {
     client.access_unsafe_for_tests(|c: &mut BingleApiImpl| {
         let e = c.engine_for_tests();
         FamilyResults {
@@ -402,7 +402,7 @@ fn family_results(client: &Arc<BingleApiImpl>) -> FamilyResults {
 }
 
 /// The client's own port: the IPv6 mapped address the reflecting responder reports.
-fn client_port(client: &Arc<BingleApiImpl>) -> u16 {
+pub fn client_port(client: &Arc<BingleApiImpl>) -> u16 {
     client
         .access_unsafe_for_tests(|c: &mut BingleApiImpl| c.engine_mux_for_tests())
         .expect("client mux")
@@ -430,7 +430,7 @@ fn wait_for_ipv4_full_cone(client: &Arc<BingleApiImpl>) {
 
 /// How long an IPv6 test can take to be decided: the relay answers `TRIANGLE_TEST_1_DELAY` after
 /// test 2, and the client then waits `IPV6_TRIANGLE_TEST3_GRACE` for test 3, plus margin.
-fn ipv6_decision_window() -> Duration {
+pub fn ipv6_decision_window() -> Duration {
     TRIANGLE_TEST_1_DELAY + IPV6_TRIANGLE_TEST3_GRACE + Duration::from_secs(20)
 }
 
