@@ -20,9 +20,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Decides whether the link loses a packet.
-type DropRule = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+pub type DropRule = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
 
-fn lose_nothing() -> DropRule {
+pub fn lose_nothing() -> DropRule {
     Arc::new(|_| false)
 }
 
@@ -70,11 +70,11 @@ fn forward_to(peer: TransportSlot, from: SocketAddr, drop: DropRule) -> SendHook
 }
 
 /// A sender and a receiver transport joined by lossy mock DTLS layers.
-struct Link {
-    sender: Arc<DtlsReliablePacketTransport>,
-    receiver: Arc<DtlsReliablePacketTransport>,
-    sender_addr: SocketAddr,
-    receiver_addr: SocketAddr,
+pub struct Link {
+    pub sender: Arc<DtlsReliablePacketTransport>,
+    pub receiver: Arc<DtlsReliablePacketTransport>,
+    pub sender_addr: SocketAddr,
+    pub receiver_addr: SocketAddr,
     sent_by_sender: CapturedPackets,
     sent_by_receiver: CapturedPackets,
     forgotten_by_sender: Arc<Mutex<Vec<SocketAddr>>>,
@@ -82,7 +82,7 @@ struct Link {
 }
 
 impl Link {
-    fn new(mtu: usize, sender_loses: DropRule, receiver_loses: DropRule) -> Self {
+    pub fn new(mtu: usize, sender_loses: DropRule, receiver_loses: DropRule) -> Self {
         let sender_addr: SocketAddr = "127.0.0.1:7201".parse().expect("valid socket address");
         let receiver_addr: SocketAddr = "127.0.0.1:7202".parse().expect("valid socket address");
         let sender_slot: TransportSlot = Arc::new(Mutex::new(Weak::new()));
@@ -136,16 +136,21 @@ impl Link {
         }
     }
 
-    fn send(&self, block: &[u8]) -> Result<(), String> {
+    pub fn send(&self, block: &[u8]) -> Result<(), String> {
         self.sender
             .send(&NetworkEndpoint::new_direct(self.receiver_addr), block)
     }
 
-    fn delivered(&self) -> Vec<Vec<u8>> {
+    pub fn delivered(&self) -> Vec<Vec<u8>> {
         self.delivered.lock().expect("delivered lock").clone()
     }
 
-    fn sender_packets(&self) -> Vec<Vec<u8>> {
+    /// Forget the packets the sender has sent so far.
+    pub fn clear_sender_packets(&self) {
+        self.sent_by_sender.lock().expect("sent lock").clear();
+    }
+
+    pub fn sender_packets(&self) -> Vec<Vec<u8>> {
         self.sent_by_sender
             .lock()
             .expect("sent lock")
@@ -155,7 +160,7 @@ impl Link {
     }
 }
 
-fn data_frag_count(packets: &[Vec<u8>]) -> usize {
+pub fn data_frag_count(packets: &[Vec<u8>]) -> usize {
     packets
         .iter()
         .filter(|p| matches!(parse(p), Some(Frame::DataFrag { .. })))
@@ -345,7 +350,7 @@ pub fn a_fragment_claiming_more_than_packet_max_is_dropped_without_reply() {
     assert!(link.delivered().is_empty());
 }
 
-fn accept_any_peer(_cert: &[u8], _ca: &[u8]) -> bingle_core::dtls::Result<String> {
+pub fn accept_any_peer(_cert: &[u8], _ca: &[u8]) -> bingle_core::dtls::Result<String> {
     Ok("TEST-ISSUER".to_string())
 }
 

@@ -23,20 +23,17 @@ Constants:
 
 ## Implementation status
 
-Implemented (issue #518, first release):
+Implemented (issue #518):
 
 - `DATA_SINGLE` framing for blocks that fit in one packet (`block.len() <= mtu - 4`), with `ACK_COMPLETE` and retry on the `2s`/`4s`/`8s` schedule, each retry on a fresh DTLS session.
 - Duplicate suppression by `(peer, session generation, tx_id)` for both single and fragmented blocks.
 - `DATA_FRAG` send path (§5.3): fragments of `mtu - 12` bytes, a 64-fragment in-flight window, retransmission of unacknowledged fragments on timeout, failure after the third consecutive timeout.
 - `ACK_WINDOW` generation (§6.3, §7.2) and processing.
 - Fragment reassembly with consistency checks, per-fragment allocation, a 30 s timeout and per-peer and global byte budgets (§6.4).
+- **Sending `mtu` of 1,188 bytes** (`FRPT_MTU`, from 0.4.0), so every datagram fits the 1,232 bytes that always cross an IPv6 path, relayed ones included. The arithmetic is next to the constant in `packet_transport/mod.rs`: TURN ChannelData (4 bytes and up to 3 of padding) and a DTLS 1.2 AES-GCM record (13-byte header, 8-byte explicit nonce, 16-byte tag). Before 0.4.0 it was 1,492 (`LEGACY_FRPT_MTU`).
+- **Legacy fallback:** a peer that predates `DATA_FRAG` (before bingle_rust #524) drops it without acknowledgement. When no fragment of a block that fits one legacy packet (`block.len() <= 1,488`) is acknowledged by the first timeout, the block is resent once as `DATA_SINGLE`. If that is acknowledged, the peer is remembered, and later blocks up to 1,488 bytes go to it as `DATA_SINGLE` directly. The memory is cleared for a peer when it opens a new DTLS session to this node (it may have restarted on a newer release), and for all peers on a network change. Larger blocks are fragmented to every peer, and fail to a legacy one as before.
 
-First-release sending policy: a block that fits one packet always goes as `DATA_SINGLE`. Only a block larger than `mtu - 4` is fragmented. Receivers that predate `DATA_FRAG` drop it without acknowledgement, but they could not receive such a block before either, so mixed versions do not regress. Roll relays first, then the app.
-
-Not yet implemented (second release of issue #518):
-
-- Lowering the sending `mtu` to about 1,200 so every packet fits the 1,232-byte IPv6 minimum path.
-- The legacy fallback: resend a fragmented block that would fit one legacy packet as `DATA_SINGLE` when no `ACK_WINDOW` arrives within the first timeout, and remember that peer as legacy for the session.
+Rollout: the first release (0.3.43) sent `DATA_FRAG` only for blocks that could not go in one packet at all, so receivers that predate it saw no change. From 0.4.0 the smaller `mtu` fragments blocks between 1,185 and 1,488 bytes too, and the legacy fallback keeps those reaching older peers.
 
 ---
 
@@ -404,4 +401,4 @@ Decision:
 - [x] Implement fragment out-of-order reassembly.
 - [x] Implement selective ACK (`ACK_WINDOW`) + retransmit for fragmented transfers.
 - [x] Add explicit `PACKET_MAX` boundary coverage.
-- [ ] Lower the sending `mtu` to fit IPv6 and add the legacy `DATA_SINGLE` fallback (issue #518, second release).
+- [x] Lower the sending `mtu` to fit IPv6 and add the legacy `DATA_SINGLE` fallback (issue #518, second release).

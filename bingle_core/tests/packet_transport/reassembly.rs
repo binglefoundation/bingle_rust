@@ -9,7 +9,7 @@ use bingle_core::packet_transport::reassembly::{
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// Fragment payload at the engine's current mtu of 1492 (`mtu - 12`).
+/// Fragment payload at an mtu of 1492, the size before 0.4.0 (`mtu - 12`).
 const FRAG: usize = 1480;
 
 fn peer(port: u16) -> NetworkEndpointKey {

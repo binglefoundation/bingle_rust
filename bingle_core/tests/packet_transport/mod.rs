@@ -6,6 +6,8 @@ pub mod fragmented_send;
 pub mod frame;
 #[path = "frpt_block_sizes.rs"]
 pub mod frpt_block_sizes;
+#[path = "ipv6_mtu.rs"]
+pub mod ipv6_mtu;
 #[path = "reassembly.rs"]
 pub mod reassembly;
 #[path = "send_window.rs"]
