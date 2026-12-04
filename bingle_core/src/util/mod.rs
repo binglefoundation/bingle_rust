@@ -15,6 +15,8 @@ pub mod cli;
 pub mod cli_utils;
 /// Helpers for loading and resolving Bingle configuration (node files, app/asset ids).
 pub mod config_utils;
+/// Generic IP address helpers: address families, per-family values and IPv4-mapped addresses.
+pub mod ip_addr;
 /// The host's own IPv6 addresses, for telling a translated STUN-mapped address from a native one
 /// (issue #498).
 pub mod local_addrs;

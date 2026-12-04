@@ -7,8 +7,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use crate::ddb::canonical_ip;
 use crate::relay::relay_finder::RelayInfo;
+use crate::util::ip_addr::canonical_ip;
 
 /// True if a corner candidate at `candidate` must be skipped because the client has sent to an
 /// endpoint in `exclude`.

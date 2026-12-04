@@ -11,7 +11,7 @@ pub use advert_date::{
     UPSERT_REJECTED_PREFIX, advert_date, advert_date_now, static_record_usable,
 };
 pub use advert_record::{
-    AdvertRecord, InetSocketAddress, canonical_ip, is_advertisable_ipv6, is_emittable_endpoint6,
+    AdvertRecord, InetSocketAddress, is_advertisable_ipv6, is_emittable_endpoint6,
 };
 pub use client::{DdbClient, DdbClientImpl, NullDdbClient};
 

@@ -6,6 +6,8 @@ use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
+use crate::util::ip_addr::canonical_ip;
+
 /// InetSocketAddress as defined in BINGLE_SPEC.md
 /// Hostname/IP and UDP port number.
 ///
@@ -18,20 +20,8 @@ pub struct InetSocketAddress {
     pub port: u16,
 }
 
-/// Reduce an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) to the IPv4 address it carries, so a
-/// dual-stack socket's view of an IPv4 peer and the peer's own IPv4 view compare equal.
-pub fn canonical_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => IpAddr::V6(v6),
-        },
-        IpAddr::V4(_) => ip,
-    }
-}
-
 /// Parse an `InetSocketAddress` host: an IP address, with optional brackets around an IPv6
-/// address. Not canonicalised; see [`canonical_ip`].
+/// address. Not canonicalised; see [`canonical_ip`](crate::util::ip_addr::canonical_ip).
 fn parse_host_ip(host: &str) -> Option<IpAddr> {
     let bare = match host.strip_prefix('[') {
         Some(rest) => rest.strip_suffix(']')?,

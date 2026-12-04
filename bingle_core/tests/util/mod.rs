@@ -69,3 +69,6 @@ pub mod stun_servers;
 
 #[path = "local_addrs.rs"]
 pub mod local_addrs;
+
+#[path = "ip_addr.rs"]
+pub mod ip_addr;
