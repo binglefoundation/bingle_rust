@@ -38,7 +38,6 @@ pub use nat_v6::{Ipv6Triangle, NatTypeV6};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const MINIMUM_MTU: usize = 1492;
 /// How long to suppress sends to a peer that recently failed.
 pub const SEND_FAIL_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -775,7 +774,10 @@ impl Engine {
             relay_init_mutex: Mutex::new(None),
             options: RwLock::new(options.clone()),
             mux: Mutex::new(None),
-            packet_transport: DtlsReliablePacketTransport::new(dtls, MINIMUM_MTU),
+            packet_transport: DtlsReliablePacketTransport::new(
+                dtls,
+                crate::packet_transport::FRPT_MTU,
+            ),
             state: std::sync::atomic::AtomicU8::new(EngineState::StunIdentify as u8),
             relay_state: std::sync::atomic::AtomicU8::new(RelayState::Off as u8),
             last_public_addr4_shared: Arc::new(Mutex::new(None)),
@@ -925,6 +927,11 @@ impl Engine {
     }
 
     /// Test helper: Override retry delays on the packet transport (use short delays in unit tests).
+    /// The largest FRPT packet this node sends (`packet_transport::FRPT_MTU`, issue #518).
+    pub fn packet_transport_mtu(&self) -> usize {
+        self.packet_transport.mtu()
+    }
+
     pub fn set_retry_delays_for_packet_transport(&self, delays: Vec<Duration>) {
         self.packet_transport.set_retry_delays(delays);
     }

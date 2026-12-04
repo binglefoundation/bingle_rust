@@ -16,6 +16,33 @@ use frame::{
 use reassembly::{FragOutcome, Reassembler, ReassemblyLimits};
 use send_window::SendWindow;
 
+/// The largest FRPT packet (header and payload) this node sends: every UDP datagram then fits the
+/// 1,232 bytes that always cross an IPv6 path (issue #518). IPv6 routers never fragment, and the
+/// IPv6 minimum MTU of 1,280 bytes less 40 bytes of IPv6 header and 8 of UDP header leaves 1,232.
+///
+/// The largest datagram is a relayed one: TURN ChannelData around a DTLS 1.2 record around the
+/// FRPT packet. Every DTLS server here offers only AEAD suites (the Mozilla intermediate list), and
+/// AES-GCM is the largest of them:
+///
+/// | Layer | Bytes |
+/// |---|---:|
+/// | UDP payload budget | 1,232 |
+/// | TURN ChannelData header | −4 |
+/// | ChannelData padding to 4 bytes (worst case) | −3 |
+/// | DTLS 1.2 record header | −13 |
+/// | AES-GCM explicit nonce | −8 |
+/// | AES-GCM tag | −16 |
+/// | **FRPT packet** | **1,188** |
+///
+/// ChaCha20-Poly1305 has no explicit nonce, so its packets are 8 bytes smaller. A direct
+/// (unrelayed) datagram is the DTLS record alone, at most 1,225 bytes.
+pub const FRPT_MTU: usize = 1188;
+
+/// The FRPT packet size before 0.4.0 (issue #518). A peer that predates `DATA_FRAG` (bingle_rust
+/// #524) reads blocks only as one `DATA_SINGLE` of at most this size, so a block that fits it is
+/// sent that way to such a peer (see `DtlsReliablePacketTransport::send`).
+pub const LEGACY_FRPT_MTU: usize = 1492;
+
 const DEFAULT_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(4),
@@ -86,6 +113,10 @@ pub struct DtlsReliablePacketTransport {
     reassembly: Arc<Mutex<Reassembler>>,
     // Largest block passed to send so far, for the size diagnostics (issue #518).
     largest_block_sent: AtomicUsize,
+    // Peers that didn't acknowledge a DATA_FRAG but did the same block as DATA_SINGLE: they
+    // predate DATA_FRAG (issue #518). Cleared for a peer when it opens a new session to us (it
+    // may have restarted on a newer release), and for all on a network change.
+    legacy_peers: Arc<Mutex<HashSet<NetworkEndpointKey>>>,
     // Engine-level observer for fresh outbound DTLS sessions (issue #50). Set via
     // set_new_outbound_session_observer; invoked from the DTLS outbound-session hook.
     on_new_outbound_session: Arc<Mutex<Option<NewOutboundSessionObserver>>>,
@@ -110,6 +141,7 @@ struct SessionState {
     pending_frag_sends: Arc<Mutex<HashMap<AckKey, FragWaiter>>>,
     delivered_blocks: Arc<Mutex<HashSet<DeliveredKey>>>,
     reassembly: Arc<Mutex<Reassembler>>,
+    legacy_peers: Arc<Mutex<HashSet<NetworkEndpointKey>>>,
 }
 
 impl DtlsReliablePacketTransport {
@@ -126,6 +158,7 @@ impl DtlsReliablePacketTransport {
             delivered_blocks: Arc::new(Mutex::new(HashSet::new())),
             reassembly: Arc::new(Mutex::new(Reassembler::new(ReassemblyLimits::standard()))),
             largest_block_sent: AtomicUsize::new(0),
+            legacy_peers: Arc::new(Mutex::new(HashSet::new())),
             on_new_outbound_session: Arc::new(Mutex::new(None)),
         };
 
@@ -261,7 +294,57 @@ impl DtlsReliablePacketTransport {
             pending_frag_sends: self.pending_frag_sends.clone(),
             delivered_blocks: self.delivered_blocks.clone(),
             reassembly: self.reassembly.clone(),
+            legacy_peers: self.legacy_peers.clone(),
         }
+    }
+
+    /// Whether `to` is remembered as predating `DATA_FRAG` (issue #518).
+    pub fn is_legacy_peer(&self, to: &NetworkEndpoint) -> bool {
+        let Some(key) = to.get_key() else {
+            return false;
+        };
+        match self.legacy_peers.lock() {
+            Ok(g) => g.contains(&key),
+            Err(_) => {
+                tracing::error!("[DtlsReliablePacketTransport] legacy_peers lock poisoned");
+                false
+            }
+        }
+    }
+
+    fn remember_legacy_peer(&self, to: &NetworkEndpoint) {
+        let Some(key) = to.get_key() else {
+            return;
+        };
+        match self.legacy_peers.lock() {
+            Ok(mut g) => {
+                if g.insert(key) {
+                    tracing::info!(
+                        "[DtlsReliablePacketTransport::send] {} doesn't read DATA_FRAG; sending it blocks up to {} bytes as DATA_SINGLE",
+                        to,
+                        LEGACY_FRPT_MTU - FRPT_HEADER_LEN
+                    );
+                }
+            }
+            Err(_) => tracing::error!(
+                "[DtlsReliablePacketTransport] legacy_peers lock poisoned; {} not remembered",
+                to
+            ),
+        }
+    }
+
+    /// Forget which peers predate `DATA_FRAG`, as on a network change, when their addresses may
+    /// mean different peers (issue #518).
+    pub fn forget_legacy_peers(&self) {
+        match self.legacy_peers.lock() {
+            Ok(mut g) => g.clear(),
+            Err(_) => tracing::error!("[DtlsReliablePacketTransport] legacy_peers lock poisoned"),
+        }
+    }
+
+    /// Whether `block` fits one packet for a peer that predates `DATA_FRAG`.
+    fn fits_legacy_packet(block: &[u8]) -> bool {
+        block.len() + FRPT_HEADER_LEN <= LEGACY_FRPT_MTU
     }
 
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
@@ -331,6 +414,7 @@ impl DtlsReliablePacketTransport {
             pending_frag_sends,
             delivered_blocks,
             reassembly,
+            legacy_peers,
         } = session;
         let endpoint_key = Self::endpoint_key(endpoint, "handle_new_dtls_session")?;
 
@@ -384,6 +468,11 @@ impl DtlsReliablePacketTransport {
                 )
             })?;
             delivered.retain(|(key, _, _)| key != &endpoint_key);
+        }
+
+        // The peer may have restarted on a release that reads DATA_FRAG.
+        if let Ok(mut legacy) = legacy_peers.lock() {
+            legacy.remove(&endpoint_key);
         }
 
         tracing::debug!(
@@ -983,11 +1072,26 @@ impl DtlsReliablePacketTransport {
             block_len,
             frag_payload,
         };
-        let result = self.run_fragmented_send(to, &fragments, &waiter);
+        let legacy_fallback = Self::fits_legacy_packet(block);
+        let result = self.run_fragmented_send(to, &fragments, &waiter, legacy_fallback);
         self.clear_pending_frag_send(&ack_key);
 
         match result {
             Ok(()) => Ok(()),
+            Err(FragSendError::NothingAcknowledged) => {
+                // Issue #518: a peer that predates DATA_FRAG drops it without acknowledging. The
+                // block fits one legacy packet, so send it once as DATA_SINGLE, and remember the
+                // peer if that is acknowledged.
+                tracing::info!(
+                    "[DtlsReliablePacketTransport::send] no acknowledgement of DATA_FRAG tx_id={} from {}; resending the {} byte block as DATA_SINGLE",
+                    tx_id,
+                    to,
+                    block.len()
+                );
+                self.send_single(to, block)?;
+                self.remember_legacy_peer(to);
+                Ok(())
+            }
             Err(FragSendError::Timeout { timeouts }) => {
                 // As for DATA_SINGLE (issue #46): the next send starts with a fresh handshake.
                 self.dtls.forget_peer(to);
@@ -1011,6 +1115,7 @@ impl DtlsReliablePacketTransport {
         to: &NetworkEndpoint,
         fragments: &FragmentedBlock<'_>,
         waiter: &FragWaiter,
+        legacy_fallback: bool,
     ) -> Result<(), FragSendError> {
         let delays = self.retry_delays();
         let Some(first_delay) = delays.first().copied() else {
@@ -1078,6 +1183,11 @@ impl DtlsReliablePacketTransport {
                 fragments.frag_count,
                 timeouts
             );
+            if legacy_fallback && !window.any_ack() {
+                // Nothing at all was acknowledged by the first timeout: the peer may predate
+                // DATA_FRAG (issue #518). The caller resends the block as DATA_SINGLE.
+                return Err(FragSendError::NothingAcknowledged);
+            }
             if timeouts >= delays.len() {
                 return Err(FragSendError::Timeout { timeouts });
             }
@@ -1124,7 +1234,11 @@ impl FragmentedBlock<'_> {
 }
 
 enum FragSendError {
-    Timeout { timeouts: usize },
+    Timeout {
+        timeouts: usize,
+    },
+    /// No fragment of a block that fits one legacy packet was acknowledged by the first timeout.
+    NothingAcknowledged,
     Other(String),
 }
 
@@ -1151,10 +1265,12 @@ impl PacketTransport for DtlsReliablePacketTransport {
             to
         );
 
-        // First release of multi-packet blocks (issue #518): anything that fits one packet still
-        // goes as DATA_SINGLE, so receivers that predate DATA_FRAG see no change. Only blocks that
-        // could not be sent at all before are fragmented.
-        if block.len() + FRPT_HEADER_LEN <= self.mtu {
+        // Issue #518: a block that fits one packet goes as DATA_SINGLE, and a bigger one as
+        // DATA_FRAG. A peer that predates DATA_FRAG gets a block up to the legacy packet size as
+        // DATA_SINGLE, which it reads; `send_fragmented` finds such peers.
+        if block.len() + FRPT_HEADER_LEN <= self.mtu
+            || (Self::fits_legacy_packet(block) && self.is_legacy_peer(to))
+        {
             self.send_single(to, block)
         } else {
             self.send_fragmented(to, block)

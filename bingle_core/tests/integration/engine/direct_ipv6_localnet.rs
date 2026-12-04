@@ -17,7 +17,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use bingle_core::api::bingle_api::{BingleApi, NetworkEndpoint, OnMessageHandler, StartOptions};
@@ -48,7 +48,8 @@ enum V6 {
 struct Client {
     api: Arc<BingleApiImpl>,
     stun6: Ipv6Stun,
-    received: Arc<AtomicBool>,
+    /// The text of every message that reached this client.
+    received: Arc<Mutex<Vec<String>>>,
 }
 
 impl Client {
@@ -123,11 +124,18 @@ fn start_client(
     // A `::1` endpoint6 may be published, and a peer's connected to.
     api.engine_for_tests()
         .set_allow_loopback_endpoint6_for_tests(true);
-    let received = Arc::new(AtomicBool::new(false));
-    let flag = received.clone();
+    let received: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = received.clone();
     let on_message: Arc<OnMessageHandler> = Arc::new(move |_sender, _handle, message| {
-        tracing::info!("[Test] received {}", message);
-        flag.store(true, Ordering::SeqCst);
+        let text = message
+            .get("text")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .to_string();
+        tracing::info!("[Test] received {} bytes of text", text.len());
+        if let Ok(mut r) = sink.lock() {
+            r.push(text);
+        }
     });
     api.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.set_on_message(Some(on_message)));
     api.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.start(&opts))
@@ -201,20 +209,32 @@ fn relay_channels(cluster: &Cluster) -> usize {
         .sum()
 }
 
+fn received(client: &Client) -> Vec<String> {
+    client
+        .received
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default()
+}
+
 /// Send from `from` to `to` and wait for it to arrive.
 fn send_and_wait(from: &Client, to: &Client) {
+    send_text_and_wait(from, to, "hello over IPv6");
+}
+
+/// Send `text` from `from` to `to` and wait for it to arrive.
+fn send_text_and_wait(from: &Client, to: &Client, text: &str) {
     let to_id = to.id();
+    let before = received(to).len();
     let sent = from
         .api
         .access_unsafe_for_tests(|c: &mut BingleApiImpl| {
-            c.send_message_to_id(&to_id, json!({ "text": "hello over IPv6" }), None)
+            c.send_message_to_id(&to_id, json!({ "text": text }), None)
         })
         .expect("send_message_to_id");
     assert!(sent, "send_message_to_id returned false");
     assert!(
-        wait_until(Duration::from_secs(60), || to
-            .received
-            .load(Ordering::SeqCst)),
+        wait_until(Duration::from_secs(60), || received(to).len() > before),
         "the message did not arrive"
     );
 }
@@ -358,6 +378,15 @@ pub fn a_firewalled_receiver_is_reached_through_its_relay() {
         None,
         "no direct attempt"
     );
+
+    // Issue #518: a block bigger than one packet crosses the relay as DATA_FRAG in TURN
+    // ChannelData, and arrives once.
+    let long = "x".repeat(4 * bingle_core::packet_transport::FRPT_MTU);
+    send_text_and_wait(&t.sender, &t.receiver, &long);
+    std::thread::sleep(Duration::from_secs(2));
+    let got = received(&t.receiver);
+    assert_eq!(got.len(), 2, "each message delivered once");
+    assert_eq!(got[1], long, "the long message arrived intact");
 
     t.stop();
 }

@@ -59,6 +59,7 @@ impl Engine {
             Ok(mut g) => g.clear(),
             Err(_) => tracing::error!("[Engine] endpoint_status lock poisoned; not cleared"),
         }
+        self.packet_transport.forget_legacy_peers();
     }
 
     /// The connect deadline for a direct IPv6 attempt that has a fallback.

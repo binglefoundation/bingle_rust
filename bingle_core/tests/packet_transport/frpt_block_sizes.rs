@@ -22,12 +22,13 @@ use bingle_core::messages::types::{
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::Value as JsonValue;
 
-/// FRPT header length in bytes (packet type + flags + transaction id).
-const FRPT_HEADER_LEN: usize = 4;
-/// Current single-packet capacity: 1492-byte packet minus the header.
-const SINGLE_PACKET_BLOCK_CAPACITY: usize = 1492 - FRPT_HEADER_LEN;
-/// Proposed conservative packet budget the measurements are compared against.
-const CONSERVATIVE_PACKET_BUDGET: usize = 1180;
+use bingle_core::packet_transport::frame::FRPT_HEADER_LEN;
+use bingle_core::packet_transport::{FRPT_MTU, LEGACY_FRPT_MTU};
+
+/// Single-packet block capacity at the IPv6-safe packet size (from 0.4.0).
+const SINGLE_PACKET_BLOCK_CAPACITY: usize = FRPT_MTU - FRPT_HEADER_LEN;
+/// Single-packet block capacity before 0.4.0, for a peer that predates DATA_FRAG.
+const LEGACY_BLOCK_CAPACITY: usize = LEGACY_FRPT_MTU - FRPT_HEADER_LEN;
 /// Number of relays in the realistic relay set.
 const RELAY_COUNT: usize = 20;
 
@@ -301,19 +302,15 @@ fn frpt_block_sizes_of_largest_realistic_payloads() {
     println!();
     println!(
         "{:<48} | {:>11} | {:>12} | over {}?",
-        "name", "block bytes", "packet bytes", CONSERVATIVE_PACKET_BUDGET
+        "name", "block bytes", "packet bytes", FRPT_MTU
     );
     println!("{}", "-".repeat(96));
     for (name, bytes) in &measured {
         let block = bytes.len();
         let packet = block + FRPT_HEADER_LEN;
-        let over_budget = if packet > CONSERVATIVE_PACKET_BUDGET {
-            "YES"
-        } else {
-            "no"
-        };
-        let over_capacity = if block > SINGLE_PACKET_BLOCK_CAPACITY {
-            "   <<< EXCEEDS CURRENT SINGLE-PACKET CAPACITY (1488-byte block)"
+        let over_budget = if packet > FRPT_MTU { "YES" } else { "no" };
+        let over_capacity = if block > LEGACY_BLOCK_CAPACITY {
+            "   <<< EXCEEDS THE LEGACY SINGLE-PACKET CAPACITY"
         } else {
             ""
         };
@@ -321,7 +318,8 @@ fn frpt_block_sizes_of_largest_realistic_payloads() {
         assert!(block > 0, "{name} encodes to a non-empty block");
     }
 
-    // control payloads that fit today must keep fitting: they cannot be fragmented yet
+    // Control payloads must fit one packet: then they never need fragmenting, nor the legacy
+    // fallback's extra round trip to an older peer.
     for (name, bytes) in &measured {
         let is_text = name.starts_with("PlainText");
         let is_worst_case_variant = name.contains("relays") || name.contains("signed votes");
