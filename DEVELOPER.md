@@ -555,6 +555,21 @@ email address runs next to a relay, as its own stack in the relay's cluster:
 [SUPPORT_EMAIL.md](SUPPORT_EMAIL.md#deploying-on-aws) for the first deploy, which imports the
 account, and for redeploying.
 
+### A TestNet test peer on an Open IPv6 network (`aws/test_peer.sh`)
+
+Some checks need a peer whose network lets unsolicited UDP in on any port, so that the IPv6 triangle test succeeds (`Open`): the #587 and #501 checks in `POST_RELEASE_CHECKS.md`. Home routers usually filter inbound IPv6, and some (Starlink's, for one) can't be changed. `aws/test_peer.sh` creates a temporary EC2 instance for this in the TestNet account, from `aws/test_peer.yaml`:
+
+- its own dual-stack VPC, with a public IPv4 and a public IPv6 address;
+- a security group that allows inbound UDP on ports 1024 to 65535, over IPv4 and IPv6, and no other inbound traffic;
+- no SSH: the shell is a Session Manager (SSM) session, so the AWS CLI's Session Manager plugin is needed;
+- `bingle_cli` runs from the `bingle-relay` image already in ECR, with host networking, so it sees the instance's own addresses.
+
+Run it after `source ~/.config/bingle/bingle_env.sh testnet`. It refuses any other network.
+
+1. Create it: `aws/test_peer.sh up`
+2. Open a shell: `aws/test_peer.sh shell`. It prints two commands to paste there: one pulls the image (the newest tag, or `--tag x.y.z`), and one prompts for a TestNet account's passphrase and starts `bingle_cli chat` with `--ipv6-triangle-test`. The passphrase is typed into the session and isn't stored.
+3. Delete it when the check is done: `aws/test_peer.sh down`. It costs a few cents an hour while it runs.
+
 ### Monitoring
 
 Logs are available in CloudWatch Logs under the group `/bingle/relay`. A dashboard named `<stack-name>-Dashboard` is also created in CloudWatch.

@@ -1,0 +1,169 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Bingle TestNet test peer: a temporary EC2 instance on an Open IPv6 network, for checks that need an Open peer (#501, #587). Create and delete it with aws/test_peer.sh.'
+
+# An Open network: the instance has a public IPv4 and a public IPv6 address, and inbound UDP on
+# every unprivileged port is allowed, so a peer reaches the engine's ephemeral port directly and the
+# IPv6 triangle test can succeed. There is no SSH: aws/test_peer.sh opens a shell over SSM Session
+# Manager. Nothing is stored on the instance; an account's passphrase is typed into the session.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: 't4g.small'
+    Description: 'An arm64 (Graviton) type, to match the bingle-relay image'
+  LatestAL2023AMI:
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64'
+  CostTag:
+    Type: String
+    Default: 'bingle_dev'
+    Description: 'Cost allocation tag'
+
+Resources:
+  # Dual stack, as in relay_stack.yaml (#502): an Amazon-provided /56 on the VPC, a /64 on the
+  # subnet, and IPv4 and IPv6 default routes through the internet gateway.
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: '10.42.0.0/16'
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc'
+        - Key: cost
+          Value: !Ref CostTag
+
+  VPCIpv6CidrBlock:
+    Type: AWS::EC2::VPCCidrBlock
+    Properties:
+      VpcId: !Ref VPC
+      AmazonProvidedIpv6CidrBlock: true
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: cost
+          Value: !Ref CostTag
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    DependsOn: VPCIpv6CidrBlock
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: '10.42.1.0/24'
+      Ipv6CidrBlock: !Select [ 0, !Cidr [ !Select [ 0, !GetAtt VPC.Ipv6CidrBlocks ], 1, 64 ] ]
+      AssignIpv6AddressOnCreation: true
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [ 0, !GetAZs '' ]
+      Tags:
+        - Key: cost
+          Value: !Ref CostTag
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: '0.0.0.0/0'
+      GatewayId: !Ref InternetGateway
+
+  DefaultRouteIpv6:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationIpv6CidrBlock: '::/0'
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  PeerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'Bingle test peer: inbound UDP open, no other inbound'
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: udp
+          FromPort: 1024
+          ToPort: 65535
+          CidrIp: '0.0.0.0/0'
+        - IpProtocol: udp
+          FromPort: 1024
+          ToPort: 65535
+          CidrIpv6: '::/0'
+      # A security group's default egress rule is IPv4 only; setting egress replaces
+      # that default, so the IPv4 rule is restated next to the IPv6 one.
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: '0.0.0.0/0'
+        - IpProtocol: '-1'
+          CidrIpv6: '::/0'
+      Tags:
+        - Key: cost
+          Value: !Ref CostTag
+
+  # Session Manager for the shell, and read access to ECR for the bingle-relay image.
+  PeerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: 'sts:AssumeRole'
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+
+  PeerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [ !Ref PeerRole ]
+
+  PeerInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: [ DefaultRoute, DefaultRouteIpv6 ]
+    Properties:
+      ImageId: !Ref LatestAL2023AMI
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref PeerInstanceProfile
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [ !Ref PeerSecurityGroup ]
+      MetadataOptions:
+        HttpTokens: required
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -eux
+          dnf install -y docker
+          systemctl enable --now docker
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}'
+        - Key: cost
+          Value: !Ref CostTag
+
+Outputs:
+  InstanceId:
+    Value: !Ref PeerInstance
+  PublicIp:
+    Value: !GetAtt PeerInstance.PublicIp
