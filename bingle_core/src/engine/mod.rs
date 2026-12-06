@@ -1434,14 +1434,12 @@ impl Engine {
     /// The destination is recorded as seen before the send, whatever its outcome (#347); if this
     /// is the first interaction with the peer, a connection entry is created on successful send.
     pub fn send_to_peer(&self, to: &NetworkEndpoint, data: &[u8]) -> Result<(), SendToPeerError> {
-        match std::str::from_utf8(data) {
-            Ok(s) => tracing::info!("[Engine::send_to_peer] to={} data={}", to, s),
-            Err(_) => tracing::info!(
-                "[Engine::send_to_peer] to={} data=<{} bytes>",
-                to,
-                data.len()
-            ),
-        }
+        // The payload may be a message the user wrote: log its kind and size only (#558).
+        tracing::info!(
+            "[Engine::send_to_peer] to={} data={}",
+            to,
+            crate::messages::LogPayload(data)
+        );
         // Guard: reject incomplete relay endpoints (missing channel); fully-configured
         // relay endpoints (with channel+address) are handled by the TURN layer in DTLS.
         if to.is_relay() && to.relay_channel().is_none() {
@@ -1862,7 +1860,10 @@ impl Engine {
                     // Try JSON parse to extract request/response tags and fulfill waiters
                     if let Ok(s) = std::str::from_utf8(data)
                         && let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
-                            tracing::info!("[Engine::install_dtls_handler][cb] checking for request/response tags in {}", v);
+                            tracing::info!(
+                                "[Engine::install_dtls_handler][cb] checking for request/response tags in {}",
+                                crate::messages::LogMessage(&v)
+                            );
                             // Expose request tag (if present). Handlers will echo it back as responseTag.
                             if let Some(tag) = v.get("tag").and_then(|vv| vv.as_str()) {
                                 router_arc.set_last_response_tag(Some(tag.to_string()));

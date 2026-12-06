@@ -685,3 +685,82 @@ pub fn unauthenticated_packet_does_not_set_endpoint_status() {
         "endpoint_status should not be updated for unauthenticated sender"
     );
 }
+
+// --- Log privacy: the payload a user wrote never reaches the engine's log lines ---
+
+/// A chat message whose user-written fields all carry this word.
+const PRIVATE: &str = "xyzzy";
+const PRIVATE_MESSAGE: &[u8] = br#"{"sent_time":5,"signature":"xyzzy sig","text":"xyzzy plain"}"#;
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Everything `f` logs on this thread, at every level.
+fn logged(f: impl FnOnce()) -> String {
+    let logs = LogCapture::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    let bytes = logs.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn sending_a_message_logs_no_user_content() {
+    let engine = make_engine_with_succeeding_dtls();
+    let endpoint = NetworkEndpoint::new_direct("127.0.0.1:9030".parse().unwrap());
+
+    let output = logged(|| {
+        let _ = engine.send_to_peer(&endpoint, PRIVATE_MESSAGE);
+    });
+
+    assert!(
+        output.contains("[Engine::send_to_peer]"),
+        "nothing captured"
+    );
+    assert!(
+        output.contains("PlainText"),
+        "the kind should stay visible: {output}"
+    );
+    assert!(!output.contains(PRIVATE), "logged as {output}");
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn receiving_a_message_logs_no_user_content() {
+    let (_engine, handler, router) = build_engine_with_auth();
+    let from = NetworkEndpoint::new_direct("127.0.0.1:9031".parse().unwrap());
+
+    let output = logged(|| {
+        simulate_packet_arrival(&handler, router, &from, "SENDER.", PRIVATE_MESSAGE);
+    });
+
+    assert!(
+        output.contains("checking for request/response tags"),
+        "nothing captured"
+    );
+    assert!(!output.contains(PRIVATE), "logged as {output}");
+}
+
+#[test]
+pub fn a_payload_that_is_not_json_shows_only_its_size() {
+    use bingle_core::util::logging::LogPayload;
+    assert_eq!(LogPayload(b"xyzzy raw").to_string(), "<9 bytes>");
+    assert_eq!(format!("{:?}", LogPayload(&[0xff, 0xfe])), "<2 bytes>");
+    assert!(!LogPayload(PRIVATE_MESSAGE).to_string().contains(PRIVATE));
+}

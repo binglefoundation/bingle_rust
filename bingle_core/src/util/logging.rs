@@ -1,4 +1,4 @@
-pub use crate::messages::log_message::LogMessage;
+pub use crate::messages::log_message::{LogMessage, LogPayload};
 
 use std::fmt;
 use std::sync::OnceLock;

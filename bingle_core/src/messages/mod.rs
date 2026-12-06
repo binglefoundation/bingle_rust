@@ -6,7 +6,7 @@ pub mod router;
 pub mod types;
 
 pub use handlers::*;
-pub use log_message::LogMessage;
+pub use log_message::{LogMessage, LogPayload};
 pub use marshal::*;
 #[cfg(feature = "test-hooks")]
 pub use relay_ping_handler::*;
