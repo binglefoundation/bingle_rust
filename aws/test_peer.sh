@@ -63,9 +63,16 @@ print_addresses() {
   aws ec2 describe-instances --region "$REGION" --instance-ids "$id" --query 'Reservations[0].Instances[0].{state:State.Name,ipv4:PublicIpAddress,ipv6:NetworkInterfaces[0].Ipv6Addresses[0].Ipv6Address}' --output table
 }
 
-# The newest tag in the image repository, when --tag isn't given.
+# The newest image's version tag (x.y.z-commit), when --tag isn't given. The CLI applies --query to
+# each page of results separately, so every image is listed and sorted here instead; and `latest`
+# is skipped, as it names the image only by when it was pushed.
 latest_tag() {
-  aws ecr describe-images --region "$REGION" --repository-name "$REPO_NAME" --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text
+  aws ecr describe-images --region "$REGION" --repository-name "$REPO_NAME" --query 'imageDetails[].[imagePushedAt,join(`,`,imageTags||[`none`])]' --output text | pick_version_tag
+}
+
+# Reads "<pushed at><TAB><tag,tag,...>" lines and prints the first version tag of the newest one.
+pick_version_tag() {
+  sort | tr ',\t' '\n\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1
 }
 
 check_network
@@ -89,6 +96,7 @@ case "$CMD" in
     [[ -n "$id" && "$id" != "None" ]] || die "no test peer in $REGION; run: aws/test_peer.sh up"
     command -v session-manager-plugin >/dev/null || die "the AWS CLI Session Manager plugin is not installed"
     [[ -n "$TAG" ]] || TAG=$(latest_tag)
+    [[ -n "$TAG" ]] || die "no version tag in $REPO_NAME; pass --tag"
     image="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPO_NAME}:${TAG}"
     cat <<EOF
 On the peer, pull the image, then start bingle_cli. Each command is one line.
