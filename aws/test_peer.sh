@@ -99,14 +99,23 @@ case "$CMD" in
     [[ -n "$TAG" ]] || die "no version tag in $REPO_NAME; pass --tag"
     image="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPO_NAME}:${TAG}"
     cat <<EOF
-On the peer, pull the image, then start bingle_cli. Each command is one line.
+On the peer, paste these one at a time. Each is one line. Fill in the account's own handle and the
+other side's handle: without a state file, chat needs --handle.
 
+1. Pull the image:
   aws ecr get-login-password --region ${REGION} | sudo docker login --username AWS --password-stdin ${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com && sudo docker pull ${image}
 
-  read -rsp 'Passphrase: ' P && echo && sudo docker run --rm -it --network host --entrypoint /app/bingle_cli ${image} chat --node-file /app/nodely_staging_testnet_node.json --passphrase "\$P" --to <other handle> --ipv6-triangle-test --info
+2. Start the chat in the background, so it outlives this session (it asks for the passphrase):
+  sudo docker rm -f peer 2>/dev/null; read -rsp 'Passphrase: ' P && echo && sudo docker run -dit --name peer --network host --entrypoint /app/bingle_cli ${image} chat --handle <this handle> --node-file /app/nodely_staging_testnet_node.json --passphrase "\$P" --to <other handle> --ipv6-triangle-test --info; unset P
+
+3. Watch the lines that matter (Ctrl-C stops watching; the chat keeps running):
+  sudo docker logs -f peer 2>&1 | grep -E --line-buffered 'IPv6 triangle|endpoint6|direct IPv6|Connected|delivered'
+
+4. To send, attach and type a line: sudo docker attach peer
+   Session Manager may not pass Docker's detach keys (Ctrl-P Ctrl-Q); Ctrl-C there ends the chat.
 
 Host networking gives bingle_cli the instance's own addresses, so its IPv6 triangle test should
-succeed. Type 'exit' to leave the shell.
+succeed. Type 'exit' to leave the shell; run aws/test_peer.sh down when the check is done.
 EOF
     aws ssm start-session --region "$REGION" --target "$id"
     ;;

@@ -567,7 +567,7 @@ Some checks need a peer whose network lets unsolicited UDP in on any port, so th
 Run it after `source ~/.config/bingle/bingle_env.sh testnet`. It refuses any other network.
 
 1. Create it: `aws/test_peer.sh up`
-2. Open a shell: `aws/test_peer.sh shell`. It prints two commands to paste there: one pulls the image (the newest tag, or `--tag x.y.z`), and one prompts for a TestNet account's passphrase and starts `bingle_cli chat` with `--ipv6-triangle-test`. The passphrase is typed into the session and isn't stored.
+2. Open a shell: `aws/test_peer.sh shell`. It prints the commands to paste there: pull the image (the newest version tag, or `--tag x.y.z`); start `bingle_cli chat` with `--ipv6-triangle-test` in a detached container, so it outlives the session, after prompting for a TestNet account's passphrase; watch its log; and attach to send. Fill in `--handle` (the account's own) and `--to`. The passphrase is typed into the session; it stays in the container's arguments until `down` deletes the instance.
 3. Delete it when the check is done: `aws/test_peer.sh down`. It costs a few cents an hour while it runs.
 
 ### Monitoring
