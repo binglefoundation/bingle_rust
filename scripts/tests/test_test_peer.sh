@@ -28,10 +28,15 @@ cat > "$STUB_DIR/aws" <<'EOF'
 case "$1 $2" in
   "sts get-caller-identity") echo "${STUB_ACCOUNT:-111111111111}" ;;
   "configure get") echo "us-east-1" ;;
+  "cloudformation describe-stacks") [[ -n "${STUB_INSTANCE:-}" ]] && echo "$STUB_INSTANCE" || exit 1 ;;
+  "ecr describe-images") [[ -n "${STUB_IMAGES:-}" ]] && printf '%b' "$STUB_IMAGES" || exit 1 ;;
+  "ssm start-session") echo "$*" >> "$STUB_LOG" ;;
   *) echo "$*" >> "$STUB_LOG"; exit 1 ;;
 esac
 EOF
 chmod +x "$STUB_DIR/aws"
+printf '#!/usr/bin/env bash\n' > "$STUB_DIR/session-manager-plugin"
+chmod +x "$STUB_DIR/session-manager-plugin"
 export PATH="$STUB_DIR:$PATH"
 
 run() { # <network> <inventory file or ''> <args...>; prints the exit status, then "called" if the guard let it through
@@ -51,6 +56,13 @@ check "refuses an unset network" "1" "$(run '' '' status)"
 check "refuses an account other than the inventory's" "1" "$(STUB_ACCOUNT=222222222222 run testnet "$inventory" up)"
 check "TestNet in the inventory's account gets past the guards" "1 called" "$(run testnet "$inventory" up)"
 check "TestNet without an inventory gets past the guards" "1 called" "$(run testnet '' up)"
+
+# shell: the image tag is the newest version tag across every page of describe-images, not `latest`
+images='2026-12-02T16:34:30+13:00\t0.3.43-5d6f2593\n2026-11-01T10:00:00+13:00\t0.3.39-a860654c\n2026-12-06T09:21:52+13:00\tlatest,0.4.0-23f4ea3d\n2026-12-02T16:14:19+13:00\tnone\n'
+shell_out=$(STUB_INSTANCE=i-0123 STUB_IMAGES="$images" BINGLE_NETWORK=testnet BINGLE_RELAYS_FILE="$inventory" bash "$SCRIPT" shell 2>&1)
+check "shell picks the newest version tag" "1" "$(grep -c 'bingle-relay:0.4.0-23f4ea3d chat' <<<"$shell_out")"
+check "shell never prints latest" "0" "$(grep -c 'bingle-relay:latest' <<<"$shell_out")"
+check "--tag overrides" "1" "$(STUB_INSTANCE=i-0123 STUB_IMAGES="$images" BINGLE_NETWORK=testnet BINGLE_RELAYS_FILE="$inventory" bash "$SCRIPT" shell --tag 0.3.43-5d6f2593 2>&1 | grep -c 'bingle-relay:0.3.43-5d6f2593 chat')"
 
 # the template's network: inbound UDP on 1024-65535 over both families, and no other inbound rule
 ingress=$(awk '/SecurityGroupIngress:/{f=1;next} /SecurityGroupEgress:/{f=0} f' "$TEMPLATE")
