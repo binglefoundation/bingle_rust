@@ -23,7 +23,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 ### #587 a client with the IPv6 triangle test on gets an IPv6 result on TestNet
 
 - **Merged in:** the PR adding the `ipv6_triangle_test` app bridge key; first ships in the next release. The client code is in staging since #589, and the TestNet relays already run the relay side (#569) and publish IPv6 records (#500), so no relay roll is needed.
-- **Needs:** a `bingle_cli` built from the release, and a funded, registered TestNet account file (for example `SIDEWINDER_E2E_A.json`); one machine on a network with native IPv6 and no IPv6 NAT (most home broadband and mobile hotspots), and one on an IPv4-only network. The app check also needs an app build with `ipv6_triangle_test: true` in its bridge configuration.
+- **Needs:** a `bingle_cli` built from the release, and a funded, registered TestNet account file (for example `SIDEWINDER_E2E_A.json`); one machine on a network with native IPv6 and no IPv6 NAT (most home broadband and mobile hotspots), and one on an IPv4-only network. A router that filters inbound IPv6 makes the test fail correctly; for the success case without such a network, use the TestNet test peer (`aws/test_peer.sh`, see `DEVELOPER.md`). The app check also needs an app build with `ipv6_triangle_test: true` in its bridge configuration.
 - **Steps:**
   1. On the native IPv6 network, run the client for two minutes with the test on:
 
@@ -81,7 +81,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Merged in:** #610, #612, #613, #614 and the slice 4 PR; first ships in 0.4.0. The localnet tests cover this on loopback; this check runs it across real networks.
 - **Needs:**
   - two machines with a `bingle_cli` built from the release, each with a funded, registered TestNet account file (for example `SIDEWINDER_E2E_A.json` and `SIDEWINDER_E2E_B.json`);
-  - machine A on a network with native IPv6 and the router's IPv6 firewall off, so the IPv6 triangle test passes (`Open`);
+  - machine A on a network with native IPv6 and the router's IPv6 firewall off, so the IPv6 triangle test passes (`Open`). The TestNet test peer (`aws/test_peer.sh`, see `DEVELOPER.md`) is one;
   - machine B on an ordinary home network with native IPv6 and the router's IPv6 firewall on (`OpenFirewalled`);
   - at least two TestNet relays publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`), so the triangle test has a corner.
 - **Steps:**
