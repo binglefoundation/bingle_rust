@@ -62,6 +62,8 @@ images='2026-12-02T16:34:30+13:00\t0.3.43-5d6f2593\n2026-11-01T10:00:00+13:00\t0
 shell_out=$(STUB_INSTANCE=i-0123 STUB_IMAGES="$images" BINGLE_NETWORK=testnet BINGLE_RELAYS_FILE="$inventory" bash "$SCRIPT" shell 2>&1)
 check "shell picks the newest version tag" "1" "$(grep -c 'bingle-relay:0.4.0-23f4ea3d chat' <<<"$shell_out")"
 check "shell never prints latest" "0" "$(grep -c 'bingle-relay:latest' <<<"$shell_out")"
+check "the chat command passes --handle" "1" "$(grep -c 'chat --handle <this handle>' <<<"$shell_out")"
+check "the chat runs detached, so it outlives the session" "1" "$(grep -c 'docker run -dit --name peer' <<<"$shell_out")"
 check "--tag overrides" "1" "$(STUB_INSTANCE=i-0123 STUB_IMAGES="$images" BINGLE_NETWORK=testnet BINGLE_RELAYS_FILE="$inventory" bash "$SCRIPT" shell --tag 0.3.43-5d6f2593 2>&1 | grep -c 'bingle-relay:0.3.43-5d6f2593 chat')"
 
 # the template's network: inbound UDP on 1024-65535 over both families, and no other inbound rule
