@@ -557,7 +557,7 @@ account, and for redeploying.
 
 ### A TestNet test peer on an Open IPv6 network (`aws/test_peer.sh`)
 
-Some checks need a peer whose network lets unsolicited UDP in on any port, so that the IPv6 triangle test succeeds (`Open`): the #587 and #501 checks in `POST_RELEASE_CHECKS.md`. Home routers usually filter inbound IPv6, and some (Starlink's, for one) can't be changed. `aws/test_peer.sh` creates a temporary EC2 instance for this in the TestNet account, from `aws/test_peer.yaml`:
+Some checks need a peer whose network lets unsolicited UDP in on any port, so that the IPv6 triangle test succeeds (`Open`), such as the 0.4.0 post-release checks for #587 and #501. Home routers usually filter inbound IPv6, and some (Starlink's, for one) can't be changed. `aws/test_peer.sh` creates a temporary EC2 instance for this in the TestNet account, from `aws/test_peer.yaml`:
 
 - its own dual-stack VPC, with a public IPv4 and a public IPv6 address;
 - a security group that allows inbound UDP on ports 1024 to 65535, over IPv4 and IPv6, and no other inbound traffic;
