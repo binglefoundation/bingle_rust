@@ -33,6 +33,26 @@ impl fmt::Debug for LogMessage<'_> {
     }
 }
 
+/// Displays a raw payload, as sent or received, for a log line: message JSON goes through
+/// [`LogMessage`], and anything else shows only its size.
+pub struct LogPayload<'a>(pub &'a [u8]);
+
+impl fmt::Display for LogPayload<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match serde_json::from_slice::<JsonValue>(self.0) {
+            Ok(value) => fmt::Display::fmt(&LogMessage(&value), f),
+            Err(_) => write!(f, "<{} bytes>", self.0.len()),
+        }
+    }
+}
+
+/// Like the `Display` form, so `{:?}` is as safe as `{}`.
+impl fmt::Debug for LogPayload<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
 fn size_of(value: &JsonValue) -> usize {
     match value {
         JsonValue::String(s) => s.len(),
