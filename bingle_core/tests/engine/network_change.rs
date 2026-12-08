@@ -85,6 +85,10 @@ impl StunEndpointFinder for RecordingFinder {
     fn restart(&mut self, servers: Vec<SocketAddr>, _search_time_ms: u64, _repeat_time_ms: u64) {
         self.starts.lock().expect("starts").push(servers);
     }
+    fn servers(&self) -> Vec<SocketAddr> {
+        Vec::new()
+    }
+    fn add_servers(&mut self, _servers: Vec<SocketAddr>) {}
     fn stop(&mut self) {}
     fn process_packet(&mut self, _from: SocketAddr, _data: &[u8]) {}
     fn set_state_change_handler(&mut self, _handler: Option<StateChangeHandler>) {}

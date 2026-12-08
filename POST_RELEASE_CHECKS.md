@@ -55,6 +55,18 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - no `no available relay` is logged after step 2;
   - both messages in step 3 are delivered.
 
+### #625 IPv4 coming back is noticed without a network change
+
+- **Merged in:** the PR for #625; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Needs:** the same build, phone and network as the #624 entry above. Run it straight after that check.
+- **Steps:** this is the restore half of check a5 in the 0.4.0 rollout.
+  1. With the app registered over IPv6 after the #624 check, keep the app in the foreground the whole time.
+  2. Set IPv4 back to automatic (DHCP) in the iPhone's Wi-Fi settings.
+  3. After two minutes, send a message to the other account, then one back.
+- **Passes when:**
+  - within two minutes of step 2, without the app going to the background, the log shows `[STUN] state change: V4 Consistent`, then `reaching relays over IPv4 again and re-registering`;
+  - both messages in step 3 are delivered.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

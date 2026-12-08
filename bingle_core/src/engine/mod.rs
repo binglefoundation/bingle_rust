@@ -72,6 +72,13 @@ pub const REGISTER_WATCHDOG: Duration = Duration::from_secs(30);
 /// rebuild) collapse to a single re-registration rather than issuing redundant Listens.
 pub const REREGISTER_DEBOUNCE: Duration = Duration::from_secs(5);
 
+/// How often the STUN finder polls while it searches (state None or Single), in milliseconds.
+pub const STUN_SEARCH_MS: u64 = 2_000;
+
+/// How often the STUN finder re-polls once settled, in milliseconds. A STUN server list missing a
+/// family is looked up again at the same interval (issue #625).
+pub const STUN_REPOLL_MS: u64 = 60_000;
+
 /// Number of consecutive STUN-consistent polls a *new public IP* must persist for before the
 /// engine treats it as a genuine network change and tears down (forgets peers, drops listening,
 /// stops the relay keep-alive). Debounces a single-poll IP flap. Port-only changes on a stable IP
@@ -276,6 +283,11 @@ pub struct Engine {
     // On a relay: the loop that re-checks suspect relays (#516).
     relay_suspect_checker: Mutex<Option<crate::util::periodic_task::PeriodicTask>>,
     relay_suspect_check_interval: Mutex<std::time::Duration>,
+    // The STUN finder's search and re-poll intervals in milliseconds; tests shorten them.
+    stun_intervals: Mutex<(u64, u64)>,
+    // While the STUN server list has no servers in one address family, looks the names up again
+    // once per re-poll interval and adds that family's servers when they resolve (issue #625).
+    stun_reresolver: Mutex<Option<crate::util::periodic_task::PeriodicTask>>,
     // The relay we most recently registered with. Retained so that, if our public endpoint
     // changes (e.g. a NAT port remap), we can re-register with the same relay on the new
     // mapping without a full re-discovery.
@@ -791,6 +803,8 @@ impl Engine {
             relay_suspect_check_interval: Mutex::new(
                 crate::relay::relay_suspects::RELAY_SUSPECT_CHECK_INTERVAL,
             ),
+            stun_intervals: Mutex::new((STUN_SEARCH_MS, STUN_REPOLL_MS)),
+            stun_reresolver: Mutex::new(None),
             last_registered_relay: Mutex::new(None),
             last_reregister_at: Mutex::new(None),
             triangle_wait: Mutex::new(None),
@@ -1030,8 +1044,15 @@ impl Engine {
             return;
         }
         let resolver = self.stun_resolver.clone();
+        let (search_ms, repoll_ms) = self.stun_intervals();
         std::thread::spawn(move || {
-            let servers = Self::stun_server_addresses_with(&options, resolver);
+            let resolved = Self::stun_server_addresses_with(&options, resolver);
+            let Ok(mut f) = finder.lock() else {
+                return;
+            };
+            // A family with no route on the new network yet resolves to nothing: keep its last
+            // known servers, so it is still polled and noticed when it comes back (issue #625).
+            let servers = crate::util::stun_servers::carry_missing_families(resolved, &f.servers());
             if servers.is_empty() {
                 tracing::warn!(
                     "[Engine::network_change] no STUN servers resolved; keeping the old list"
@@ -1041,10 +1062,104 @@ impl Engine {
             // A restart, not stop and start: the engine still holds the states the finder
             // reported on the old network, and a family the new network doesn't answer must be
             // reported as lost (issue #624).
-            if let Ok(mut f) = finder.lock() {
-                f.restart(servers, 2_000, 60_000);
-            }
+            f.restart(servers, search_ms, repoll_ms);
         });
+    }
+
+    /// The STUN finder's search and re-poll intervals, in milliseconds.
+    fn stun_intervals(&self) -> (u64, u64) {
+        match self.stun_intervals.lock() {
+            Ok(g) => *g,
+            Err(_) => (STUN_SEARCH_MS, STUN_REPOLL_MS),
+        }
+    }
+
+    /// Test helper: shorten the STUN finder's search and re-poll intervals (and so the look-up of a
+    /// missing family). Call before `start`.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_set_stun_intervals(&self, search: Duration, repoll: Duration) {
+        if let Ok(mut g) = self.stun_intervals.lock() {
+            *g = (search.as_millis() as u64, repoll.as_millis() as u64);
+        }
+    }
+
+    /// Start looking the STUN names up again while the finder's list lacks a family (issue #625).
+    /// A list built while the host had no IPv4 route has no IPv4 servers, and without them IPv4
+    /// coming back is never seen. Each pass resolves only when a family is missing, and adds the
+    /// servers of the missing family that now resolve. Not for explicit `stun_servers`.
+    fn start_stun_reresolver(&self) {
+        let Ok(mut guard) = self.stun_reresolver.lock() else {
+            tracing::error!("[Engine] stun_reresolver lock poisoned; not starting");
+            return;
+        };
+        if guard.is_some() {
+            return;
+        }
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        let pass: crate::util::periodic_task::PeriodicPass = Box::new(move || {
+            let _guard = span.enter();
+            let Some(api) = api_weak.upgrade() else {
+                return false;
+            };
+            let mut found = None;
+            api.with_engine(&mut |e| found = e.stun_finder_missing_a_family());
+            // Resolve outside the engine: a lookup can take seconds.
+            let Some((finder, options, resolver)) = found else {
+                return true;
+            };
+            let resolved = Self::stun_server_addresses_with(&options, resolver);
+            if let Ok(mut f) = finder.lock() {
+                let added =
+                    crate::util::stun_servers::missing_family_addresses(&resolved, &f.servers());
+                if !added.is_empty() {
+                    tracing::info!(
+                        "[Engine] STUN servers of a missing family resolve again: {:?}",
+                        added
+                    );
+                    f.add_servers(added);
+                }
+            }
+            true
+        });
+        let mut task = crate::util::periodic_task::PeriodicTask::new(
+            "StunReresolver",
+            Duration::from_millis(self.stun_intervals().1),
+            crate::util::periodic_task::FirstPass::AfterInterval,
+            pass,
+        );
+        task.start();
+        *guard = Some(task);
+    }
+
+    /// The running finder, with what resolving its names needs, when its list has no servers in
+    /// one address family; otherwise `None`.
+    #[allow(
+        clippy::type_complexity,
+        reason = "a private tuple handed to one caller"
+    )]
+    fn stun_finder_missing_a_family(
+        &self,
+    ) -> Option<(
+        SharedStunFinder,
+        StartOptions,
+        Arc<dyn crate::util::stun_servers::StunResolver>,
+    )> {
+        let finder = self.stun.lock().ok().and_then(|g| g.clone())?;
+        let servers = finder.lock().ok()?.servers();
+        let complete = servers.iter().any(|a| a.is_ipv4()) && servers.iter().any(|a| a.is_ipv6());
+        if complete {
+            return None;
+        }
+        Some((finder, self.opts().clone(), self.stun_resolver.clone()))
+    }
+
+    /// Stop looking the STUN names up again, if running.
+    fn stop_stun_reresolver(&self) {
+        let task = self.stun_reresolver.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut t) = task {
+            t.stop();
+        }
     }
 
     /// The engine's NAT64 state (for tests and diagnostics).
@@ -3638,7 +3753,12 @@ impl Engine {
                     "No STUN servers resolved (none configured resolve, and no built-in server answered DNS)".to_string(),
                 ));
             }
-            f.start(servers, 2_000, 60_000);
+            let (search_ms, repoll_ms) = self.stun_intervals();
+            f.start(servers, search_ms, repoll_ms);
+        }
+        let explicit = options.stun_servers.as_ref().is_some_and(|s| !s.is_empty());
+        if !explicit {
+            self.start_stun_reresolver();
         }
         Ok(())
     }
@@ -3651,6 +3771,7 @@ impl Engine {
         self.stop_relay_keep_alive();
         self.stop_relay_permission_refresh();
         self.stop_relay_suspect_checker();
+        self.stop_stun_reresolver();
         self.stop_advert_refresh();
         self.stop_advert_expiry_sweep();
         // Clear any API pointers and global router callbacks to avoid dangling references across tests

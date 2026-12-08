@@ -139,3 +139,36 @@ pub fn effective_entries(configured: Option<&[String]>) -> Vec<String> {
         _ => DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect(),
     }
 }
+
+/// `resolved`, plus the `previous` addresses of any address family `resolved` has none of. A lookup
+/// made while the host has no route in one family returns no addresses for it; keeping the last
+/// known ones means that family is still polled, and noticed when it comes back (issue #625).
+pub fn carry_missing_families(
+    resolved: Vec<SocketAddr>,
+    previous: &[SocketAddr],
+) -> Vec<SocketAddr> {
+    let has_v4 = resolved.iter().any(|a| a.is_ipv4());
+    let has_v6 = resolved.iter().any(|a| a.is_ipv6());
+    let mut out = resolved;
+    for addr in previous {
+        let missing = if addr.is_ipv4() { !has_v4 } else { !has_v6 };
+        if missing && !out.contains(addr) {
+            out.push(*addr);
+        }
+    }
+    out
+}
+
+/// The addresses in `resolved` of an address family `current` has none of.
+pub fn missing_family_addresses(
+    resolved: &[SocketAddr],
+    current: &[SocketAddr],
+) -> Vec<SocketAddr> {
+    let has_v4 = current.iter().any(|a| a.is_ipv4());
+    let has_v6 = current.iter().any(|a| a.is_ipv6());
+    resolved
+        .iter()
+        .filter(|a| if a.is_ipv4() { !has_v4 } else { !has_v6 })
+        .copied()
+        .collect()
+}

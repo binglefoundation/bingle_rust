@@ -163,3 +163,41 @@ pub fn engine_prefers_explicit_addresses_then_stun_hosts() {
     ];
     assert_eq!(Engine::stun_server_addresses(&opts), expected);
 }
+
+fn sa(s: &str) -> std::net::SocketAddr {
+    s.parse().unwrap()
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_family_that_resolves_to_nothing_keeps_its_last_known_servers() {
+    use bingle_core::util::stun_servers::carry_missing_families;
+    let previous = vec![sa("192.0.2.1:3478"), sa("[2001:db8::1]:3478")];
+    // Issue #625: looked up with no IPv4 route, only IPv6 comes back.
+    let resolved = vec![sa("[2001:db8::2]:3478")];
+    assert_eq!(
+        carry_missing_families(resolved, &previous),
+        vec![sa("[2001:db8::2]:3478"), sa("192.0.2.1:3478")],
+        "the IPv4 servers are kept; the old IPv6 one is replaced by the new lookup"
+    );
+    let both = vec![sa("198.51.100.1:3478"), sa("[2001:db8::2]:3478")];
+    assert_eq!(
+        carry_missing_families(both.clone(), &previous),
+        both,
+        "a family that resolves replaces the old list"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn only_the_servers_of_a_missing_family_are_added() {
+    use bingle_core::util::stun_servers::missing_family_addresses;
+    let current = vec![sa("[2001:db8::1]:3478")];
+    let resolved = vec![sa("[2001:db8::9]:3478"), sa("192.0.2.1:3478")];
+    assert_eq!(
+        missing_family_addresses(&resolved, &current),
+        vec![sa("192.0.2.1:3478")]
+    );
+    let complete = vec![sa("[2001:db8::1]:3478"), sa("192.0.2.7:3478")];
+    assert!(missing_family_addresses(&resolved, &complete).is_empty());
+}

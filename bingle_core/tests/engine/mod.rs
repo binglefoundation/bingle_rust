@@ -118,3 +118,6 @@ pub mod network_change;
 
 #[path = "ipv4_lost_network_change.rs"]
 pub mod ipv4_lost_network_change;
+
+#[path = "ipv4_returns.rs"]
+pub mod ipv4_returns;
