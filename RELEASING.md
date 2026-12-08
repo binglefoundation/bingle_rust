@@ -80,7 +80,7 @@ To try the notes on their own: `scripts/release_notes.sh origin/staging vX.Y.Z t
 
 ### Roll MainNet
 
-After the release, from a checkout of `deployed`:
+After the release, from your usual checkout. The first command creates the checkout of `deployed` that the roll runs from:
 
 ```bash
 git worktree add tmp/deployed origin/deployed
