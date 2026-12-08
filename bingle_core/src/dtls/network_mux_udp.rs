@@ -168,6 +168,9 @@ pub struct UdpNetworkMux {
     /// synthesised IPv6 address when this network has no IPv4 route, and datagrams from a
     /// synthesised address are reported as their IPv4 peer.
     nat64: OnceLock<Arc<crate::util::nat64::Nat64>>,
+    /// Test switch: native IPv4 sends fail as the OS fails them on a network with no IPv4 route,
+    /// so a test can take IPv4 away from a loopback socket (issue #624). Always off outside tests.
+    ipv4_down: AtomicBool,
     handle_dtls: Mutex<Option<HandleDtls>>,
     handle_stun: Mutex<Option<HandleStun>>,
     handle_turn: OnceLock<HandleTurn>,
@@ -234,6 +237,7 @@ impl UdpNetworkMux {
             bind_addr,
             mode,
             nat64: OnceLock::new(),
+            ipv4_down: AtomicBool::new(false),
             handle_dtls: Mutex::new(None),
             handle_stun: Mutex::new(None),
             handle_turn: OnceLock::new(),
@@ -280,7 +284,8 @@ impl UdpNetworkMux {
 
     /// Send one datagram to `to`, through NAT64 when `to` is IPv4 and this network has no IPv4
     /// route (or the socket is IPv6-only). A first "no route" failure on a dual-stack socket marks
-    /// the network as IPv6-only and retries through NAT64.
+    /// the network as IPv6-only and retries through NAT64. Whether an IPv4 peer could be reached at
+    /// all is noted on the NAT64 state, where the engine reads it (issue #624).
     fn send_datagram(&self, sock: &UdpSocket, buf: &[u8], to: SocketAddr) -> Result<()> {
         let to = crate::util::ip_addr::canonical_socket_addr(to);
         let nat64 = self.nat64.get();
@@ -291,15 +296,31 @@ impl UdpNetworkMux {
             return Self::send_synthesised(sock, buf, to, n);
         }
         let target = socket_target(self.mode, to)?;
-        match sock.send_to(buf, target) {
-            Ok(_) => Ok(()),
+        let sent = if to.is_ipv4() && self.ipv4_down.load(Ordering::Relaxed) {
+            Err(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable))
+        } else {
+            sock.send_to(buf, target)
+        };
+        match sent {
+            Ok(_) => {
+                if let Some(n) = nat64
+                    && to.is_ipv4()
+                {
+                    n.note_ipv4_reached();
+                }
+                Ok(())
+            }
             Err(e) => {
                 if let Some(n) = nat64
                     && to.is_ipv4()
                     && crate::util::nat64::is_no_route_error(&e)
-                    && n.mark_no_ipv4_route()
                 {
-                    return Self::send_synthesised(sock, buf, to, n);
+                    if n.mark_no_ipv4_route() {
+                        return Self::send_synthesised(sock, buf, to, n);
+                    }
+                    if crate::util::nat64::is_network_unreachable_error(&e) {
+                        n.note_ipv4_unreachable();
+                    }
                 }
                 Err(format!("udp send_to {to} failed: {e}"))
             }
@@ -312,12 +333,29 @@ impl UdpNetworkMux {
         to: SocketAddr,
         nat64: &crate::util::nat64::Nat64,
     ) -> Result<()> {
-        let dest = nat64
-            .synthesise(to)
-            .ok_or_else(|| format!("no IPv4 route and no NAT64 prefix to reach {to}"))?;
-        sock.send_to(buf, dest)
-            .map(|_| ())
-            .map_err(|e| format!("udp send_to {to} via NAT64 {dest} failed: {e}"))
+        let Some(dest) = nat64.synthesise(to) else {
+            nat64.note_ipv4_unreachable();
+            return Err(format!("no IPv4 route and no NAT64 prefix to reach {to}"));
+        };
+        match sock.send_to(buf, dest) {
+            Ok(_) => {
+                nat64.note_ipv4_reached();
+                Ok(())
+            }
+            Err(e) => {
+                if crate::util::nat64::is_network_unreachable_error(&e) {
+                    nat64.note_ipv4_unreachable();
+                }
+                Err(format!("udp send_to {to} via NAT64 {dest} failed: {e}"))
+            }
+        }
+    }
+
+    /// Test helper: make native IPv4 sends fail with "network unreachable", as on a network that
+    /// has lost IPv4, or succeed again.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_ipv4_down_for_tests(&self, down: bool) {
+        self.ipv4_down.store(down, Ordering::Relaxed);
     }
 
     /// Get only the bound IP address (for debug printing)

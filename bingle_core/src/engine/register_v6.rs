@@ -28,6 +28,14 @@
 //!   nothing reaches the node, so the engine resets and tells the app it isn't listening.
 //! - **IPv4 returning** is `return_relays_to_ipv4`, as above: the IPv4 path re-runs the triangle
 //!   test and registers over IPv4.
+//!
+//! IPv4 loss is also seen two ways the finder's own polling misses (issue #624):
+//! - **With a network change**: the finder restarts with the new network's servers but keeps the
+//!   states it reported for one confirmation round (`StunEndpointFinder::restart`), so an IPv4
+//!   family the new network doesn't answer is reported as None and `on_stun_none` runs.
+//! - **From relay sends**: when a home relay fails because IPv4 peers can't be reached at all
+//!   (the UDP mux notes a "network unreachable" send with no NAT64 to fall back on), while IPv6
+//!   answers, `switch_home_relay` moves the registration to IPv6 instead of searching IPv4 relays.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -124,6 +132,27 @@ impl Engine {
             return Ipv4LossAction::MoveToIpv6;
         }
         Ipv4LossAction::Reset
+    }
+
+    /// Whether IPv4 is lost although the STUN finder hasn't said so: sends to IPv4 peers fail for
+    /// lack of any route (as the UDP mux notes them) while IPv6 STUN answers, on a client
+    /// registered over IPv4 that can move to IPv6 (issue #624).
+    pub fn ipv4_unreachable_while_ipv6_answers(&self) -> bool {
+        self.relay_family() == AddrFamily::V4
+            && self.can_register_over_ipv6()
+            && self.nat64.ipv4_unreachable()
+            && self.ipv6_answers()
+    }
+
+    /// Move the registration to IPv6 on this thread, unless a move or a scheduled IPv6
+    /// registration check is already running, which registers over IPv6 itself. Returns whether
+    /// this call registered.
+    pub(crate) fn move_registration_to_ipv6_unless_pending(&self) -> bool {
+        if self.ipv6_register_pending.swap(true, Ordering::SeqCst) {
+            tracing::info!("[Engine] an IPv6 registration is already under way");
+            return false;
+        }
+        self.move_registration_to_ipv6()
     }
 
     /// Run `move_registration_to_ipv6` on a worker thread, off the STUN callback path: it waits

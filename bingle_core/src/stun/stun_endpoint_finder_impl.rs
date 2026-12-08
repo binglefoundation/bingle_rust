@@ -112,6 +112,34 @@ enum Round {
     Complete,
 }
 
+/// The confirmation round after a restart (a network change, issue #624). The handler was told
+/// each family's state on the old network; a restart polls the new network's servers while keeping
+/// those states, so the handler's view and the finder's stay in step. A held family keeps its state
+/// until it has two answers, or until the round closes: the first poll at least one search interval
+/// after the first answer. A family still without an answer then goes to None, and is reported.
+#[derive(Clone, Copy)]
+struct Confirm {
+    held_v4: bool,
+    held_v6: bool,
+    first_answer_tick: Option<u64>,
+}
+
+impl Confirm {
+    fn held(&self, family: AddrFamily) -> bool {
+        match family {
+            AddrFamily::V4 => self.held_v4,
+            AddrFamily::V6 => self.held_v6,
+        }
+    }
+
+    fn release(&mut self, family: AddrFamily) {
+        match family {
+            AddrFamily::V4 => self.held_v4 = false,
+            AddrFamily::V6 => self.held_v6 = false,
+        }
+    }
+}
+
 struct Inner {
     servers: Vec<ServerStatus>,
     // Combined state of both families; it drives the polling interval, the silence timeout and the
@@ -137,10 +165,16 @@ struct Inner {
     no_response_ticks: u64,
     current_tick: u64,
     last_poll_tick: Option<u64>,
+    // The confirmation round after a restart, while it holds a family's state (issue #624).
+    confirm: Option<Confirm>,
 }
 
 impl Inner {
     fn choose_interval(&self) -> u64 {
+        // A confirmation round polls at the search interval, so it closes within a few seconds.
+        if self.confirm.is_some() {
+            return self.search_ticks;
+        }
         match self.state {
             StunState::None | StunState::Single | StunState::Blocked => self.search_ticks,
             StunState::Consistent | StunState::Inconsistent => self.repeat_ticks,
@@ -191,6 +225,16 @@ impl Inner {
             .is_none_or(|last| now.saturating_sub(last) >= interval_ticks)
         {
             self.last_poll_tick = Some(now);
+
+            // Close a confirmation round once its answers have had a search interval to arrive:
+            // a held family with no answer goes to None now (issue #624).
+            if self.confirm.is_some_and(|c| {
+                c.first_answer_tick
+                    .is_some_and(|t| now.saturating_sub(t) >= self.search_ticks)
+            }) {
+                tracing::info!("[STUN] closing the confirmation round after a restart");
+                self.recompute_state_and_notify(Round::Complete);
+            }
 
             // Close the re-poll round that ends here before this poll clears its answers: a family
             // that did not answer during the whole round goes to None now (issue #549).
@@ -255,6 +299,7 @@ impl Inner {
                                 self.state = StunState::Blocked;
                                 self.v4 = FamilyState::BLOCKED;
                                 self.v6 = FamilyState::BLOCKED;
+                                self.confirm = None;
                                 if let Some(cb) = &self.state_change {
                                     cb(AddrFamily::V4, StunState::Blocked, None);
                                     cb(AddrFamily::V6, StunState::Blocked, None);
@@ -311,12 +356,20 @@ impl Inner {
                 .filter_map(|s| s.endpoint)
                 .filter(|e| AddrFamily::of(e) == family)
                 .collect();
+            let held = self.confirm.is_some_and(|c| c.held(family));
             let slot = match family {
                 AddrFamily::V4 => &mut self.v4,
                 AddrFamily::V6 => &mut self.v6,
             };
-            if round == Round::InProgress && repolling && slot.is_settled() && endpoints.len() < 2 {
+            if round == Round::InProgress
+                && (repolling || held)
+                && slot.is_settled()
+                && endpoints.len() < 2
+            {
                 continue;
+            }
+            if let Some(c) = self.confirm.as_mut() {
+                c.release(family);
             }
             let new = FamilyState::from_endpoints(&endpoints);
             if *slot != new {
@@ -324,10 +377,23 @@ impl Inner {
                 changed.push((family, new));
             }
         }
-        self.state = if self.v4.rank() >= self.v6.rank() {
-            self.v4.state
+        if self.confirm.is_some_and(|c| !c.held_v4 && !c.held_v6) {
+            self.confirm = None;
+        }
+        // A held family's state is from the old network, so it doesn't set the polling state.
+        let effective = |family: AddrFamily, slot: FamilyState| {
+            if self.confirm.is_some_and(|c| c.held(family)) {
+                FamilyState::NONE
+            } else {
+                slot
+            }
+        };
+        let v4 = effective(AddrFamily::V4, self.v4);
+        let v6 = effective(AddrFamily::V6, self.v6);
+        self.state = if v4.rank() >= v6.rank() {
+            v4.state
         } else {
-            self.v6.state
+            v6.state
         };
         for (family, new) in changed {
             tracing::info!(
@@ -378,6 +444,7 @@ impl StunEndpointFinderImpl {
             no_response_ticks: 30000 / TICK_MS,
             current_tick: 0,
             last_poll_tick: None,
+            confirm: None,
         };
         Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -417,6 +484,91 @@ impl StunEndpointFinderImpl {
             pkt[8 + i * 4..12 + i * 4].copy_from_slice(&bytes[0..4]);
         }
         pkt
+    }
+
+    /// Set up the server list and timing, and clear the polling state. With `carry`, a family the
+    /// handler was told is settled (Single, Consistent or Inconsistent) keeps that state, held for a
+    /// confirmation round (issue #624); otherwise both families start at None, unreported.
+    fn reinit(
+        &mut self,
+        servers: Vec<SocketAddr>,
+        search_time_ms: u64,
+        repeat_time_ms: u64,
+        carry: bool,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.servers = servers.into_iter().map(ServerStatus::new).collect();
+        inner.search_ticks = (search_time_ms / TICK_MS).max(1);
+        inner.repeat_ticks = (repeat_time_ms / TICK_MS).max(1);
+        inner.state = StunState::None;
+        let keep = |f: FamilyState| carry && f.is_settled();
+        let (held_v4, held_v6) = (keep(inner.v4), keep(inner.v6));
+        if !held_v4 {
+            inner.v4 = FamilyState::NONE;
+        }
+        if !held_v6 {
+            inner.v6 = FamilyState::NONE;
+        }
+        inner.confirm = (held_v4 || held_v6).then_some(Confirm {
+            held_v4,
+            held_v6,
+            first_answer_tick: None,
+        });
+        if inner.confirm.is_some() {
+            tracing::info!(
+                "[STUN] restart: holding IPv4 {:?} and IPv6 {:?} until the new servers confirm them",
+                inner.v4.state,
+                inner.v6.state
+            );
+        }
+        inner.intervals_without_two = 0;
+        inner.error_reported = false;
+        inner.last_response_tick = None;
+        inner.last_request_tick = None;
+        inner.current_tick = 0;
+        inner.last_poll_tick = None;
+        if let Some(t) = self.no_response_timeout_override {
+            inner.no_response_ticks = (t.as_millis() as u64 / TICK_MS).max(1);
+        } else {
+            inner.no_response_ticks = 30000 / TICK_MS;
+        }
+    }
+
+    /// Start the background polling thread, unless it is running.
+    fn run(&mut self) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let running = self.running.clone();
+        let state = self.inner.clone();
+        let stop_cond = self.stop_cond.clone();
+        self.thread = Some(thread::spawn(move || {
+            let tick_rate = Duration::from_millis(TICK_MS);
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                {
+                    let mut inner = state.lock().unwrap();
+                    inner.stun_process_tick();
+                }
+
+                // Wait for the next tick or stop signal
+                let inner_lock = state.lock().unwrap();
+                let _ = stop_cond.wait_timeout(inner_lock, tick_rate).unwrap();
+            }
+        }));
+    }
+
+    /// As `restart`, without starting the polling thread: tests drive it with `tick_for_test`.
+    pub fn restart_for_tests(
+        &mut self,
+        servers: Vec<SocketAddr>,
+        search_time_ms: u64,
+        repeat_time_ms: u64,
+    ) {
+        self.reinit(servers, search_time_ms, repeat_time_ms, true);
     }
 
     /// Manually advance the state machine by one tick. Used in tests.
@@ -517,54 +669,20 @@ impl StunEndpointFinderImpl {
 
 impl StunEndpointFinder for StunEndpointFinderImpl {
     fn init(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.servers = servers.into_iter().map(ServerStatus::new).collect();
-        inner.search_ticks = (search_time_ms / TICK_MS).max(1);
-        inner.repeat_ticks = (repeat_time_ms / TICK_MS).max(1);
-        inner.state = StunState::None;
-        inner.v4 = FamilyState::NONE;
-        inner.v6 = FamilyState::NONE;
-        inner.intervals_without_two = 0;
-        inner.error_reported = false;
-        inner.last_response_tick = None;
-        inner.last_request_tick = None;
-        inner.current_tick = 0;
-        inner.last_poll_tick = None;
-        if let Some(t) = self.no_response_timeout_override {
-            inner.no_response_ticks = (t.as_millis() as u64 / TICK_MS).max(1);
-        } else {
-            inner.no_response_ticks = 30000 / TICK_MS;
-        }
+        self.reinit(servers, search_time_ms, repeat_time_ms, false);
     }
 
     fn start(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64) {
-        // Initialize internal state
         self.init(servers, search_time_ms, repeat_time_ms);
+        self.run();
+    }
 
-        // Start background thread if not already running
-        if self.running.swap(true, Ordering::SeqCst) {
-            return;
+    fn restart(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64) {
+        if self.running.load(Ordering::SeqCst) {
+            self.stop();
         }
-        let running = self.running.clone();
-        let state = self.inner.clone();
-        let stop_cond = self.stop_cond.clone();
-        self.thread = Some(thread::spawn(move || {
-            let tick_rate = Duration::from_millis(TICK_MS);
-            loop {
-                if !running.load(Ordering::SeqCst) {
-                    break;
-                }
-
-                {
-                    let mut inner = state.lock().unwrap();
-                    inner.stun_process_tick();
-                }
-
-                // Wait for the next tick or stop signal
-                let inner_lock = state.lock().unwrap();
-                let _ = stop_cond.wait_timeout(inner_lock, tick_rate).unwrap();
-            }
-        }));
+        self.reinit(servers, search_time_ms, repeat_time_ms, true);
+        self.run();
     }
 
     fn stop(&mut self) {
@@ -596,12 +714,19 @@ impl StunEndpointFinder for StunEndpointFinderImpl {
         );
         let mut inner = self.inner.lock().unwrap();
         // Find server by source address
+        let now = inner.current_tick;
         if let Some(s) = inner.servers.iter_mut().find(|s| s.addr == from) {
             s.responded = true;
             s.ever_responded = true;
             s.failures = 0; // reset on any response
             if let Some(ep) = endpoint {
                 s.endpoint = Some(ep);
+                // The confirmation round closes a search interval after its first answer.
+                if let Some(c) = inner.confirm.as_mut()
+                    && c.first_answer_tick.is_none()
+                {
+                    c.first_answer_tick = Some(now);
+                }
             }
         }
         // Track when the last response arrived so the poll loop can detect silence.
@@ -637,6 +762,7 @@ impl StunEndpointFinder for StunEndpointFinderImpl {
         inner.state = StunState::None;
         inner.v4 = FamilyState::NONE;
         inner.v6 = FamilyState::NONE;
+        inner.confirm = None;
         // Reset interval counter and error flag so the polling loop does not immediately
         // re-enter Blocked state (which would happen if intervals_without_two was still >= 3).
         inner.intervals_without_two = 0;

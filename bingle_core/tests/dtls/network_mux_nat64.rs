@@ -132,3 +132,63 @@ pub fn socket_recovery_clears_the_no_route_finding() {
         "a recovered socket tries IPv4 natively again"
     );
 }
+
+/// NAT64 state for a network with no translator: no prefix configured or discovered.
+fn no_translator() -> Arc<Nat64> {
+    Arc::new(Nat64::new(Box::new(NoResolver), None))
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv4_send_with_no_route_and_no_nat64_notes_ipv4_unreachable() {
+    // An IPv6-only socket has no IPv4 route; with no NAT64 prefix nothing can carry the send
+    // (issue #624).
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::V6).expect("bind");
+    let nat64 = no_translator();
+    mux.set_nat64(nat64.clone());
+    assert!(!nat64.ipv4_unreachable());
+
+    let err = mux
+        .write(&NetworkEndpoint::new_direct(v4_peer(9)), &[0])
+        .expect_err("no route to IPv4");
+    assert!(err.contains("no NAT64 prefix"), "{err}");
+    assert!(nat64.ipv4_unreachable());
+
+    nat64.rediscover();
+    assert!(
+        !nat64.ipv4_unreachable(),
+        "a network change forgets the finding"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv4_send_that_goes_out_clears_ipv4_unreachable() {
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::Auto).expect("bind");
+    let nat64 = no_translator();
+    mux.set_nat64(nat64.clone());
+    nat64.note_ipv4_unreachable();
+    let r = UdpSocket::bind("127.0.0.1:0").unwrap();
+
+    mux.write(
+        &NetworkEndpoint::new_direct(r.local_addr().unwrap()),
+        &[0, 4],
+    )
+    .expect("IPv4 loopback send");
+
+    assert!(!nat64.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv4_send_through_nat64_is_not_ipv4_unreachable() {
+    let (mux, nat64, _seen) = mux_with_nat64(IpFamily::V6);
+    let r = ipv6_receiver();
+    mux.write(
+        &NetworkEndpoint::new_direct(v4_peer(r.local_addr().unwrap().port())),
+        &[0, 6],
+    )
+    .expect("send through NAT64");
+    assert!(!nat64.ipv4_unreachable());
+    mux.stop();
+}

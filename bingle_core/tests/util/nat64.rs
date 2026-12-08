@@ -1,8 +1,8 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bingle_core::util::nat64::{
-    IPV4ONLY_ARPA, Nat64, Nat64Prefix, Nat64Resolver, is_no_route_error,
-    prefixes_from_ipv4only_answer,
+    IPV4ONLY_ARPA, Nat64, Nat64Prefix, Nat64Resolver, is_network_unreachable_error,
+    is_no_route_error, prefixes_from_ipv4only_answer,
 };
 
 /// RFC 6052 §2.4: 192.0.2.33 embedded under each prefix length of 2001:db8:122:344::/n.
@@ -162,6 +162,22 @@ pub fn no_route_errors_are_recognised() {
     assert!(is_no_route_error(&Error::from(ErrorKind::AddrNotAvailable)));
     assert!(!is_no_route_error(&Error::from(
         ErrorKind::ConnectionRefused
+    )));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn network_unreachable_errors_leave_out_one_unreachable_host() {
+    // One host being unreachable says nothing about IPv4 as a whole (issue #624).
+    use std::io::{Error, ErrorKind};
+    assert!(is_network_unreachable_error(&Error::from(
+        ErrorKind::NetworkUnreachable
+    )));
+    assert!(is_network_unreachable_error(&Error::from(
+        ErrorKind::AddrNotAvailable
+    )));
+    assert!(!is_network_unreachable_error(&Error::from(
+        ErrorKind::HostUnreachable
     )));
 }
 

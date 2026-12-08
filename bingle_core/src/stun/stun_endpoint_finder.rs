@@ -34,6 +34,13 @@ pub trait StunEndpointFinder: Send + Sync {
     /// repeat_time_ms is used when state is CONSISTENT or INCONSISTENT.
     fn start(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64);
 
+    /// Restart polling with a new server list after a network change (issue #624), starting the
+    /// thread if it isn't running. Unlike `stop` then `start`, a family whose state the handler was
+    /// told is kept for one confirmation round, so the handler's view stays in step with the
+    /// finder's: a family that the new servers confirm is not reported again, one that changes is
+    /// reported, and one that has no answer by the end of the round is reported as None.
+    fn restart(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64);
+
     /// Stop the background thread and clean up resources.
     fn stop(&mut self);
 
