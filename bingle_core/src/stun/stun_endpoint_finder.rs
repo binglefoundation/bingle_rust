@@ -41,6 +41,14 @@ pub trait StunEndpointFinder: Send + Sync {
     /// reported, and one that has no answer by the end of the round is reported as None.
     fn restart(&mut self, servers: Vec<SocketAddr>, search_time_ms: u64, repeat_time_ms: u64);
 
+    /// Add `servers` that aren't already polled to the server list, keeping every state as it is:
+    /// a family the list was built without (its names didn't resolve then) gains its servers once
+    /// they resolve (issue #625). The next poll includes them.
+    fn add_servers(&mut self, servers: Vec<SocketAddr>);
+
+    /// The servers polled now: those configured, less any pruned for never answering.
+    fn servers(&self) -> Vec<SocketAddr>;
+
     /// Stop the background thread and clean up resources.
     fn stop(&mut self);
 

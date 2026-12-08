@@ -497,7 +497,26 @@ impl StunEndpointFinderImpl {
         carry: bool,
     ) {
         let mut inner = self.inner.lock().unwrap();
-        inner.servers = servers.into_iter().map(ServerStatus::new).collect();
+        // On a restart, a server that answered before stays known-good, so it isn't pruned while
+        // its family is down and is still polled when the family comes back (issue #625).
+        let answered_before: Vec<SocketAddr> = if carry {
+            inner
+                .servers
+                .iter()
+                .filter(|s| s.ever_responded)
+                .map(|s| s.addr)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        inner.servers = servers
+            .into_iter()
+            .map(|addr| {
+                let mut status = ServerStatus::new(addr);
+                status.ever_responded = answered_before.contains(&addr);
+                status
+            })
+            .collect();
         inner.search_ticks = (search_time_ms / TICK_MS).max(1);
         inner.repeat_ticks = (repeat_time_ms / TICK_MS).max(1);
         inner.state = StunState::None;
@@ -703,6 +722,26 @@ impl StunEndpointFinder for StunEndpointFinderImpl {
             tracing::warn!("[StunEndpointFinder] stop called without start");
         }
         tracing::info!("[StunEndpointFinder] stopped background thread");
+    }
+
+    fn servers(&self) -> Vec<SocketAddr> {
+        self.inner
+            .lock()
+            .unwrap()
+            .servers
+            .iter()
+            .map(|s| s.addr)
+            .collect()
+    }
+
+    fn add_servers(&mut self, servers: Vec<SocketAddr>) {
+        let mut inner = self.inner.lock().unwrap();
+        for addr in servers {
+            if inner.servers.iter().all(|s| s.addr != addr) {
+                tracing::info!("[STUN] adding server {}", addr);
+                inner.servers.push(ServerStatus::new(addr));
+            }
+        }
     }
 
     fn process_packet(&mut self, from: SocketAddr, data: &[u8]) {
