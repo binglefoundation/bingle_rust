@@ -5,7 +5,7 @@ permalink: /terms/
 
 # Bingle Terms of Use
 
-**Version 2** · Draft pending legal review
+**Version 2**
 
 These Terms of Use apply to your use of the Bingle network, through any client app. The Bingle network is supported by the Bingle Foundation ("we", "us"). They apply in addition to the licence under which you obtained your client app. For App Store downloads, that is Apple's [Standard Licensed Application End User License Agreement](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/).
 
