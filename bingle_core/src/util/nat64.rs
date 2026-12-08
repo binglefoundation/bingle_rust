@@ -10,6 +10,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The well-known name whose AAAA answer reveals the NAT64 prefix (RFC 7050).
@@ -228,6 +229,10 @@ pub struct Nat64 {
     /// finding was cleared. It holds for `hold`, then IPv4 is tried natively again.
     no_ipv4_route_since: Mutex<Option<Instant>>,
     hold: Duration,
+    /// Whether IPv4 peers can't be reached at all: the latest send to one failed because the
+    /// network has no IPv4 route, with no NAT64 prefix to carry it (issue #624). Cleared by a send
+    /// to an IPv4 peer that goes out, and on a network change.
+    ipv4_unreachable: AtomicBool,
 }
 
 impl Nat64 {
@@ -240,6 +245,7 @@ impl Nat64 {
             prefixes: Mutex::new(configured.into_iter().collect()),
             no_ipv4_route_since: Mutex::new(None),
             hold: NO_IPV4_ROUTE_HOLD,
+            ipv4_unreachable: AtomicBool::new(false),
         }
     }
 
@@ -254,6 +260,7 @@ impl Nat64 {
     /// a network change. Returns the prefixes now in use.
     pub fn rediscover(&self) -> Vec<Nat64Prefix> {
         self.clear_no_ipv4_route();
+        self.ipv4_unreachable.store(false, Ordering::SeqCst);
         let found = if let Some(p) = self.configured {
             vec![p]
         } else {
@@ -322,6 +329,28 @@ impl Nat64 {
         recent && !self.prefixes().is_empty()
     }
 
+    /// Note that a send to an IPv4 peer failed because this network has no IPv4 route and no NAT64
+    /// prefix to reach it through (issue #624).
+    pub fn note_ipv4_unreachable(&self) {
+        if !self.ipv4_unreachable.swap(true, Ordering::SeqCst) {
+            tracing::info!("[nat64] IPv4 peers unreachable: no IPv4 route and no NAT64 prefix");
+        }
+    }
+
+    /// Note that a send to an IPv4 peer went out, natively or through NAT64.
+    pub fn note_ipv4_reached(&self) {
+        if self.ipv4_unreachable.load(Ordering::SeqCst)
+            && self.ipv4_unreachable.swap(false, Ordering::SeqCst)
+        {
+            tracing::info!("[nat64] IPv4 peers reachable again");
+        }
+    }
+
+    /// Whether the latest send to an IPv4 peer failed for lack of any route to it.
+    pub fn ipv4_unreachable(&self) -> bool {
+        self.ipv4_unreachable.load(Ordering::SeqCst)
+    }
+
     /// The synthesised IPv6 destination for IPv4 peer `to`, under the first prefix in use.
     pub fn synthesise(&self, to: SocketAddr) -> Option<SocketAddr> {
         let SocketAddr::V4(v4) = to else {
@@ -349,6 +378,15 @@ impl Nat64 {
         }
         from
     }
+}
+
+/// Whether a send error means the network has no route for the address family, as against one
+/// host being unreachable: the signal that IPv4 peers can't be reached at all (issue #624).
+pub fn is_network_unreachable_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::AddrNotAvailable
+    ) || matches!(e.raw_os_error(), Some(code) if code == libc::EAFNOSUPPORT)
 }
 
 /// Whether a send error means "no route to that address family or host", the signal that this

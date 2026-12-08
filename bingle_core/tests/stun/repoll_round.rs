@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use bingle_core::stun::{AddrFamily, StunEndpointFinder, StunEndpointFinderImpl, StunState};
 
-type FamilyLog = Arc<Mutex<Vec<(AddrFamily, StunState, Option<SocketAddr>)>>>;
+pub type FamilyLog = Arc<Mutex<Vec<(AddrFamily, StunState, Option<SocketAddr>)>>>;
 
 /// A Binding success response carrying XOR-MAPPED-ADDRESS for `mapped`, in either family.
-fn response_for(mapped: SocketAddr) -> Vec<u8> {
+pub fn response_for(mapped: SocketAddr) -> Vec<u8> {
     let cookie = [0x21u8, 0x12, 0xA4, 0x42];
     let txid: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     let mut value = vec![0x00];
@@ -45,23 +45,23 @@ fn response_for(mapped: SocketAddr) -> Vec<u8> {
     pkt
 }
 
-fn addr(s: &str) -> SocketAddr {
+pub fn addr(s: &str) -> SocketAddr {
     s.parse().unwrap()
 }
 
 /// Two IPv4 and two IPv6 servers, and the endpoint each family maps to.
-struct DualStack {
-    finder: StunEndpointFinderImpl,
-    log: FamilyLog,
-    v4s: [SocketAddr; 2],
-    v6s: [SocketAddr; 2],
-    mapped4: SocketAddr,
-    mapped6: SocketAddr,
+pub struct DualStack {
+    pub finder: StunEndpointFinderImpl,
+    pub log: FamilyLog,
+    pub v4s: [SocketAddr; 2],
+    pub v6s: [SocketAddr; 2],
+    pub mapped4: SocketAddr,
+    pub mapped6: SocketAddr,
 }
 
 impl DualStack {
     /// A finder that searches every tick and re-polls every `repeat_ticks` once settled.
-    fn new(repeat_ticks: u64, silence: Option<Duration>) -> DualStack {
+    pub fn new(repeat_ticks: u64, silence: Option<Duration>) -> DualStack {
         let v4s = [addr("1.1.1.1:3478"), addr("8.8.8.8:3478")];
         let v6s = [addr("[2606:4700::1]:3478"), addr("[2001:4860::1]:19302")];
         let mut finder = StunEndpointFinderImpl::new();
@@ -86,7 +86,7 @@ impl DualStack {
     }
 
     /// Search, answer from all four servers, and return once both families are Consistent.
-    fn settled(repeat_ticks: u64, silence: Option<Duration>) -> DualStack {
+    pub fn settled(repeat_ticks: u64, silence: Option<Duration>) -> DualStack {
         let mut d = DualStack::new(repeat_ticks, silence);
         d.finder.test_ticks(1);
         d.reply_all();
@@ -102,24 +102,24 @@ impl DualStack {
         d
     }
 
-    fn reply_v4(&mut self, i: usize) {
+    pub fn reply_v4(&mut self, i: usize) {
         self.finder
             .process_packet(self.v4s[i], &response_for(self.mapped4));
     }
 
-    fn reply_v6(&mut self, i: usize) {
+    pub fn reply_v6(&mut self, i: usize) {
         self.finder
             .process_packet(self.v6s[i], &response_for(self.mapped6));
     }
 
-    fn reply_all(&mut self) {
+    pub fn reply_all(&mut self) {
         self.reply_v4(0);
         self.reply_v6(0);
         self.reply_v4(1);
         self.reply_v6(1);
     }
 
-    fn last(&self, family: AddrFamily) -> Option<(StunState, Option<SocketAddr>)> {
+    pub fn last(&self, family: AddrFamily) -> Option<(StunState, Option<SocketAddr>)> {
         self.log
             .lock()
             .unwrap()
@@ -129,7 +129,7 @@ impl DualStack {
             .map(|(_, st, ep)| (*st, *ep))
     }
 
-    fn events(&self) -> Vec<(AddrFamily, StunState, Option<SocketAddr>)> {
+    pub fn events(&self) -> Vec<(AddrFamily, StunState, Option<SocketAddr>)> {
         self.log.lock().unwrap().clone()
     }
 }

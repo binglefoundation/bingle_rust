@@ -72,7 +72,7 @@ impl StunResolver for FakeStun {
     }
 }
 
-/// Records the servers each `start` is given.
+/// Records the servers each `start` or `restart` is given.
 struct RecordingFinder {
     starts: Arc<Mutex<Vec<Vec<SocketAddr>>>>,
 }
@@ -80,6 +80,9 @@ struct RecordingFinder {
 impl StunEndpointFinder for RecordingFinder {
     fn init(&mut self, _servers: Vec<SocketAddr>, _search_time_ms: u64, _repeat_time_ms: u64) {}
     fn start(&mut self, servers: Vec<SocketAddr>, _search_time_ms: u64, _repeat_time_ms: u64) {
+        self.starts.lock().expect("starts").push(servers);
+    }
+    fn restart(&mut self, servers: Vec<SocketAddr>, _search_time_ms: u64, _repeat_time_ms: u64) {
         self.starts.lock().expect("starts").push(servers);
     }
     fn stop(&mut self) {}

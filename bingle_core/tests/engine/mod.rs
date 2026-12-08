@@ -115,3 +115,6 @@ pub mod endpoint6_advert;
 
 #[path = "network_change.rs"]
 pub mod network_change;
+
+#[path = "ipv4_lost_network_change.rs"]
+pub mod ipv4_lost_network_change;

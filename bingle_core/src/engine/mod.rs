@@ -1038,9 +1038,11 @@ impl Engine {
                 );
                 return;
             }
+            // A restart, not stop and start: the engine still holds the states the finder
+            // reported on the old network, and a family the new network doesn't answer must be
+            // reported as lost (issue #624).
             if let Ok(mut f) = finder.lock() {
-                f.stop();
-                f.start(servers, 2_000, 60_000);
+                f.restart(servers, 2_000, 60_000);
             }
         });
     }
@@ -2967,7 +2969,18 @@ impl Engine {
     }
 
     /// Drop a home relay that failed to register us and register with another (issue #381).
+    ///
+    /// When the relay failed because IPv4 peers can't be reached at all while IPv6 STUN answers,
+    /// this is IPv4 loss, not a relay fault: the registration moves to IPv6, as `on_stun_none`
+    /// would move it, instead of searching relays over IPv4 (issue #624).
     fn switch_home_relay(&self, failed_relay_id: &str) -> bool {
+        if self.ipv4_unreachable_while_ipv6_answers() {
+            tracing::warn!(
+                "[Engine::switch_home_relay] home relay {} unreachable: no IPv4 route, IPv6 answers; moving registration to IPv6",
+                failed_relay_id
+            );
+            return self.move_registration_to_ipv6_unless_pending();
+        }
         tracing::warn!(
             "[Engine::switch_home_relay] home relay {} failed; finding another",
             failed_relay_id
@@ -3547,6 +3560,36 @@ impl Engine {
         self.notify_listening(false);
     }
 
+    /// The STUN finder's state-change handler: each family's state goes to the engine, through a
+    /// weak handle to the owning API, as the STUN worker thread reports it.
+    fn stun_state_change_handler(&self) -> crate::stun::stun_endpoint_finder::StateChangeHandler {
+        let api_weak = self.bingle_api.clone();
+        Arc::new(move |family, st, ep| {
+            let Some(api) = api_weak.upgrade() else {
+                return;
+            };
+            api.with_engine(&mut |e| {
+                if family == crate::stun::AddrFamily::V6 {
+                    e.stun_v6_process(st, ep);
+                    return;
+                }
+                e.note_stun_v4_state(st);
+                // An IPv4 state change is also the first chance to see that the host has no
+                // IPv6 route at all, when no IPv6 server ever answers.
+                e.reclassify_nat_v6();
+                if st == crate::stun::stun_endpoint_finder::StunState::Consistent {
+                    e.on_stun_consistent(ep);
+                } else if st == crate::stun::stun_endpoint_finder::StunState::Inconsistent {
+                    e.on_stun_inconsistent();
+                } else if st == crate::stun::stun_endpoint_finder::StunState::Blocked {
+                    e.on_stun_blocked();
+                } else if st == crate::stun::stun_endpoint_finder::StunState::None {
+                    e.on_stun_none();
+                }
+            });
+        })
+    }
+
     /// Configure STUN send/state handlers and start the finder after DTLS and mux are running.
     fn start_stun_find(
         &self,
@@ -3554,8 +3597,6 @@ impl Engine {
         finder: &Arc<Mutex<Box<dyn StunEndpointFinder + Send + Sync>>>,
         mux: &Arc<UdpNetworkMux>,
     ) -> Result<(), BingleError> {
-        // Weak handle to the owning API for callbacks invoked from the STUN worker thread.
-        let api_weak = self.bingle_api.clone();
         if let Ok(mut f) = finder.lock() {
             // Route STUN outbound packets through the UDP mux
             let mux_clone = mux.clone();
@@ -3588,30 +3629,7 @@ impl Engine {
             })));
 
             // Wire STUN state changes into Engine handlers.
-            f.set_state_change_handler(Some(Arc::new(move |family, st, ep| {
-                let Some(api) = api_weak.upgrade() else {
-                    return;
-                };
-                api.with_engine(&mut |e| {
-                    if family == crate::stun::AddrFamily::V6 {
-                        e.stun_v6_process(st, ep);
-                        return;
-                    }
-                    e.note_stun_v4_state(st);
-                    // An IPv4 state change is also the first chance to see that the host has no
-                    // IPv6 route at all, when no IPv6 server ever answers.
-                    e.reclassify_nat_v6();
-                    if st == crate::stun::stun_endpoint_finder::StunState::Consistent {
-                        e.on_stun_consistent(ep);
-                    } else if st == crate::stun::stun_endpoint_finder::StunState::Inconsistent {
-                        e.on_stun_inconsistent();
-                    } else if st == crate::stun::stun_endpoint_finder::StunState::Blocked {
-                        e.on_stun_blocked();
-                    } else if st == crate::stun::stun_endpoint_finder::StunState::None {
-                        e.on_stun_none();
-                    }
-                });
-            })));
+            f.set_state_change_handler(Some(self.stun_state_change_handler()));
 
             // Kick off STUN polling using provided servers
             let servers = Self::stun_server_addresses_with(options, self.stun_resolver.clone());

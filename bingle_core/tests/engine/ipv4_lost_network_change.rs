@@ -1,0 +1,284 @@
+// Issue #624: a dual-stack client that loses IPv4 must move its registration to IPv6, both when
+// the loss comes with a network change and when only its relay sends show it.
+//
+// What runs for real: `Engine::start` (its dual-stack UDP mux on loopback, the STUN endpoint
+// finder and the handlers that wire them to the engine), STUN servers on 127.0.0.1 and ::1,
+// `Engine::network_change` (re-resolving the STUN names and restarting the finder), the mux's send
+// path that notes IPv4 as unreachable, and the engine's IPv4-loss handling.
+//
+// What is faked: the OS refusing IPv4 (`set_ipv4_down_for_tests` fails native IPv4 sends with
+// "network unreachable" before the system call), DNS (the STUN name resolves to IPv6 only after the
+// change, as on the device), and the relays' answers (relay messages to IPv4 are written through
+// the engine's mux, as DTLS would write them, then answered by the recording network).
+
+use bingle_core::api::bingle_api::StartOptions;
+use bingle_core::engine::register_v6::Ipv4LossAction;
+use bingle_core::engine::{Engine, EngineState, NatType};
+use bingle_core::relay::relay_finder::{AddrFamily, RelayInfo};
+use bingle_core::stun::StunState;
+use bingle_core::stun::simple_stun_server::{self, SimpleStunServer};
+use bingle_core::util::nat64::Nat64Resolver;
+use bingle_core::util::stun_servers::StunResolver;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::relay_family::{Network, RELAY_B, build_with, engine, relay, v6};
+
+const STUN_HOST: &str = "stun.ipv4-lost.test:3478";
+
+/// No NAT64 on either network.
+struct NoNat64;
+
+impl Nat64Resolver for NoNat64 {
+    fn aaaa(&self, _host: &str) -> Vec<Ipv6Addr> {
+        Vec::new()
+    }
+    fn synthesise(&self, _v4: Ipv4Addr) -> Option<Ipv6Addr> {
+        None
+    }
+}
+
+/// The STUN name resolves to every server while IPv4 is up, and to the IPv6 servers only once it
+/// is gone: with no IPv4 route, only AAAA answers come back.
+struct Dns {
+    v4: Vec<SocketAddr>,
+    v6: Vec<SocketAddr>,
+    ipv4_gone: Arc<AtomicBool>,
+}
+
+impl StunResolver for Dns {
+    fn resolve(&self, entry: &str) -> std::io::Result<Vec<SocketAddr>> {
+        assert_eq!(entry, STUN_HOST);
+        let mut out = self.v6.clone();
+        if !self.ipv4_gone.load(Ordering::SeqCst) {
+            out.extend(self.v4.iter().copied());
+        }
+        Ok(out)
+    }
+}
+
+/// Two STUN servers in each family on loopback.
+struct StunServers {
+    servers: Vec<SimpleStunServer>,
+}
+
+impl StunServers {
+    fn start() -> StunServers {
+        let bind = |a: &str| {
+            SimpleStunServer::start(simple_stun_server::StartOptions {
+                bind_addr: a.parse().unwrap(),
+                ..Default::default()
+            })
+            .expect("STUN server")
+        };
+        StunServers {
+            servers: vec![
+                bind("127.0.0.1:0"),
+                bind("127.0.0.1:0"),
+                bind("[::1]:0"),
+                bind("[::1]:0"),
+            ],
+        }
+    }
+
+    fn of(&self, ipv4: bool) -> Vec<SocketAddr> {
+        self.servers
+            .iter()
+            .map(|s| s.local_addr())
+            .filter(|a| a.is_ipv4() == ipv4)
+            .collect()
+    }
+}
+
+impl Drop for StunServers {
+    fn drop(&mut self) {
+        for s in self.servers.iter_mut() {
+            s.stop();
+        }
+    }
+}
+
+type AppLog = Arc<Mutex<Vec<(bool, NatType)>>>;
+
+struct Client {
+    network: Arc<Network>,
+    app: AppLog,
+    ipv4_gone: Arc<AtomicBool>,
+    home: RelayInfo,
+    _stun: StunServers,
+    _relay_sink: UdpSocket,
+}
+
+impl Client {
+    fn engine(&self) -> &Arc<Engine> {
+        engine(&self.network)
+    }
+
+    /// Take IPv4 away: native IPv4 sends fail, and DNS returns IPv6 addresses only.
+    fn lose_ipv4(&self) {
+        self.ipv4_gone.store(true, Ordering::SeqCst);
+        self.engine()
+            .mux_for_tests()
+            .expect("started")
+            .set_ipv4_down_for_tests(true);
+    }
+
+    fn never_stopped_listening(&self) -> bool {
+        self.network
+            .listening
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(l, _)| *l)
+            && self.app.lock().unwrap().iter().all(|(l, _)| *l)
+    }
+}
+
+fn wait_for(what: &str, limit: Duration, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A started dual-stack client whose real STUN finder has settled IPv4 and IPv6, registered over
+/// IPv4 with a home relay that also has an IPv6 endpoint.
+fn registered_dual_stack_client() -> Client {
+    let stun = StunServers::start();
+    let ipv4_gone = Arc::new(AtomicBool::new(false));
+    let options = StartOptions {
+        handle: "test_ipv4_lost_network_change".to_string(),
+        stun_hosts: Some(vec![STUN_HOST.to_string()]),
+        ..StartOptions::new("".into())
+    };
+    let dns = Arc::new(Dns {
+        v4: stun.of(true),
+        v6: stun.of(false),
+        ipv4_gone: ipv4_gone.clone(),
+    });
+    let (network, _api) = build_with(AddrFamily::V4, &options, |e| {
+        e.set_network_resolvers_for_tests(Box::new(NoNat64), dns);
+    });
+    // The home relay's IPv4 endpoint is a loopback socket, so the writes before the loss go
+    // somewhere; its IPv6 endpoint is only ever answered by the recording network.
+    let relay_sink = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = relay_sink.local_addr().unwrap().port();
+    let home = relay(RELAY_B, relay_sink.local_addr().unwrap(), Some(v6(port)));
+
+    let eng = engine(&network);
+    // When IPv6 settles before IPv4, the engine schedules an IPv6 registration check and holds it
+    // pending for the grace period; keep that short so the check finds IPv4 settled and ends.
+    eng.test_set_ipv4_settle_grace(Duration::from_millis(50));
+    eng.test_set_relay_finder_for_inconsistent(vec![home.clone()]);
+    eng.start(&options).expect("engine start");
+    network.send_ipv4_through(eng.mux_for_tests().expect("started"));
+
+    wait_for(
+        "IPv4 and IPv6 STUN to settle",
+        Duration::from_secs(10),
+        || {
+            eng.stun_v4_state() == StunState::Consistent
+                && eng.ipv4_loss_action() == Ipv4LossAction::MoveToIpv6
+        },
+    );
+    eng.test_register_with_relay_direct(home.clone());
+    assert_eq!(eng.state(), EngineState::Registered, "registered over IPv4");
+    assert_eq!(eng.relay_family(), AddrFamily::V4);
+
+    let app: AppLog = Arc::new(Mutex::new(Vec::new()));
+    let sink = app.clone();
+    eng.set_on_listening_handler(Some(Arc::new(move |listening, nat, _nat6| {
+        sink.lock().unwrap().push((listening, nat));
+    })));
+    eng.notify_listening(true);
+    app.lock().unwrap().clear();
+    network.listening.lock().unwrap().clear();
+
+    Client {
+        network,
+        app,
+        ipv4_gone,
+        home,
+        _stun: stun,
+        _relay_sink: relay_sink,
+    }
+}
+
+fn registered_over_ipv6(eng: &Engine) -> bool {
+    eng.state() == EngineState::Registered && eng.relay_family() == AddrFamily::V6
+}
+
+#[ntest::timeout(40_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn losing_ipv4_with_a_network_change_moves_the_registration_to_ipv6() {
+    let client = registered_dual_stack_client();
+    let eng = client.engine();
+    let home6 = client.home.usable_endpoint6().expect("home relay IPv6");
+
+    client.lose_ipv4();
+    eng.network_change();
+
+    // The restarted finder holds IPv4 for one round, sees IPv6 answer and IPv4 not, and reports
+    // IPv4 as lost: the engine moves to the home relay's IPv6 endpoint.
+    wait_for(
+        "the registration to move to IPv6",
+        Duration::from_secs(20),
+        || registered_over_ipv6(eng),
+    );
+    assert_eq!(eng.stun_v4_state(), StunState::None);
+    assert_eq!(client.network.sent("Listen").last(), Some(&home6));
+    assert_eq!(
+        eng.relay_keep_alive_target_for_tests(),
+        Some((RELAY_B.to_string(), home6))
+    );
+    assert_eq!(eng.nat_type(), NatType::NoConnection);
+    assert!(
+        client.never_stopped_listening(),
+        "the app is never told it stopped listening: {:?} {:?}",
+        client.network.listening.lock().unwrap(),
+        client.app.lock().unwrap()
+    );
+    eng.stop();
+}
+
+#[ntest::timeout(40_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn relay_sends_failing_for_lack_of_an_ipv4_route_move_the_registration_to_ipv6() {
+    let client = registered_dual_stack_client();
+    let eng = client.engine();
+    let home4 = client.home.address();
+    let home6 = client.home.usable_endpoint6().expect("home relay IPv6");
+
+    // No network change: the finder still reports IPv4 as it was, and only the relay sends fail.
+    client.lose_ipv4();
+    let status_checks_before = client.network.sent("getRelaysStatus").len();
+    eng.on_foreground(); // refreshes the home relay registration
+
+    wait_for(
+        "the registration to move to IPv6",
+        Duration::from_secs(20),
+        || registered_over_ipv6(eng),
+    );
+    assert!(
+        eng.nat64().ipv4_unreachable(),
+        "the mux noted that IPv4 can't be reached"
+    );
+    let listens = client.network.sent("Listen");
+    assert_eq!(listens.last(), Some(&home6));
+    assert!(
+        listens.contains(&home4),
+        "the IPv4 listen was tried first: {listens:?}"
+    );
+    assert_eq!(
+        client.network.sent("getRelaysStatus").len(),
+        status_checks_before,
+        "no search for another IPv4 relay"
+    );
+    assert!(client.never_stopped_listening());
+    eng.stop();
+}

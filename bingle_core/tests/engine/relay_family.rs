@@ -45,6 +45,10 @@ pub struct Network {
     // Each relay's IPv4 endpoint by id, as its status response reports it.
     relays_v4: Mutex<Vec<(String, SocketAddr)>>,
     engine: OnceLock<Arc<Engine>>,
+    // When set, a relay message to an IPv4 address is first written through this socket, as the
+    // DTLS layer would write it, and fails as that write fails (issue #624). IPv6 relay messages
+    // are answered without a write: the test relays' IPv6 addresses aren't on this host.
+    ipv4_socket: OnceLock<Arc<bingle_core::dtls::UdpNetworkMux>>,
 }
 
 impl Network {
@@ -56,6 +60,13 @@ impl Network {
             .filter(|(t, _)| t == ty)
             .map(|(_, a)| *a)
             .collect()
+    }
+
+    /// Write IPv4 relay messages through `socket` from now on.
+    pub fn send_ipv4_through(&self, socket: Arc<bingle_core::dtls::UdpNetworkMux>) {
+        if self.ipv4_socket.set(socket).is_err() {
+            panic!("IPv4 socket already set");
+        }
     }
 }
 
@@ -80,6 +91,17 @@ impl InnerBingleApi for NetworkApi {
             .unwrap_or("")
             .to_string();
         self.0.sends.lock().unwrap().push((ty.clone(), addr));
+        if let Some(socket) = self.0.ipv4_socket.get()
+            && addr.is_ipv4()
+        {
+            use bingle_core::dtls::NetworkMux;
+            socket
+                .write(nsk, ty.as_bytes())
+                .map_err(|e| BingleError::Send {
+                    kind: bingle_core::api::bingle_api::SendFailureKind::PeerUnreachable,
+                    detail: e,
+                })?;
+        }
         match ty.as_str() {
             "getRelaysStatus" => {
                 let status_addr = self
@@ -142,16 +164,29 @@ pub fn build(
     Arc<Network>,
     bingle_core::api::bingle_api::BingleApiBothType,
 ) {
+    build_with(
+        family,
+        &StartOptions::new("test_relay_family".into()),
+        |_| {},
+    )
+}
+
+/// As [`build`], with `options`, and `configure` run on the engine before it is shared.
+pub fn build_with(
+    family: AddrFamily,
+    options: &StartOptions,
+    configure: impl FnOnce(&mut Engine),
+) -> (
+    Arc<Network>,
+    bingle_core::api::bingle_api::BingleApiBothType,
+) {
     let network = Arc::new(Network::default());
     let api = to_weak_api_both(MockApiBoth::new_with_both_overrides(
         Arc::new(NetworkApi(network.clone())),
         Arc::new(NetworkInternal(network.clone())),
     ));
-    let eng = Engine::new_with_dtls(
-        &StartOptions::new("test_relay_family".into()),
-        api.clone(),
-        Box::new(NullDtls),
-    );
+    let mut eng = Engine::new_with_dtls(options, api.clone(), Box::new(NullDtls));
+    configure(&mut eng);
     eng.set_router(Arc::new(Router::new(api.clone())));
     eng.test_set_relay_keep_alive_interval(Duration::from_secs(3600));
     eng.test_set_relay_family(family);

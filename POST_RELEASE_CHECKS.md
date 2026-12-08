@@ -42,6 +42,19 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 5 logs `reaching relays over IPv4 again and re-registering`, and the node registers over IPv4;
   - every message in steps 2, 4 and 5 is delivered.
 
+### #624 a client that loses IPv4 with a network change registers over IPv6
+
+- **Merged in:** the PR for #624; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log; a dual-stack Wi-Fi network; a second account on another device; at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
+- **Steps:** this is check a5 in the 0.4.0 rollout.
+  1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
+  2. In the iPhone's Wi-Fi settings, set IPv4 to a manual address with no router, and save. This takes IPv4 away and raises a network change.
+  3. Within a minute, send a message to the other account, then one back.
+- **Passes when:**
+  - step 2 logs `[STUN] closing the confirmation round after a restart`, then `moving registration to IPv6` and `registration moved to IPv6`, and the indicator never shows no connection;
+  - no `no available relay` is logged after step 2;
+  - both messages in step 3 are delivered.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).
