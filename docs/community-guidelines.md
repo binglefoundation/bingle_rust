@@ -5,7 +5,7 @@ permalink: /community-guidelines/
 
 # Bingle Community Guidelines
 
-**Version 1** · Draft pending legal review
+**Version 1**
 
 Bingle is for private conversations between people who want to talk to each other. These guidelines describe what is not allowed. They are part of the [Bingle Terms of Use](../terms/), and breaking them can get you blocked from the Bingle network.
 
