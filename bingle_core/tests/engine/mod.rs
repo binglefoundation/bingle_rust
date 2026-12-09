@@ -24,6 +24,9 @@ pub mod ddb_client_non_optional;
 #[path = "seen_endpoints.rs"]
 pub mod seen_endpoints;
 
+#[path = "seen_endpoints_expiry.rs"]
+pub mod seen_endpoints_expiry;
+
 #[path = "engine_bind_unspecified_ip.rs"]
 pub mod engine_bind_unspecified_ip;
 
