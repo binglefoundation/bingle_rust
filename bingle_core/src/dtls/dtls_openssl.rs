@@ -1311,8 +1311,44 @@ pub mod openssl_impl {
 
     /// The time left before `ssl`'s current DTLS flight is due to be retransmitted, or `None` when
     /// no retransmission timer is running.
+    ///
+    /// With the rust-openssl fork patched in (see the workspace Cargo.toml), this is
+    /// `ssl.dtls_timeout()`. Until a release includes it, it calls OpenSSL the same way.
     fn dtls_retransmit_timeout(ssl: &openssl::ssl::SslRef) -> Option<std::time::Duration> {
-        ssl.dtls_timeout()
+        // ssl.dtls_timeout()
+        dtls_get_timeout(ssl)
+    }
+
+    /// `DTLS_CTRL_GET_TIMEOUT` from OpenSSL's `ssl.h`: `DTLSv1_get_timeout` is a macro over
+    /// `SSL_ctrl` with it, so `openssl-sys` doesn't export a function for it.
+    const DTLS_CTRL_GET_TIMEOUT: std::ffi::c_int = 73;
+
+    /// `DTLSv1_get_timeout(ssl, &tv)`: the time left on `ssl`'s DTLS retransmission timer, or
+    /// `None` when no timer is running.
+    fn dtls_get_timeout(ssl: &openssl::ssl::SslRef) -> Option<std::time::Duration> {
+        use foreign_types::ForeignTypeRef;
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        // SAFETY: `ssl` is a live SSL for the whole call. DTLS_CTRL_GET_TIMEOUT only reads the
+        // connection's timer and writes a `struct timeval` through the pointer, which points at
+        // `tv` and outlives the call. It does no I/O, so it is safe outside tokio-openssl's
+        // stream context.
+        let running = unsafe {
+            openssl_sys::SSL_ctrl(
+                ssl.as_ptr(),
+                DTLS_CTRL_GET_TIMEOUT,
+                0,
+                (&mut tv as *mut libc::timeval).cast(),
+            )
+        };
+        (running > 0).then(|| {
+            std::time::Duration::new(
+                u64::try_from(tv.tv_sec).unwrap_or(0),
+                u32::try_from(tv.tv_usec).unwrap_or(0).saturating_mul(1000),
+            )
+        })
     }
 
     impl AsyncRead for CommonNetworkMuxConn {

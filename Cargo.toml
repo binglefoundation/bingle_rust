@@ -32,8 +32,10 @@ opt-level = 3
 opt-level = 3
 
 
-# DTLS retransmission timer (bingle_rust #647): `SslRef::dtls_timeout` from the rust-openssl fork,
-# until upstream releases it.
-[patch.crates-io]
-openssl = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
-openssl-sys = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
+# DTLS retransmission timer (bingle_rust #647): `SslRef::dtls_timeout` comes from a rust-openssl
+# fork, proposed upstream. Until a release includes it, bingle_core uses a local wrapper with the
+# same logic (`dtls_retransmit_timeout` in dtls_openssl.rs). To build against the fork instead,
+# uncomment these lines and switch that function to `ssl.dtls_timeout()`.
+# [patch.crates-io]
+# openssl = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
+# openssl-sys = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
