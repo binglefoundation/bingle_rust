@@ -350,9 +350,7 @@ impl Engine {
 
     /// Test helper: mark `addr` as an endpoint this node has sent to.
     pub fn test_mark_endpoint_seen(&self, addr: SocketAddr) {
-        if let Ok(mut seen) = self.seen_endpoints.lock() {
-            seen.insert(addr.into());
-        }
+        self.record_seen_endpoint(addr.into());
     }
 
     /// The IPv6 mapped address when the IPv6 STUN result is one server, or several in agreement,
@@ -388,19 +386,11 @@ impl Engine {
 
     /// The IPv6 endpoints this node has sent to, for the corner exclusion.
     fn seen_ipv6_endpoints(&self) -> Vec<InetSocketAddress> {
-        match self.seen_endpoints.lock() {
-            Ok(seen) => seen
-                .iter()
-                .filter(|ep| {
-                    SocketAddr::try_from((*ep).clone())
-                        .is_ok_and(|a| a.ip().to_canonical().is_ipv6())
-                })
-                .cloned()
-                .collect(),
-            Err(_) => {
-                tracing::error!("[Engine] seen_endpoints lock poisoned");
-                Vec::new()
-            }
-        }
+        self.current_seen_endpoints()
+            .into_iter()
+            .filter(|ep| {
+                SocketAddr::try_from(ep.clone()).is_ok_and(|a| a.ip().to_canonical().is_ipv6())
+            })
+            .collect()
     }
 }

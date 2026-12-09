@@ -26,6 +26,7 @@ pub mod nat_v6;
 /// Registering over IPv6 when IPv4 never settles (issue #551).
 pub mod register_v6;
 mod relay_init_mutex;
+pub mod seen_endpoints;
 /// The client side of the IPv6 triangle test (issue #499).
 pub mod triangle_v6;
 use crate::packet_transport::{DtlsReliablePacketTransport, PacketTransport};
@@ -374,8 +375,9 @@ pub struct Engine {
     peer_ddb_records: Mutex<Option<usize>>,
     // Signon completion signal
     signon_complete: Arc<(Mutex<bool>, Condvar)>,
-    // Set of endpoints we have sent to (or tried to: recorded before the send, #347)
-    seen_endpoints: Arc<Mutex<std::collections::HashSet<InetSocketAddress>>>,
+    // Endpoints we have sent to (or tried to: recorded before the send, #347), each with when we
+    // last did; entries expire after the list's expiry (#644). Not cleared by network_change().
+    seen_endpoints: Arc<Mutex<seen_endpoints::SeenEndpoints>>,
     // Tracks success/failure of the most recent send to each known endpoint
     endpoint_status:
         Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, EndpointStatus>>>,
@@ -869,7 +871,7 @@ impl Engine {
             pending_ip_change: Mutex::new(None),
             peer_ddb_records: Mutex::new(None),
             signon_complete: Arc::new((Mutex::new(false), Condvar::new())),
-            seen_endpoints: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            seen_endpoints: Arc::new(Mutex::new(seen_endpoints::SeenEndpoints::new())),
             endpoint_status: Arc::new(Mutex::new(HashMap::new())),
             direct_ipv6_paths: Mutex::new(HashMap::new()),
             direct_ipv6_deadline: Mutex::new(direct_ipv6::DIRECT_IPV6_DEADLINE),
@@ -1644,14 +1646,9 @@ impl Engine {
         self.connections.lock().map(|m| m.len()).unwrap_or(0)
     }
 
-    /// Testing helper: get copy of seen endpoints.
+    /// Testing helper: the seen endpoints that haven't expired.
     pub fn seen_endpoints_for_tests(&self) -> Vec<InetSocketAddress> {
-        self.seen_endpoints
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .collect()
+        self.current_seen_endpoints()
     }
 
     /// Testing helper: get a copy of the send_status map.
@@ -1711,10 +1708,8 @@ impl Engine {
         // DTLS ClientHello for a new peer) opens a path through our NAT to that address, even if
         // the handshake later fails or is still in progress; the triangle test excludes every
         // seen endpoint from its corner-node choice, so a missed one can fake a full cone (#347).
-        if let Some(addr) = to.inet_socket_address()
-            && let Ok(mut seen) = self.seen_endpoints.lock()
-        {
-            seen.insert(addr.into());
+        if let Some(addr) = to.inet_socket_address() {
+            self.record_seen_endpoint(addr.into());
         }
         // Perform the packet transport send using the configured transport (avoid pre-locking connections to
         // prevent rare OS mutex EINVAL during early send paths). We update the connection map only
@@ -2983,13 +2978,7 @@ impl Engine {
             self.maybe_start_ipv6_triangle();
             let to_addr = target.address();
             let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
-            let seen = self
-                .seen_endpoints
-                .lock()
-                .unwrap()
-                .iter()
-                .cloned()
-                .collect();
+            let seen = self.current_seen_endpoints();
             let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
                 app: None,
                 checking_endpoint: checking_ep.into(),
