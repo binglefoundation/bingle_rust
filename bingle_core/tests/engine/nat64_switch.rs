@@ -99,6 +99,7 @@ impl Switch {
 /// A started dual-stack client. With `stale_at_start`, its first NAT64 discovery and STUN lookup
 /// return the old network's answers, and IPv4 isn't up yet.
 fn client(stale_at_start: bool) -> Switch {
+    crate::util::test_util::init_test_logging();
     let stun = StunServers::start();
     let stale_discovery = Arc::new(AtomicBool::new(stale_at_start));
     let stale_dns = Arc::new(AtomicBool::new(stale_at_start));
@@ -123,14 +124,13 @@ fn client(stale_at_start: bool) -> Switch {
     eng.test_set_ipv4_settle_grace(Duration::from_millis(50));
     eng.test_set_stun_intervals(Duration::from_millis(200), Duration::from_secs(1));
     eng.test_set_nat64_recheck_delay(Duration::from_secs(2));
-    eng.start(&options).expect("engine start");
     let ipv4_up = Arc::new(AtomicBool::new(!stale_at_start));
     let up = ipv4_up.clone();
-    eng.mux_for_tests()
-        .expect("started")
-        .set_no_route_for_tests(Some(Arc::new(move |a: SocketAddr| {
-            under_old_prefix(&a) || (a.is_ipv4() && !up.load(Ordering::SeqCst))
-        })));
+    // The routes hold from the moment the mux is bound, before the first STUN poll.
+    eng.test_set_no_route(Some(Arc::new(move |a: SocketAddr| {
+        under_old_prefix(&a) || (a.is_ipv4() && !up.load(Ordering::SeqCst))
+    })));
+    eng.start(&options).expect("engine start");
     if stale_at_start {
         // IPv4 comes up a moment later, as on the device.
         std::thread::spawn(move || {

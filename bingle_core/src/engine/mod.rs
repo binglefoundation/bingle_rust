@@ -296,6 +296,8 @@ pub struct Engine {
     network_generation: std::sync::atomic::AtomicU64,
     // How long after a network change NAT64 is discovered again (issue #626); tests shorten it.
     nat64_recheck_delay: Mutex<Duration>,
+    // Test routes applied to the UDP mux as soon as `start` binds it (see `test_set_no_route`).
+    test_no_route: Mutex<Option<crate::dtls::network_mux_udp::NoRouteForTests>>,
     // The relay we most recently registered with. Retained so that, if our public endpoint
     // changes (e.g. a NAT port remap), we can re-register with the same relay on the new
     // mapping without a full re-discovery.
@@ -815,6 +817,7 @@ impl Engine {
             stun_reresolver: Mutex::new(None),
             network_generation: std::sync::atomic::AtomicU64::new(0),
             nat64_recheck_delay: Mutex::new(NAT64_RECHECK_DELAY),
+            test_no_route: Mutex::new(None),
             last_registered_relay: Mutex::new(None),
             last_reregister_at: Mutex::new(None),
             triangle_wait: Mutex::new(None),
@@ -1144,6 +1147,27 @@ impl Engine {
         if let Ok(mut g) = self.nat64_recheck_delay.lock() {
             *g = delay;
         }
+    }
+
+    /// Test helper: give the UDP mux `no_route` (see `UdpNetworkMux::set_no_route_for_tests`) as
+    /// soon as `start` binds it, before the first STUN poll. Call before `start`.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_set_no_route(&self, no_route: Option<crate::dtls::network_mux_udp::NoRouteForTests>) {
+        if let Ok(mut g) = self.test_no_route.lock() {
+            *g = no_route;
+        }
+    }
+
+    /// Apply the routes `test_set_no_route` gave, if any. Without the `test-hooks` feature none
+    /// can be given, so this does nothing.
+    fn apply_test_routes(&self, mux: &UdpNetworkMux) {
+        let rule = self.test_no_route.lock().ok().and_then(|g| g.clone());
+        #[cfg(feature = "test-hooks")]
+        if let Some(rule) = rule {
+            mux.set_no_route_for_tests(Some(rule));
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (rule, mux);
     }
 
     /// Test helper: the servers the running STUN finder polls.
@@ -2199,6 +2223,7 @@ impl Engine {
         let mut mux0 = UdpNetworkMux::bind_all(0, self.opts().ip_family)
             .map_err(|e| BingleError::Other(format!("Failed to bind UDP mux: {}", e)))?;
         self.attach_nat64(&mux0);
+        self.apply_test_routes(&mux0);
         let _local_addr: SocketAddr = mux0
             .local_addr()
             .map_err(|e| format!("Failed to get local addr: {}", e))?;
@@ -2494,6 +2519,7 @@ impl Engine {
         let mut mux0 = UdpNetworkMux::bind_all(port, family)
             .map_err(|e| BingleError::Other(format!("Failed to bind UDP mux: {}", e)))?;
         self.attach_nat64(&mux0);
+        self.apply_test_routes(&mux0);
         // Determine the concrete local address after bind (handles port 0)
         let _local_addr: SocketAddr = mux0
             .local_addr()
