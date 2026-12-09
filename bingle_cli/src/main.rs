@@ -25,6 +25,7 @@ use bingle_core::util::config_utils::{
     resolve_app_asset_ids,
 };
 use bingle_core::util::logging::{BingleFormatter, HandleLayer, LogMode};
+use bingle_core::util::passphrase_source::{resolve_passphrase_args, take_passphrase_env};
 use chrono::Utc;
 use ed25519_dalek::SigningKey;
 use tracing::warn;
@@ -165,6 +166,11 @@ fn init_logger_from_args(args: &mut Vec<String>) -> bingle_cli::logging::Console
 }
 
 fn main() {
+    // Take BINGLE_PASSPHRASE out of the environment first, so child processes don't inherit it
+    // (issue #628).
+    // SAFETY: this is the first statement of main, before the logger or any other thread starts,
+    // so no other thread can be reading or writing the environment.
+    let env_passphrase = unsafe { take_passphrase_env() };
     let mut args: Vec<String> = std::env::args().skip(1).collect();
 
     // Version is informational and must print cleanly to stdout regardless of any --log-level
@@ -194,6 +200,15 @@ fn main() {
     }
 
     let sub = args.remove(0);
+    // Every command sees the phrase as `--passphrase`, whether it came from that flag,
+    // --passphrase-file or BINGLE_PASSPHRASE (issue #628).
+    let args = match resolve_passphrase_args(args, env_passphrase) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(2);
+        }
+    };
     match sub.as_str() {
         "run" => cmd_run(args),
         "chat" => cmd_chat(args, log_sink),
@@ -218,6 +233,7 @@ fn print_usage_and_exit(code: i32) -> ! {
         "Usage: bingle_cli <run|chat|logclient|register|migrate|buybingle|sellbingle|checkrelays> [options]\n",
         "  Common options (for all commands): -h|--help | -V|--version | --log-warn|--warn|-q | --log-info|--info | --log-debug|--debug|-v | --log-trace|--vv|-vv | --log-mode <Plain|ANSI|AWS|JS> | --stun-servers <list> | --stun-servers-file <file>\n",
         "  Note: chat and checkrelays default to WARN-level logs so their output isn't buried under engine tracing; use --info or --debug to see more (or --log-level error for just the result).\n",
+        "  Note: wherever a command takes --passphrase <text>, the phrase can instead come from --passphrase-file <path> (add --remove-passphrase-file to delete the file once read) or the BINGLE_PASSPHRASE environment variable; --passphrase takes precedence, then the file. Prefer the file for services: arguments are visible to other processes.\n",
         "  Note: HTTP client detail (h2, hyper, hyper_util, reqwest) is capped at WARN at every level; set RUST_LOG (which overrides the level flags) to see it.\n",
         "  bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--reject-legacy-advert-dates] [--ipv6-triangle-test] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--sentinel-file <path>] [--echo] [--auto-migrate] [--log-mode <Plain|ANSI|AWS|JS>]\n",
         "  bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] [--to <handle> | --to-id <id>] [--state_file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--stun-servers <list>] [--stun-servers-file <file>] [--no-retries] [--store-forward <both|send|receive|none>] [--poll-interval <secs>] [--notify <url>] [--auto-migrate] [--plain] [--info|--debug]\n",

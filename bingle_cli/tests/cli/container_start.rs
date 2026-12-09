@@ -1,6 +1,7 @@
 // Tests for scripts/docker_start.sh (relay image) and scripts/docker_webserver_start.sh (webserver
 // image). They run each entrypoint with a stub program in place of the binary, which records the
-// arguments it was handed, and check what the script prints.
+// arguments and environment it was handed, and check what the script prints. The recovery phrase
+// reaches the binary only in a mode 0600 file named by --passphrase-file (issue #628).
 #![cfg(unix)]
 
 use std::fs;
@@ -12,9 +13,15 @@ use tempfile::TempDir;
 
 const PHRASE: &str = "abandon ability able about above absent absorb abstract";
 
-/// A stand-in program: writes each argument on its own line to $STUB_OUT/args.
-const STUB: &str = r#"#!/usr/bin/env bash
+/// A stand-in program: writes each argument on its own line to $STUB_OUT/args, and the environment
+/// it was started with to $STUB_OUT/env (from /proc on Linux, which is what other processes see).
+pub const STUB: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$@" >"$STUB_OUT/args"
+if [[ -r /proc/$$/environ ]]; then
+  tr '\0' '\n' </proc/$$/environ >"$STUB_OUT/env"
+else
+  env >"$STUB_OUT/env"
+fi
 "#;
 
 struct Harness {
@@ -25,6 +32,7 @@ impl Harness {
     fn new() -> Harness {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::create_dir(dir.path().join("out")).expect("mkdir");
+        fs::create_dir(dir.path().join("secrets")).expect("mkdir");
         let stub = dir.path().join("stub");
         fs::write(&stub, STUB).expect("write stub");
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -53,6 +61,7 @@ impl Harness {
             .env("NODE_FILE", self.path("node.json"))
             .env("HANDLE", "relay-1")
             .env("PASSPHRASE", PHRASE)
+            .env("PASSPHRASE_DIR", self.path("secrets"))
             .env("PORT", "12121");
         for (k, v) in env {
             cmd.env(k, v);
@@ -67,6 +76,36 @@ impl Harness {
             .map(str::to_string)
             .collect()
     }
+
+    fn env(&self) -> String {
+        fs::read_to_string(self.path("out/env")).expect("stub env")
+    }
+}
+
+/// Check the phrase reached the binary only in the file named by --passphrase-file, which has mode
+/// 0600 and is marked for removal, and not in its arguments or environment.
+pub fn assert_phrase_handed_over_in_a_file(args: &[String], env: &str, phrase: &str) {
+    assert!(
+        !args.iter().any(|a| a == "--passphrase"),
+        "--passphrase passed: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|a| a.contains("abandon")),
+        "phrase in the arguments: {args:?}"
+    );
+    assert!(!env.contains("abandon"), "phrase in the environment: {env}");
+    assert!(
+        args.iter().any(|a| a == "--remove-passphrase-file"),
+        "the phrase file is not marked for removal: {args:?}"
+    );
+    let file = value_of(args, "--passphrase-file").expect("--passphrase-file passed");
+    assert_eq!(fs::read_to_string(file).expect("phrase file"), phrase);
+    let mode = fs::metadata(file)
+        .expect("phrase file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "phrase file mode {mode:o}");
 }
 
 fn printed(out: &Output) -> String {
@@ -77,7 +116,7 @@ fn printed(out: &Output) -> String {
     )
 }
 
-fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+pub fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let i = args.iter().position(|a| a == flag)?;
     args.get(i + 1).map(String::as_str)
 }
@@ -98,7 +137,7 @@ pub fn relay_start_logs_the_command_without_the_passphrase() {
         "part of the passphrase printed: {text}"
     );
     assert!(
-        text.contains("--passphrase <set>"),
+        text.contains("--passphrase-file"),
         "command line not logged: {text}"
     );
     assert!(
@@ -108,13 +147,25 @@ pub fn relay_start_logs_the_command_without_the_passphrase() {
 }
 
 #[test]
-pub fn relay_start_still_hands_the_passphrase_to_the_binary() {
+pub fn relay_start_hands_the_passphrase_to_the_binary_in_a_file() {
     let h = Harness::new();
     let out = h.run("docker_start.sh", "BINGLE_CLI", &[]);
     assert!(out.status.success(), "script failed: {}", printed(&out));
     let args = h.args();
-    assert_eq!(value_of(&args, "--passphrase"), Some(PHRASE));
+    assert_phrase_handed_over_in_a_file(&args, &h.env(), PHRASE);
     assert_eq!(value_of(&args, "--handle"), Some("relay-1"));
+}
+
+#[test]
+pub fn relay_start_in_a_relay_hands_the_passphrase_to_the_binary_in_a_file() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[("RELAY", "1"), ("EXTERNAL_IP", "192.0.2.1")],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    assert_phrase_handed_over_in_a_file(&h.args(), &h.env(), PHRASE);
 }
 
 #[test]
@@ -128,10 +179,10 @@ pub fn webserver_start_logs_the_command_without_the_passphrase() {
         "part of the passphrase printed: {text}"
     );
     assert!(
-        text.contains("--passphrase <set>"),
+        text.contains("--passphrase-file"),
         "command line not logged: {text}"
     );
-    assert_eq!(value_of(&h.args(), "--passphrase"), Some(PHRASE));
+    assert_phrase_handed_over_in_a_file(&h.args(), &h.env(), PHRASE);
 }
 
 #[test]

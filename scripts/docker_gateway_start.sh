@@ -17,7 +17,9 @@
 #     POLL_INTERVAL  seconds between Sidewinder Mailbox reads (default 900), a backstop for
 #                    messages whose direct delivery failed; 0 reads it only on start
 #     PASSPHRASE     the account's recovery phrase, only for the first start (with HANDLE), when
-#                    the state file has no account yet; never logged
+#                    the state file has no account yet; never logged, and handed to bingle_cli in a
+#                    short-lived file, never as an argument (issue #628)
+#     PASSPHRASE_DIR directory for that file (default /dev/shm, else TMPDIR or /tmp)
 #     HANDLE         the account's handle, with PASSPHRASE
 #   mailer:
 #     TO_EMAIL       where the emails go
@@ -30,6 +32,22 @@ set -euo pipefail
 die() {
   echo "docker_gateway_start: error: $*" >&2
   exit 2
+}
+
+# Hand the recovery phrase to the binary in a file rather than on its command line or in its
+# environment, where other processes could read it (issue #628). The file is created with mode 0600
+# (mktemp's default) on a memory-backed file system when one is writable (PASSPHRASE_DIR, default
+# /dev/shm), and the binary deletes it once read (--remove-passphrase-file). PASSPHRASE is unset so
+# the binary's environment doesn't carry it either. printf is a shell builtin, so the phrase never
+# appears in a process's arguments.
+write_passphrase_file() {
+  local dir="${PASSPHRASE_DIR:-/dev/shm}"
+  if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+    dir="${TMPDIR:-/tmp}"
+  fi
+  PASSPHRASE_FILE=$(mktemp "$dir/bingle-passphrase.XXXXXX")
+  printf '%s' "$PASSPHRASE" >"$PASSPHRASE_FILE"
+  unset PASSPHRASE
 }
 
 DATA="${GATEWAY_DATA:-/data}"
@@ -55,7 +73,8 @@ case "$1" in
     if [[ -n "${PASSPHRASE:-}" ]]; then
       [[ -n "${HANDLE:-}" ]] || die "PASSPHRASE needs HANDLE"
       echo "docker_gateway_start: importing the account for ${HANDLE} (first start)" >&2
-      args+=(--passphrase "$PASSPHRASE" --handle "$HANDLE")
+      write_passphrase_file
+      args+=(--passphrase-file "$PASSPHRASE_FILE" --remove-passphrase-file --handle "$HANDLE")
     elif [[ ! -f "$DATA/state.json" ]]; then
       die "$DATA/state.json does not exist yet: the first start needs PASSPHRASE and HANDLE"
     fi

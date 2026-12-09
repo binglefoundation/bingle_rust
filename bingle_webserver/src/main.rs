@@ -3,6 +3,7 @@ use bingle_core::api::bingle_api_impl::BingleApiImpl;
 use bingle_core::engine::BingleAccess;
 use bingle_core::util::cli_utils::parse_start_options_from_args;
 use bingle_core::util::logging::{BingleFormatter, HandleLayer, LogMode};
+use bingle_core::util::passphrase_source::{resolve_passphrase_args, take_passphrase_env};
 use bingle_local::api::MailboxConfig;
 use bingle_local::api::bingle_local_api::BingleLocalApi;
 use bingle_local::api::bingle_local_api_impl::{BingleApiLocalImpl, LocalApiConfig};
@@ -12,8 +13,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::prelude::*;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Take BINGLE_PASSPHRASE out of the environment before the async runtime starts its worker
+    // threads, so child processes don't inherit it (issue #628).
+    // SAFETY: this is the first statement of main, before the runtime or any other thread starts,
+    // so no other thread can be reading or writing the environment.
+    let env_passphrase = unsafe { take_passphrase_env() };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The phrase reaches the start options as `--passphrase`, whether it came from that flag,
+    // --passphrase-file or BINGLE_PASSPHRASE.
+    let args = resolve_passphrase_args(args, env_passphrase).map_err(|e| anyhow::anyhow!(e))?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(args))
+}
+
+async fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut port = 12121;
     let mut address = "127.0.0.1".to_string();
     let mut other_args = Vec::new();
@@ -24,7 +40,6 @@ async fn main() -> anyhow::Result<()> {
     let mut notify_gateway_url: Option<String> = None;
     let mut notify_on_giveup: Option<bool> = None;
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let mut log_mode = LogMode::Plain;
     while i < args.len() {

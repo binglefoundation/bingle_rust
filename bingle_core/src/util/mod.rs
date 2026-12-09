@@ -24,6 +24,9 @@ pub mod local_addrs;
 pub mod nat64;
 #[doc(hidden)]
 pub mod net_det;
+/// Where the account's recovery phrase comes from: `--passphrase`, `--passphrase-file` or the
+/// `BINGLE_PASSPHRASE` environment variable (issue #628).
+pub mod passphrase_source;
 /// Background loop that runs a pass once per interval ([`periodic_task::PeriodicTask`]).
 pub mod periodic_task;
 /// The STUN server list: built-in default, configured override and resolution (issue #496).

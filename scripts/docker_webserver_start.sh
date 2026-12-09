@@ -4,7 +4,7 @@ set -euo pipefail
 # This script starts the bingle_webserver with the expected arguments, taking
 # configuration from environment variables.
 # Required env vars:
-#   PASSPHRASE  - passphrase to unlock identity
+#   PASSPHRASE  - passphrase to unlock identity; handed to bingle_webserver in a file, never as an argument
 #   HANDLE      - User handle
 # Optional env vars:
 #   PORT        - Webserver listen port (default 12121)
@@ -13,6 +13,7 @@ set -euo pipefail
 #   STUN_FILE   - path to STUN servers file (default /app/stunservers.txt)
 #   NODE_FILE   - path to node configuration JSON (default /app/nodely_staging_testnet_node.json)
 #   BINGLE_WEBSERVER - path of the bingle_webserver binary (default /app/bingle_webserver), for tests
+#   PASSPHRASE_DIR - directory for the short-lived phrase file (default /dev/shm, else TMPDIR or /tmp)
 
 : "${PASSPHRASE:?Environment variable PASSPHRASE must be set}"
 : "${HANDLE:?Environment variable HANDLE must be set}"
@@ -23,11 +24,30 @@ STUN_FILE=${STUN_FILE:-/app/stunservers.txt}
 NODE_FILE=${NODE_FILE:-/app/nodely_staging_testnet_node.json}
 BINGLE_WEBSERVER=${BINGLE_WEBSERVER:-/app/bingle_webserver}
 
+# Hand the recovery phrase to the binary in a file rather than on its command line or in its
+# environment, where other processes could read it (issue #628). The file is created with mode 0600
+# (mktemp's default) on a memory-backed file system when one is writable (PASSPHRASE_DIR, default
+# /dev/shm), and the binary deletes it once read (--remove-passphrase-file). PASSPHRASE is unset so
+# the binary's environment doesn't carry it either. printf is a shell builtin, so the phrase never
+# appears in a process's arguments.
+write_passphrase_file() {
+  local dir="${PASSPHRASE_DIR:-/dev/shm}"
+  if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+    dir="${TMPDIR:-/tmp}"
+  fi
+  PASSPHRASE_FILE=$(mktemp "$dir/bingle-passphrase.XXXXXX")
+  printf '%s' "$PASSPHRASE" >"$PASSPHRASE_FILE"
+  unset PASSPHRASE
+}
+
+write_passphrase_file
+
 CMD=("$BINGLE_WEBSERVER" \
   "--port" "$PORT" \
   "--address" "$ADDRESS" \
   "--handle" "$HANDLE" \
-  "--passphrase" "$PASSPHRASE" \
+  "--passphrase-file" "$PASSPHRASE_FILE" \
+  "--remove-passphrase-file" \
   "--stun-servers-file" "$STUN_FILE" \
   "--node-file" "$NODE_FILE"
 )
@@ -80,8 +100,8 @@ if [[ -n "${EXTRA_ARGS:-}" ]]; then
   CMD+=("${EXTRA_ARR[@]}")
 fi
 
-# Log the command with the value after --passphrase replaced, so the recovery phrase never
-# reaches the container log.
+# Log the command with the value after any --passphrase (from EXTRA_ARGS) replaced, so a recovery
+# phrase never reaches the container log.
 SHOWN=()
 HIDE_NEXT=0
 for arg in "${CMD[@]}"; do
