@@ -611,7 +611,7 @@ pub struct StartOptions {
     /// client version dates its adverts.
     #[serde(default)]
     pub reject_legacy_advert_dates: bool,
-    /// Run the IPv6 triangle test (issue #499): when the IPv6 STUN result shows no NAT, ask the
+    /// Run the IPv6 triangle test (issue #499): when the IPv6 STUN mapping is consistent, ask the
     /// registration relay, if it advertises an IPv6 endpoint, to have a corner relay reach this
     /// node unsolicited at its IPv6 address. Only a passed test makes IPv6 `Open`, and only then
     /// does a client publish that address as `endpoint6` in its advert (withdrawn when a later

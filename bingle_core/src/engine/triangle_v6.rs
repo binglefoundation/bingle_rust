@@ -1,11 +1,15 @@
 //! The client side of the IPv6 triangle test (issue #499, slice B), behind the default-off
 //! `StartOptions::ipv6_triangle_test`.
 //!
-//! When the IPv6 STUN result shows no NAT (the mapped address is one of the host's own), the client
-//! sends `TriangleTest1 {checkingEndpoint: <IPv6 mapped>, doNotUseEndpoints: <IPv6 seen>, tag}` to
+//! When the IPv6 STUN result shows a consistent mapping (one server, or several in agreement), the
+//! client sends `TriangleTest1 {checkingEndpoint: <IPv6 mapped>, doNotUseEndpoints: <IPv6 seen>, tag}` to
 //! its registration relay, but only to a relay that advertises an IPv6 endpoint: that is the
 //! capability signal (#499 decision 1). The relay has a corner relay send `TriangleTest3` to the
 //! IPv6 address and answers with a `TriangleTest1Response` echoing the tag.
+//!
+//! The mapped address may be the host's own or one a NAT66 or prefix translator (NPTv6) maps to it
+//! (#643): whether it can be reached unsolicited is what the test finds out. When both tests are
+//! due, the IPv6 one is sent first, so a reachable IPv6 address is published as early as possible.
 //!
 //! The tag is an ordinary request/response UUID with a waiter registered for it, so the response
 //! goes to the waiter, never to the `TriangleTest1Response` handler that runs the IPv4 registration
@@ -86,7 +90,7 @@ pub fn relay_runs_ipv6_triangle(relay: &RelayInfo) -> bool {
 }
 
 impl Engine {
-    /// Send the IPv6 triangle test if it is due: the option is on, the IPv6 STUN result shows no NAT,
+    /// Send the IPv6 triangle test if it is due: the option is on, the IPv6 STUN mapping is consistent,
     /// the address has no run yet and has not been decided, and the registration relay (or, for a
     /// client that never registered, the IPv4 triangle relay) advertises an IPv6 endpoint. Returns
     /// true when a test was sent. Safe to call on every STUN poll and relay change.
@@ -94,7 +98,7 @@ impl Engine {
         if !self.opts().ipv6_triangle_test {
             return false;
         }
-        let Some(mapped) = self.ipv6_no_nat_mapping() else {
+        let Some(mapped) = self.ipv6_consistent_mapping() else {
             return false;
         };
         if self.ipv6_triangle_result() != Ipv6Triangle::Untested {
@@ -351,9 +355,9 @@ impl Engine {
         }
     }
 
-    /// The IPv6 mapped address when the IPv6 STUN result (one server, or several in agreement)
-    /// shows no NAT: the mapped address is one of the host's own.
-    fn ipv6_no_nat_mapping(&self) -> Option<SocketAddr> {
+    /// The IPv6 mapped address when the IPv6 STUN result is one server, or several in agreement,
+    /// whether the address is the host's own or a translated one (#643).
+    fn ipv6_consistent_mapping(&self) -> Option<SocketAddr> {
         let (state, ep) = match self.stun_v6.lock() {
             Ok(g) => *g,
             Err(_) => {
@@ -364,15 +368,7 @@ impl Engine {
         if !matches!(state, StunState::Single | StunState::Consistent) {
             return None;
         }
-        let mapped = ep?;
-        let source = match self.local_addrs.lock() {
-            Ok(g) => g.clone(),
-            Err(_) => {
-                tracing::error!("[Engine] local_addrs lock poisoned");
-                return None;
-            }
-        };
-        source.local_ipv6().contains(&mapped.ip()).then_some(mapped)
+        ep
     }
 
     /// The relay to send the IPv6 test to: the registration relay, else the relay the IPv4 triangle

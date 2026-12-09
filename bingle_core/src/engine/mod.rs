@@ -2977,6 +2977,10 @@ impl Engine {
             if let Ok(mut g) = self.triangle_relay.lock() {
                 *g = Some(target.clone());
             }
+            // The IPv6 test can go to the same relay now it is known, and goes first so a reachable
+            // IPv6 address is published as early as possible (#643; a no-op unless the option is
+            // on or the IPv6 mapping isn't consistent yet).
+            self.maybe_start_ipv6_triangle();
             let to_addr = target.address();
             let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
             let seen = self
@@ -3014,9 +3018,6 @@ impl Engine {
                 #[allow(unused)]
                 {}
             }
-            // The IPv6 test can go to the same relay once one is known (a no-op unless the option
-            // is on).
-            self.maybe_start_ipv6_triangle();
         } else {
             tracing::warn!(
                 "[Engine][WARN] TrianglePing path active but no destination to send TriangleTest1; setting NoConnection"
