@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::ipv4_lost_network_change::{StunServers, wait_for};
+use super::ipv4_lost_network_change::{SETTLE_GRACE, StunServers, wait_for};
 use super::relay_family::{Network, build_with, engine};
 
 const STUN_HOST: &str = "stun.nat64-switch.test:3478";
@@ -121,7 +121,7 @@ fn client(stale_at_start: bool) -> Switch {
         e.set_network_resolvers_for_tests(Box::new(discovery), dns);
     });
     let eng = engine(&network);
-    eng.test_set_ipv4_settle_grace(Duration::from_millis(50));
+    eng.test_set_ipv4_settle_grace(SETTLE_GRACE);
     eng.test_set_stun_intervals(Duration::from_millis(200), Duration::from_secs(1));
     eng.test_set_nat64_recheck_delay(Duration::from_secs(2));
     let ipv4_up = Arc::new(AtomicBool::new(!stale_at_start));
@@ -160,11 +160,8 @@ fn settled_on_dual_stack(eng: &Engine) -> bool {
 pub fn a_send_through_a_stale_prefix_drops_it_and_its_stun_addresses() {
     let switch = client(true);
     let eng = switch.engine();
-    wait_for(
-        "the stale prefix to be discovered",
-        Duration::from_secs(5),
-        || eng.nat64().prefixes() == vec![old_prefix()],
-    );
+    // The stale prefix can be discovered and dropped within a few hundred milliseconds, so the
+    // test doesn't watch for it in use; that it is retired at the end shows it was (issue #635).
 
     // IPv4 STUN polls fail for lack of an IPv4 route, go through the stale prefix, and find no
     // route there either. With no network change here, the prefix goes only after more than
