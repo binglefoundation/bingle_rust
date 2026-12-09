@@ -4,7 +4,7 @@ set -euo pipefail
 # This script starts the bingle_core CLI with the expected arguments, taking
 # configuration from environment variables.
 # Required env vars:
-#   PASSPHRASE  - passphrase to unlock identity
+#   PASSPHRASE  - passphrase to unlock identity; handed to bingle_cli in a file, never as an argument
 #   PORT        - UDP/TCP port to bind/expose
 #   HANDLE      - User handle
 # Optional env vars:
@@ -20,6 +20,7 @@ set -euo pipefail
 #   AUTO_MIGRATE - set to 1 to pass --auto-migrate: at start, migrate the account from a blessed
 #                  ancestor app when it is not yet registered on the configured app
 #   BINGLE_CLI  - path of the bingle_cli binary (default /app/bingle_cli), for tests
+#   PASSPHRASE_DIR - directory for the short-lived phrase file (default /dev/shm, else TMPDIR or /tmp)
 
 : "${PASSPHRASE:?Environment variable PASSPHRASE must be set}"
 : "${PORT:?Environment variable PORT must be set}"
@@ -151,10 +152,29 @@ fi
 # Apply NAT emulation (if any) before starting CLI
 configure_nat "$NAT_MODE" || true
 
+# Hand the recovery phrase to the binary in a file rather than on its command line or in its
+# environment, where other processes could read it (issue #628). The file is created with mode 0600
+# (mktemp's default) on a memory-backed file system when one is writable (PASSPHRASE_DIR, default
+# /dev/shm), and the binary deletes it once read (--remove-passphrase-file). PASSPHRASE is unset so
+# the binary's environment doesn't carry it either. printf is a shell builtin, so the phrase never
+# appears in a process's arguments.
+write_passphrase_file() {
+  local dir="${PASSPHRASE_DIR:-/dev/shm}"
+  if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+    dir="${TMPDIR:-/tmp}"
+  fi
+  PASSPHRASE_FILE=$(mktemp "$dir/bingle-passphrase.XXXXXX")
+  printf '%s' "$PASSPHRASE" >"$PASSPHRASE_FILE"
+  unset PASSPHRASE
+}
+
+write_passphrase_file
+
 CMD=("$BINGLE_CLI" \
   "run" \
   "--handle" "$HANDLE" \
-  "--passphrase" "$PASSPHRASE"
+  "--passphrase-file" "$PASSPHRASE_FILE" \
+  "--remove-passphrase-file"
 )
 
 # Add relay-specific parameters if RELAY flag is set
@@ -232,8 +252,8 @@ fi
 
 openssl --version
 
-# Log the command with the value after --passphrase replaced, so the recovery phrase never
-# reaches the container log.
+# Log the command with the value after any --passphrase (from EXTRA_ARGS) replaced, so a recovery
+# phrase never reaches the container log.
 SHOWN=()
 HIDE_NEXT=0
 for arg in "${CMD[@]}"; do

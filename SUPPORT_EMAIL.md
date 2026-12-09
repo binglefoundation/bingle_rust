@@ -24,9 +24,12 @@ bingle_cli logclient --state_file support_state.json --maildir support_maildir -
 SES_REGION=ca-central-1 SES_RELAY_FROM=relay@example.com SES_SMTP_USER=<user> SES_SMTP_PASS=<password> scripts/mailer.sh helpdesk@example.com support_maildir
 ```
 
-- On its first run `logclient` needs `--passphrase` (and `--handle` to register a new account); see
-  the [developer guide](DEVELOPER.md#receiving-messages-for-a-mailer-logclient). Afterwards the
-  state file is enough.
+- On its first run `logclient` needs the account's recovery phrase (and `--handle` to register a
+  new account); see the [developer guide](DEVELOPER.md#receiving-messages-for-a-mailer-logclient).
+  Afterwards the state file is enough. Pass the phrase in a file, with `--passphrase-file <path>
+  --remove-passphrase-file`, or in the `BINGLE_PASSPHRASE` environment variable, rather than as
+  `--passphrase <text>`, which other processes on the host can read; see
+  [Passing the account phrase](DEVELOPER.md#passing-the-account-phrase).
 - `--from` (for `logclient`) and `SES_RELAY_FROM` (for the mailer) must be the same verified SES
   address.
 - Either side can be stopped and restarted on its own: messages wait in the Maildir.
@@ -166,6 +169,10 @@ The stack is named `bingle-gateway-<relay stack>` unless `--stack-name` says oth
    ```bash
    aws secretsmanager delete-secret --secret-id <secret ARN> --force-delete-without-recovery --region <region>
    ```
+
+On that first start the task's entrypoint (`scripts/docker_gateway_start.sh`) hands the phrase to
+`bingle_cli logclient` in a short-lived mode 0600 file on `/dev/shm`, which `logclient` deletes once
+read, not on its command line, so a process listing doesn't show it (issue #628).
 
 The state file on EFS holds the account's key, as a `bingle_cli` state file does. Anyone who can
 mount the volume or change the task can act as the account.

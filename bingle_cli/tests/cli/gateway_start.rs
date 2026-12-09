@@ -10,14 +10,22 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+use crate::cli::container_start::assert_phrase_handed_over_in_a_file;
+
 const FROM: &str = "relay@example.com";
 const PHRASE: &str = "abandon ability able about above absent absorb abstract";
 
-/// A stand-in program: writes each argument on its own line to $STUB_OUT/args, and the mailer
-/// variables to $STUB_OUT/env.
+/// A stand-in program: writes each argument on its own line to $STUB_OUT/args, the mailer
+/// variables to $STUB_OUT/env, and the whole environment it was started with to $STUB_OUT/allenv
+/// (from /proc on Linux, which is what other processes see).
 const STUB: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$@" >"$STUB_OUT/args"
 printf 'MAILER_SEND=%s\nSES_RELAY_FROM=%s\nSES_REGION=%s\n' "${MAILER_SEND:-}" "${SES_RELAY_FROM:-}" "${SES_REGION:-}" >"$STUB_OUT/env"
+if [[ -r /proc/$$/environ ]]; then
+  tr '\0' '\n' </proc/$$/environ >"$STUB_OUT/allenv"
+else
+  env >"$STUB_OUT/allenv"
+fi
 "#;
 
 struct Harness {
@@ -27,7 +35,7 @@ struct Harness {
 impl Harness {
     fn new() -> Harness {
         let dir = tempfile::tempdir().expect("tempdir");
-        for sub in ["data", "out", "bin"] {
+        for sub in ["data", "out", "bin", "secrets"] {
             fs::create_dir(dir.path().join(sub)).expect("mkdir");
         }
         let stub = dir.path().join("bin/stub");
@@ -53,7 +61,8 @@ impl Harness {
             .env("GATEWAY_DATA", self.path("data"))
             .env("BINGLE_CLI", &stub)
             .env("MAILER", &stub)
-            .env("STUB_OUT", self.path("out"));
+            .env("STUB_OUT", self.path("out"))
+            .env("PASSPHRASE_DIR", self.path("secrets"));
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -113,6 +122,7 @@ pub fn logclient_runs_on_the_shared_volume_with_the_spam_limit() {
         Some("/app/nodely_deployed_mainnet_node.json")
     );
     assert!(!args.iter().any(|a| a == "--passphrase"));
+    assert!(!args.iter().any(|a| a == "--passphrase-file"));
 }
 
 #[test]
@@ -145,7 +155,8 @@ pub fn the_first_start_imports_the_account_without_logging_the_phrase() {
         String::from_utf8_lossy(&out.stderr)
     );
     let args = h.args();
-    assert_eq!(value_of(&args, "--passphrase"), Some(PHRASE));
+    let env = fs::read_to_string(h.path("out/allenv")).expect("stub env");
+    assert_phrase_handed_over_in_a_file(&args, &env, PHRASE);
     assert_eq!(value_of(&args, "--handle"), Some("@@support_desk"));
     let logged = format!(
         "{}{}",
