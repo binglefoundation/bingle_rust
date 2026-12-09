@@ -67,6 +67,20 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - within two minutes of step 2, without the app going to the background, the log shows `[STUN] state change: V4 Consistent`, then `reaching relays over IPv4 again and re-registering`;
   - both messages in step 3 are delivered.
 
+### #628 relays, the gateway and webservers get the account phrase from a file, not their arguments
+
+- **Merged in:** the PR for #628; first ships in the relay, gateway and webserver images of the next roll.
+- **Needs:** the next `scripts/roll_relays.sh` roll of a network (TestNet first); an EC2-mode relay instance reachable with `aws ssm send-command`; a gateway first start (a new gateway, or one redeployed with `--passphrase-secret`) if one is planned; any deployed webserver.
+- **Steps:**
+  1. After the roll, on an EC2-mode relay instance, list the relay's arguments: `aws ssm send-command --instance-ids <instance> --document-name AWS-RunShellScript --parameters 'commands=["ps -eo args | grep [b]ingle_cli"]' --region <region>`, then read the output with `aws ssm get-command-invocation --command-id <command id> --instance-id <instance> --region <region>`.
+  2. In the relay's log, find the `Starting:` line.
+  3. Check the relay registered and relays messages as before: `bingle_cli checkrelays --passphrase-file tmp/phrase --node-file nodely_staging_testnet_node.json --once` lists it as reachable.
+  4. For a gateway first start, read its log for `docker_gateway_start: importing the account for <handle> (first start)` and then `logclient: receiving as '<handle>'`. For a webserver, find its `Starting webserver:` log line and check it serves its account.
+- **Passes when:**
+  - step 1 shows `--passphrase-file /dev/shm/bingle-passphrase.<suffix> --remove-passphrase-file` and no `--passphrase` argument or phrase;
+  - the `Starting:` and `Starting webserver:` lines show `--passphrase-file` and no phrase;
+  - every relay passes step 3, and the gateway (both lines in step 4) and any webserver start with their account.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

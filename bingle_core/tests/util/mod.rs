@@ -64,6 +64,9 @@ pub mod relay_test_util;
 #[path = "nat64.rs"]
 pub mod nat64;
 
+#[path = "passphrase_source.rs"]
+pub mod passphrase_source;
+
 #[path = "stun_servers.rs"]
 pub mod stun_servers;
 

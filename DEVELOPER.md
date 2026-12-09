@@ -27,6 +27,42 @@ bingle_cli run --handle alice --passphrase "word1 ... word25" \
   --node-file nodely_staging_testnet_node.json
 ```
 
+### Passing the account phrase
+
+Every command that takes `--passphrase <text>` (`run`, `chat`, `logclient`, `register`, `migrate`,
+`buybingle`, `sellbingle`, `checkrelays`), and `bingle_webserver`, can take the recovery phrase from
+one of three places, in this order of precedence (issue #628):
+
+1. `--passphrase <text>`: convenient interactively, but anything on the host that can list
+   processes can read a process's arguments (`ps`, `/proc/<pid>/cmdline`), and so can a crash
+   report or a process listing in a support session.
+2. `--passphrase-file <path>`: a file holding the phrase; surrounding white space is ignored. Add
+   `--remove-passphrase-file` to have the binary delete the file once it has read it, for a file
+   written just for this start. This is what services should use.
+3. The `BINGLE_PASSPHRASE` environment variable. The binary removes it from its own environment
+   once read, so its child processes don't inherit it. On Linux, though, `/proc/<pid>/environ`
+   still shows the environment the process started with, to the same user and to root, so a
+   long-running service should use a file instead.
+
+For example, to read the phrase into a mode 0600 file without it reaching your shell history (the
+subshell keeps the `umask` and the variable from outliving the command):
+
+```bash
+(umask 077 && printf 'Recovery phrase: ' && read -rs P && echo && printf '%s' "$P" > tmp/phrase)
+```
+
+```bash
+bingle_cli run --handle alice --passphrase-file tmp/phrase --remove-passphrase-file --node-file nodely_staging_testnet_node.json
+```
+
+The container start scripts (`scripts/docker_start.sh`, `scripts/docker_webserver_start.sh` and
+`scripts/docker_gateway_start.sh`) take the phrase from the container's `PASSPHRASE` variable,
+write it to a mode 0600 file on `/dev/shm` (a memory-backed file system; set `PASSPHRASE_DIR` to
+use another directory), unset `PASSPHRASE`, and start the binary with `--passphrase-file <file>
+--remove-passphrase-file`. The binary's arguments and environment then hold no phrase, and the
+file is gone once it starts. The container's own configuration still holds `PASSPHRASE` (for
+example `docker inspect`, or the ECS task's secret), as before.
+
 Fund a testnet account for free from the
 [Algorand testnet dispenser](https://bank.testnet.algorand.network/) (or `algokit dispenser fund`).
 
@@ -366,6 +402,7 @@ makes the scan exit non-zero, so it can gate a release in CI.
 
 - `BINGLE_ALGO_DEBUG`: Set to `true` or `1` to enable verbose logging for Algorand blockchain operations (algod/indexer requests, transaction preflights, etc.). Disabled by default.
 - `MEASURE_MEMORY`: Set to `1` to enable peak memory usage reporting in Docker containers.
+- `BINGLE_PASSPHRASE`: the account's recovery phrase, for `bingle_cli` and `bingle_webserver` when neither `--passphrase` nor `--passphrase-file` is given. See [Passing the account phrase](#passing-the-account-phrase) for its limits.
 
 ## Docker Support
 
