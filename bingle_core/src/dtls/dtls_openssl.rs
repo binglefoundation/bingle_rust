@@ -450,11 +450,16 @@ pub mod openssl_impl {
 
         // Step 1: drive the DTLS accept-side handshake to completion.
         let hs_result = dtls_async_runtime.block_on(async {
+            let mut retransmit = DtlsRetransmitTimer::new();
             match tokio::time::timeout(
                 handshake_timeout,
                 std::future::poll_fn(|cx| {
-                    let pinned = Pin::new(&mut stream);
-                    pinned.poll_do_handshake(cx)
+                    let polled = Pin::new(&mut stream).poll_do_handshake(cx);
+                    // A lost flight is sent again when its timer is due (issue #647).
+                    if polled.is_pending() {
+                        retransmit.arm(stream.ssl(), cx);
+                    }
+                    polled
                 }),
             )
             .await
@@ -1266,6 +1271,48 @@ pub mod openssl_impl {
             tracing::debug!("[dtls muxconn][Write:flush]");
             Ok(())
         }
+    }
+
+    /// The shortest wait before a DTLS handshake is polled again for a retransmission, so a timer
+    /// OpenSSL reports as already expired can't make the poll loop spin.
+    const DTLS_RETRANSMIT_MIN_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Wakes a pending DTLS handshake when OpenSSL's retransmission timer is due (issue #647).
+    ///
+    /// DTLS runs over UDP, so a lost handshake flight must be sent again. A handshake poll over
+    /// [`CommonNetworkMuxConn`] is only woken by an incoming datagram, so after a loss it used to
+    /// wait out the whole connect deadline. Now, whenever a handshake poll is pending, this arms a
+    /// sleep for the time left on the DTLS timer and wakes the task when it fires. The next poll
+    /// reads, and OpenSSL's read path retransmits any flight whose timer has expired.
+    struct DtlsRetransmitTimer {
+        sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl DtlsRetransmitTimer {
+        fn new() -> Self {
+            Self { sleep: None }
+        }
+
+        /// After a handshake poll on `ssl` returned `Pending`: wake `cx` when its DTLS
+        /// retransmission timer is due. Does nothing when no timer is running.
+        fn arm(&mut self, ssl: &openssl::ssl::SslRef, cx: &mut Context<'_>) {
+            let Some(left) = dtls_retransmit_timeout(ssl) else {
+                self.sleep = None;
+                return;
+            };
+            let sleep = self.sleep.insert(Box::pin(tokio::time::sleep(
+                left.max(DTLS_RETRANSMIT_MIN_WAIT),
+            )));
+            if sleep.as_mut().poll(cx).is_ready() {
+                cx.waker().wake_by_ref();
+            }
+        }
+    }
+
+    /// The time left before `ssl`'s current DTLS flight is due to be retransmitted, or `None` when
+    /// no retransmission timer is running.
+    fn dtls_retransmit_timeout(ssl: &openssl::ssl::SslRef) -> Option<std::time::Duration> {
+        ssl.dtls_timeout()
     }
 
     impl AsyncRead for CommonNetworkMuxConn {
@@ -2712,6 +2759,7 @@ pub mod openssl_impl {
             let mut verified_id: Option<String> = None;
             let io_result = runtime.block_on(async {
                 tokio::time::timeout(connect_deadline, async {
+                    let mut retransmit = DtlsRetransmitTimer::new();
                     std::future::poll_fn(|cx| {
                         let polled = Pin::new(&mut *stream).poll_do_handshake(cx);
                         // Once the peer state is closed (a connect yielded to the peer's inbound
@@ -2719,6 +2767,10 @@ pub mod openssl_impl {
                         // so the handshake would wait out the deadline. End it instead.
                         if polled.is_pending() && stream.get_ref().async_queue.is_closed() {
                             return Poll::Ready(Err("dtls peer state closed".to_string()));
+                        }
+                        // A lost flight is sent again when its timer is due (issue #647).
+                        if polled.is_pending() {
+                            retransmit.arm(stream.ssl(), cx);
                         }
                         polled.map_err(|e| e.to_string())
                     })

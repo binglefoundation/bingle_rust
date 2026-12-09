@@ -31,3 +31,9 @@ opt-level = 3
 [profile.dev.package.polyval]
 opt-level = 3
 
+
+# DTLS retransmission timer (bingle_rust #647): `SslRef::dtls_timeout` from the rust-openssl fork,
+# until upstream releases it.
+[patch.crates-io]
+openssl = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
+openssl-sys = { git = "https://github.com/richdrich/rust-openssl", branch = "dtls-timeout" }
