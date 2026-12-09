@@ -376,10 +376,8 @@ pub struct Engine {
     // Signon completion signal
     signon_complete: Arc<(Mutex<bool>, Condvar)>,
     // Endpoints we have sent to (or tried to: recorded before the send, #347), each with when we
-    // last did; entries expire after `seen_endpoint_expiry` (#644). Not cleared by network_change().
+    // last did; entries expire after the list's expiry (#644). Not cleared by network_change().
     seen_endpoints: Arc<Mutex<seen_endpoints::SeenEndpoints>>,
-    // How long a send keeps an endpoint in `seen_endpoints` (issue #644).
-    seen_endpoint_expiry: Mutex<std::time::Duration>,
     // Tracks success/failure of the most recent send to each known endpoint
     endpoint_status:
         Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, EndpointStatus>>>,
@@ -873,8 +871,7 @@ impl Engine {
             pending_ip_change: Mutex::new(None),
             peer_ddb_records: Mutex::new(None),
             signon_complete: Arc::new((Mutex::new(false), Condvar::new())),
-            seen_endpoints: Arc::new(Mutex::new(HashMap::new())),
-            seen_endpoint_expiry: Mutex::new(seen_endpoints::SEEN_ENDPOINT_EXPIRY),
+            seen_endpoints: Arc::new(Mutex::new(seen_endpoints::SeenEndpoints::new())),
             endpoint_status: Arc::new(Mutex::new(HashMap::new())),
             direct_ipv6_paths: Mutex::new(HashMap::new()),
             direct_ipv6_deadline: Mutex::new(direct_ipv6::DIRECT_IPV6_DEADLINE),

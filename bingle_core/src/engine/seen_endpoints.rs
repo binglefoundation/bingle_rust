@@ -18,19 +18,44 @@ use crate::ddb::InetSocketAddress;
 /// any common UDP NAT or firewall timeout (typically 30 seconds to 5 minutes).
 pub const SEEN_ENDPOINT_EXPIRY: Duration = Duration::from_secs(10 * 60);
 
-/// The addresses this node has sent to, each with when it last did.
-pub(crate) type SeenEndpoints = HashMap<InetSocketAddress, Instant>;
+/// The addresses this node has sent to, each with when it last did, and how long an entry counts.
+pub(crate) struct SeenEndpoints {
+    sent: HashMap<InetSocketAddress, Instant>,
+    expiry: Duration,
+}
+
+impl SeenEndpoints {
+    /// An empty list whose entries count for [`SEEN_ENDPOINT_EXPIRY`].
+    pub(crate) fn new() -> Self {
+        Self {
+            sent: HashMap::new(),
+            expiry: SEEN_ENDPOINT_EXPIRY,
+        }
+    }
+
+    /// Record a send to `addr` at `now`, renewing its entry, and drop entries that have expired.
+    fn record(&mut self, addr: InetSocketAddress, now: Instant) {
+        let expiry = self.expiry;
+        self.sent
+            .retain(|_, sent| now.duration_since(*sent) < expiry);
+        self.sent.insert(addr, now);
+    }
+
+    /// The addresses sent to within the expiry.
+    fn current(&self) -> Vec<InetSocketAddress> {
+        self.sent
+            .iter()
+            .filter(|(_, sent)| sent.elapsed() < self.expiry)
+            .map(|(addr, _)| addr.clone())
+            .collect()
+    }
+}
 
 impl Engine {
     /// Record a send to `addr`, renewing its entry, and drop entries that have expired.
     pub(crate) fn record_seen_endpoint(&self, addr: InetSocketAddress) {
-        let expiry = self.seen_endpoint_expiry();
         match self.seen_endpoints.lock() {
-            Ok(mut seen) => {
-                let now = Instant::now();
-                seen.retain(|_, sent| now.duration_since(*sent) < expiry);
-                seen.insert(addr, now);
-            }
+            Ok(mut seen) => seen.record(addr, Instant::now()),
             Err(_) => tracing::error!("[Engine] seen_endpoints lock poisoned"),
         }
     }
@@ -38,13 +63,8 @@ impl Engine {
     /// The addresses this node has sent to within [`SEEN_ENDPOINT_EXPIRY`], for the triangle
     /// test's `do_not_use_endpoints`.
     pub fn current_seen_endpoints(&self) -> Vec<InetSocketAddress> {
-        let expiry = self.seen_endpoint_expiry();
         match self.seen_endpoints.lock() {
-            Ok(seen) => seen
-                .iter()
-                .filter(|(_, sent)| sent.elapsed() < expiry)
-                .map(|(addr, _)| addr.clone())
-                .collect(),
+            Ok(seen) => seen.current(),
             Err(_) => {
                 tracing::error!("[Engine] seen_endpoints lock poisoned");
                 Vec::new()
@@ -52,20 +72,10 @@ impl Engine {
         }
     }
 
-    fn seen_endpoint_expiry(&self) -> Duration {
-        match self.seen_endpoint_expiry.lock() {
-            Ok(g) => *g,
-            Err(_) => {
-                tracing::error!("[Engine] seen_endpoint_expiry lock poisoned");
-                SEEN_ENDPOINT_EXPIRY
-            }
-        }
-    }
-
     /// Test helper: shorten how long a send keeps an address in the seen list.
     pub fn test_set_seen_endpoint_expiry(&self, expiry: Duration) {
-        if let Ok(mut g) = self.seen_endpoint_expiry.lock() {
-            *g = expiry;
+        if let Ok(mut seen) = self.seen_endpoints.lock() {
+            seen.expiry = expiry;
         }
     }
 }
