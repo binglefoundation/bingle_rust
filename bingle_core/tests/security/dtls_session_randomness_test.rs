@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bingle_core::api::bingle_api::{BingleApi, Handle, NetworkEndpoint, StartOptions};
+use bingle_core::api::bingle_api::{BingleApi, Handle, StartOptions};
 use bingle_core::api::bingle_api_impl::BingleApiImpl;
 use bingle_core::dtls::network_mux_trait::NetworkMux;
 use bingle_core::engine::BingleAccessUnsafeForTests;
@@ -95,20 +95,20 @@ fn dtls_session_randomness_test() {
             "data": plaintext_payload
         });
 
-        let ok = sender_api.send_message_to_network(
-            &NetworkEndpoint::new_direct(receiver_addr),
-            &receiver_id,
-            msg,
-            None,
-        );
-        assert!(
-            ok.expect("send_message_to_network should succeed"),
-            "Failed to send message in session {}",
-            s
-        );
+        test_util::first_send_to(&sender_api, receiver_addr, &receiver_id, &msg);
 
-        // Wait for completion (handshake + application data)
-        std::thread::sleep(Duration::from_secs(2));
+        // Wait until the receiver has seen the handshake and the application data (issue #635).
+        test_util::wait_until(
+            &format!("an Application Data packet in session {s}"),
+            Duration::from_secs(10),
+            || {
+                captured_packets
+                    .lock()
+                    .expect("lock failed")
+                    .iter()
+                    .any(|p| !p.is_empty() && p[0] == 23)
+            },
+        );
 
         // Shutdown nodes to clean up for next session
         sender_api.access_unsafe_for_tests(|a| a.stop());

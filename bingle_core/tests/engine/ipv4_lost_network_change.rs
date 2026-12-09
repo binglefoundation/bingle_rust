@@ -28,6 +28,9 @@ use super::relay_family::{Network, RELAY_B, build_with, engine, relay, v6};
 
 const STUN_HOST: &str = "stun.ipv4-lost.test:3478";
 
+/// The IPv4 settle grace the end-to-end clients use (see `started_client`).
+pub const SETTLE_GRACE: Duration = Duration::from_secs(2);
+
 /// No NAT64 on either network.
 struct NoNat64;
 
@@ -179,12 +182,19 @@ pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) ->
     let home = relay(RELAY_B, relay_sink.local_addr().unwrap(), Some(v6(port)));
 
     let eng = engine(&network);
-    // When IPv6 settles before IPv4, the engine schedules an IPv6 registration check and holds it
-    // pending for the grace period; keep that short so the check finds IPv4 settled and ends.
-    eng.test_set_ipv4_settle_grace(Duration::from_millis(50));
-    if let Some((search, repoll)) = intervals {
-        eng.test_set_stun_intervals(search, repoll);
-    }
+    // When IPv6 settles before IPv4, the engine waits this grace before registering over IPv6,
+    // and holds the check pending meanwhile. Short, so the check ends soon after IPv4 settles; not
+    // so short that, under a full parallel test run, it registers over IPv6 before IPv4 has
+    // answered (issue #635).
+    eng.test_set_ipv4_settle_grace(SETTLE_GRACE);
+    // Search often, so a STUN reply lost under a full parallel test run (loopback drops datagrams
+    // when a receive buffer fills) is asked for again quickly, well within the settle grace. The
+    // re-poll stays at its default unless a test sets it (issue #635).
+    let (search, repoll) = intervals.unwrap_or((
+        Duration::from_millis(200),
+        Duration::from_millis(bingle_core::engine::STUN_REPOLL_MS),
+    ));
+    eng.test_set_stun_intervals(search, repoll);
     eng.test_set_relay_finder_for_inconsistent(vec![home.clone()]);
     eng.start(&options).expect("engine start");
     let mux = eng.mux_for_tests().expect("started");
@@ -214,7 +224,7 @@ pub fn registered_dual_stack_client(intervals: Option<(Duration, Duration)>) -> 
     let eng = client.engine();
     wait_for(
         "IPv4 and IPv6 STUN to settle",
-        Duration::from_secs(10),
+        Duration::from_secs(15),
         || {
             eng.stun_v4_state() == StunState::Consistent
                 && eng.ipv4_loss_action() == Ipv4LossAction::MoveToIpv6

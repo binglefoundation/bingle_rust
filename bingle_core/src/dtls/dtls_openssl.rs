@@ -966,16 +966,27 @@ pub mod openssl_impl {
         Ok(())
     }
 
+    /// Why the client's verify callback rejected a server certificate, for the send error to name
+    /// (issue #635): OpenSSL itself only reports "certificate verify failed".
+    type CertRejection = Arc<Mutex<Option<String>>>;
+
     #[inline]
     fn set_verify_with_handler_for_connector(
         builder: &mut SslConnectorBuilder,
         handler: HandlePeerCertificate,
         _ca_bytes: Vec<u8>,
         handle: String,
+        rejection: CertRejection,
     ) {
         // Use a verify callback to delegate acceptance to the provided handler.
         // We ignore built-in chain/hostname checks and only fail if the handler returns Err.
         let h = handler;
+        let reject = move |reason: String| {
+            if let Ok(mut g) = rejection.lock() {
+                *g = Some(reason);
+            }
+            false
+        };
         builder.set_verify_callback(SslVerifyMode::PEER, move |preverify_ok, x509_ctx| {
             let _span = tracing::info_span!("BingleApi", handle = %handle);
             let _guard = _span.enter();
@@ -1005,32 +1016,31 @@ pub mod openssl_impl {
                         && let Ok(pem) = last.to_pem() { peer_ca_pem = Some(pem); }
                 }
             }
-            if peer_ca_pem.is_none() {
+            let Some(ca_vec) = peer_ca_pem else {
                 tracing::warn!("[DtlsOpenSsl::][verify][client] no peer CA certificate in presented chain; rejecting per policy");
-                return false;
-            }
+                return reject("no CA certificate in the presented chain".to_string());
+            };
 
             let cert_verify_status = if let Some(cert) = x509_ctx.current_cert() {
                 match cert.to_pem() {
                     Ok(pem) => {
-                        let ca_vec = peer_ca_pem.unwrap();
                         match h(&pem, &ca_vec) {
                             Ok(_issuer) => true,
                             Err(e) => {
                                 tracing::warn!("[DtlsOpenSsl::][verify][client] handler rejected server cert: {}", e);
-                                return false
+                                return reject(e.to_string());
                             }
                         }
                     }
                     Err(e) => {
                         tracing::warn!("[DtlsOpenSsl::][verify][client] to_pem failed: {}", e);
-                        false
+                        reject(format!("server certificate to PEM failed: {e}"))
                     }
                 }
             } else {
                 // No certificate presented by server; reject.
                 tracing::warn!("[DtlsOpenSsl::][verify][client] no server certificate presented");
-                false
+                reject("no server certificate presented".to_string())
             };
 
             tracing::info!("[DtlsOpenSsl::][verify][client] callback: Finished processing server certificate verification, result {}", cert_verify_status);
@@ -1781,7 +1791,7 @@ pub mod openssl_impl {
         }
 
         // Removed client/server role distinction; context builders are used by send() as-needed
-        fn prepare_client_context(&self) -> Result<SslConnector> {
+        fn prepare_client_context(&self, rejection: CertRejection) -> Result<SslConnector> {
             // Build a DTLSv1.2 client connector and configure mutual auth + verification.
             let mut builder = SslConnector::builder(SslMethod::dtls())
                 .map_err(|e| format!("openssl: build dtls connector: {}", e))?;
@@ -1838,7 +1848,13 @@ pub mod openssl_impl {
                 let h = (*self.handle_peer_certificate.lock().unwrap()).ok_or_else(|| {
                     "missing peer certificate handler for client handshake verification".to_string()
                 })?;
-                set_verify_with_handler_for_connector(&mut builder, h, ca, self.handle.clone());
+                set_verify_with_handler_for_connector(
+                    &mut builder,
+                    h,
+                    ca,
+                    self.handle.clone(),
+                    rejection,
+                );
             }
 
             // Build and return the configured connector
@@ -2579,7 +2595,8 @@ pub mod openssl_impl {
                 to
             );
             // Build DTLSv1.2 client connector
-            let connector = self.prepare_client_context()?;
+            let cert_rejection: CertRejection = Arc::new(Mutex::new(None));
+            let connector = self.prepare_client_context(cert_rejection.clone())?;
             let mut ssl = connector
                 .configure()
                 .map_err(|e| e.to_string())?
@@ -2788,12 +2805,20 @@ pub mod openssl_impl {
                     ) {
                         return result;
                     }
+                    // Name the check that rejected the server's certificate, if one did.
+                    let rejected = cert_rejection
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .map(|r| format!(" (server certificate rejected: {r})"))
+                        .unwrap_or_default();
                     tracing::warn!(
-                        "[DtlsOpenSsl:::send] connect/write FAILURE to {}: {}",
+                        "[DtlsOpenSsl:::send] connect/write FAILURE to {}: {}{}",
                         to,
-                        err
+                        err,
+                        rejected
                     );
-                    return Err(format!("dtls client write failed: {}", err));
+                    return Err(format!("dtls client write failed: {}{}", err, rejected));
                 }
                 Err(_) => {
                     if let Ok(mut m) = self.peer_states.lock() {

@@ -726,3 +726,35 @@ pub fn start_root_relay(
 pub fn ipv4(addr: std::net::SocketAddr) -> std::net::SocketAddrV4 {
     bingle_core::util::ip_addr::ipv4_socket_addr(addr).expect("an IPv4 address")
 }
+
+/// Send `payload` to `user_id` at `to` as the first message to that peer, which also opens the
+/// DTLS session, and panic with the error if it fails (issue #635), so a failure says why instead
+/// of only that it failed.
+#[allow(dead_code)]
+pub fn first_send_to(
+    sender: &BingleApiImpl,
+    to: SocketAddr,
+    user_id: &str,
+    payload: &serde_json::Value,
+) {
+    use bingle_core::api::bingle_api::NetworkEndpoint;
+    match sender.send_message_to_network(
+        &NetworkEndpoint::new_direct(to),
+        &user_id.to_string(),
+        payload.clone(),
+        None,
+    ) {
+        Ok(sent) => assert!(sent, "first send to {to} was refused"),
+        Err(e) => panic!("first send to {to} failed: {e:?}"),
+    }
+}
+
+/// Wait up to `limit` for `done`, panicking with `what` when it doesn't happen.
+#[allow(dead_code)]
+pub fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
