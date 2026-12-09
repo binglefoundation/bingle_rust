@@ -140,6 +140,19 @@ grows materially.
   against the shared sender too (`withSenderSelection` in `e2e/harness.ts`). Unset, they use the
   legacy loop, which is the default until the app switches over.
 
+### Network changes (issue #526)
+
+- **network_change** calls `networkChange` through the bridge. With no engine running it resolves
+  and does nothing (both platforms). With the engine listening on the localnet echo peer, it checks
+  that one call logs the bridge's and the engine's rediscovery lines once, that a burst of three
+  calls (the harness's `repeat` command) rediscovers once at once and once at the end of the 2 s
+  window, and that the echo still comes back afterwards.
+- The engine logs those lines at `info`, and the harness runs it at `warn`. The suite launches the
+  app with the launch arguments `logLevel: 'info'` and `logMatch: 'network_change'`. On Android,
+  `MainActivity` hands Detox's `launchArgs` to the root component as initial props, and the feed
+  keeps only `info` lines containing the match, so the log flood of issue #131 doesn't return.
+  Launch arguments don't reach the props on iOS, so the log checks skip there.
+
 ### Sealed state file (issue #478)
 
 - **sealed_state** is iOS-simulator only, and local only like every iOS suite. It skips on Android,

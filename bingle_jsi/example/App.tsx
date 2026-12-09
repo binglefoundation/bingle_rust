@@ -80,6 +80,18 @@ const extraDispatch: Record<string, (...args: any[]) => unknown> = {
   init: (config?: Partial<BingleJsiConfig>) =>
     initBingleJsi({...defaultConfig, ...(config ?? {})}),
   failureKindIsRetryable: (kind: FailureKind) => failureKindIsRetryable(kind),
+  // Call a BingleJsi method `times` times back to back, and resolve with `times`: a burst faster
+  // than one command per call, for the networkChange debounce test (bingle_rust #526).
+  repeat: async (method: string, times: number, args: unknown[] = []) => {
+    const fn = (BingleJsi as Record<string, any>)[method];
+    if (typeof fn !== 'function') {
+      throw new Error(`unknown method: ${method}`);
+    }
+    for (let i = 0; i < times; i++) {
+      await fn.apply(BingleJsi, args);
+    }
+    return times;
+  },
   // Resolve with `ms` after `ms` milliseconds: a command that is reliably still in flight, for the
   // test that recreates the activity mid-command (issue #431).
   delay: (ms: number) =>
@@ -140,7 +152,7 @@ async function runHarnessCommand(command: string): Promise<void> {
  * so each test controls it.
  */
 let nativeListenersRegistered = false;
-function registerNativeListeners(): void {
+function registerNativeListeners(logMatch: string | undefined): void {
   if (nativeListenersRegistered) {
     return;
   }
@@ -149,6 +161,13 @@ function registerNativeListeners(): void {
   emitter.addListener(
     'onLog',
     (e: {timestamp: number; level: string; message: string}) => {
+      // With a lower log level chosen at launch, keep only the lines a suite asked for, plus
+      // warnings and errors: every line re-renders the feed, and a flood of them keeps Espresso
+      // from seeing a stable frame (issue #131).
+      const quiet = ['INFO', 'DEBUG', 'TRACE'].includes(e.level.toUpperCase());
+      if (logMatch && quiet && !e.message.includes(logMatch)) {
+        return;
+      }
       pushEvent(`onLog ${e.level} ${e.message}`);
     },
   );
@@ -196,7 +215,15 @@ function registerNativeListeners(): void {
   });
 }
 
-function App(): React.JSX.Element {
+/**
+ * Initial props, from a Detox suite's `launchArgs` on Android (MainActivity). `logLevel` replaces
+ * the default engine log level, and `logMatch` keeps only the info, debug and trace lines that
+ * contain it, so a suite can read one engine log line without a flood (bingle_rust #526). Both are
+ * absent on iOS, where launch arguments don't reach the props.
+ */
+type AppProps = {logLevel?: string; logMatch?: string};
+
+function App({logLevel, logMatch}: AppProps): React.JSX.Element {
   const [ready, setReady] = useState(false);
   const {command, status, output, events} = useSyncExternalStore(
     subscribeHarnessState,
@@ -204,15 +231,15 @@ function App(): React.JSX.Element {
   );
 
   useEffect(() => {
-    registerNativeListeners();
-    // Route native logs into the event feed (safe before init). It runs again after a remount, which
-    // only resets the log level.
-    BingleJsi.setLogCallback(defaultConfig.log_level)
+    registerNativeListeners(logMatch);
+    // Route native logs into the event feed (safe before init). The first call in a process sets
+    // the log level; a remount only registers the callback again.
+    BingleJsi.setLogCallback(logLevel ?? defaultConfig.log_level)
       .catch((err: unknown) =>
         pushEvent(`setLogCallback error: ${String(err)}`),
       )
       .finally(() => setReady(true));
-  }, []);
+  }, [logLevel, logMatch]);
 
   const setCommand = useCallback(
     (text: string) => updateHarnessState({command: text}),
