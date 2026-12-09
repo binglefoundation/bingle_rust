@@ -192,3 +192,77 @@ pub fn an_ipv4_send_through_nat64_is_not_ipv4_unreachable() {
     assert!(!nat64.ipv4_unreachable());
     mux.stop();
 }
+
+/// Discovery that answers with `prefix` the first time and with nothing after.
+struct OnceNat64 {
+    first: Mutex<Option<Nat64Prefix>>,
+}
+
+impl Nat64Resolver for OnceNat64 {
+    fn aaaa(&self, _host: &str) -> Vec<Ipv6Addr> {
+        self.first
+            .lock()
+            .unwrap()
+            .take()
+            .map(|p| vec![p.embed(Ipv4Addr::new(192, 0, 0, 170))])
+            .unwrap_or_default()
+    }
+    fn synthesise(&self, _v4: Ipv4Addr) -> Option<Ipv6Addr> {
+        None
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn without_a_network_change_one_no_route_through_nat64_keeps_the_prefix() {
+    let prefix: Nat64Prefix = "2001:db8:64::/96".parse().unwrap();
+    let nat64 = Arc::new(Nat64::new(
+        Box::new(OnceNat64 {
+            first: Mutex::new(Some(prefix)),
+        }),
+        None,
+    ));
+    nat64.rediscover();
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::V6).expect("bind");
+    mux.set_nat64(nat64.clone());
+    mux.set_no_route_for_tests(Some(Arc::new(|_a: SocketAddr| true)));
+    mux.write(&NetworkEndpoint::new_direct(v4_peer(9)), &[0])
+        .expect_err("a brief drop");
+    assert_eq!(
+        nat64.prefixes(),
+        vec![prefix],
+        "a Wi-Fi blip keeps the translator"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn no_route_through_nat64_drops_the_stale_prefix_and_discovers_again() {
+    // Issue #626: discovery returned the NAT64 network's prefix after the device had left it.
+    let stale: Nat64Prefix = "2001:db8:64::/96".parse().unwrap();
+    let nat64 = Arc::new(Nat64::new(
+        Box::new(OnceNat64 {
+            first: Mutex::new(Some(stale)),
+        }),
+        None,
+    ));
+    assert_eq!(nat64.rediscover(), vec![stale]);
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::V6).expect("bind");
+    mux.set_nat64(nat64.clone());
+    mux.set_no_route_for_tests(Some(Arc::new(move |a: SocketAddr| match a {
+        SocketAddr::V6(v6) => stale.extract(*v6.ip()).is_some(),
+        SocketAddr::V4(_) => false,
+    })));
+
+    // Just after a network change, one failure is enough.
+    nat64.note_network_change();
+    mux.write(&NetworkEndpoint::new_direct(v4_peer(9)), &[0])
+        .expect_err("no route through the stale prefix");
+
+    assert!(nat64.prefixes().is_empty(), "the stale prefix is dropped");
+    // Discovery runs again in the background and finds no NAT64 on this network.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(nat64.prefixes().is_empty());
+    let synthesised = SocketAddr::new(stale.embed(Ipv4Addr::new(192, 0, 2, 10)).into(), 3478);
+    assert!(nat64.is_retired_synthesis(&synthesised));
+}

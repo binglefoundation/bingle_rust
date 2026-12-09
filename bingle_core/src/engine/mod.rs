@@ -79,6 +79,10 @@ pub const STUN_SEARCH_MS: u64 = 2_000;
 /// family is looked up again at the same interval (issue #625).
 pub const STUN_REPOLL_MS: u64 = 60_000;
 
+/// How long after a network change NAT64 is discovered again, to correct a discovery made before
+/// the new network settled (issue #626).
+pub const NAT64_RECHECK_DELAY: Duration = Duration::from_secs(10);
+
 /// Number of consecutive STUN-consistent polls a *new public IP* must persist for before the
 /// engine treats it as a genuine network change and tears down (forgets peers, drops listening,
 /// stops the relay keep-alive). Debounces a single-poll IP flap. Port-only changes on a stable IP
@@ -288,6 +292,10 @@ pub struct Engine {
     // While the STUN server list has no servers in one address family, looks the names up again
     // once per re-poll interval and adds that family's servers when they resolve (issue #625).
     stun_reresolver: Mutex<Option<crate::util::periodic_task::PeriodicTask>>,
+    // Counts network changes, so a delayed NAT64 re-check runs only if no newer change came.
+    network_generation: std::sync::atomic::AtomicU64,
+    // How long after a network change NAT64 is discovered again (issue #626); tests shorten it.
+    nat64_recheck_delay: Mutex<Duration>,
     // The relay we most recently registered with. Retained so that, if our public endpoint
     // changes (e.g. a NAT port remap), we can re-register with the same relay on the new
     // mapping without a full re-discovery.
@@ -805,6 +813,8 @@ impl Engine {
             ),
             stun_intervals: Mutex::new((STUN_SEARCH_MS, STUN_REPOLL_MS)),
             stun_reresolver: Mutex::new(None),
+            network_generation: std::sync::atomic::AtomicU64::new(0),
+            nat64_recheck_delay: Mutex::new(NAT64_RECHECK_DELAY),
             last_registered_relay: Mutex::new(None),
             last_reregister_at: Mutex::new(None),
             triangle_wait: Mutex::new(None),
@@ -987,6 +997,18 @@ impl Engine {
             return;
         }
         mux.set_nat64(self.nat64.clone());
+        // A change of prefix (a new network's, or a stale one dropped) refreshes the STUN
+        // servers, so none stay synthesised under a prefix no longer in use (issue #626). On a
+        // worker thread: the change can come from a send made inside the engine.
+        let api_weak = self.bingle_api.clone();
+        self.nat64.set_change_handler(Some(Arc::new(move || {
+            let api_weak = api_weak.clone();
+            std::thread::spawn(move || {
+                if let Some(api) = api_weak.upgrade() {
+                    api.with_engine(&mut |e| e.refresh_stun_servers("NAT64 prefixes changed"));
+                }
+            });
+        })));
         self.rediscover_nat64_in_background();
     }
 
@@ -1034,7 +1056,17 @@ impl Engine {
         );
         // What worked or failed was for the old network (issue #501).
         self.forget_paths();
+        self.nat64.note_network_change();
         self.rediscover_nat64_in_background();
+        self.schedule_nat64_recheck();
+        self.refresh_stun_servers("network change");
+    }
+
+    /// Look the STUN names up again and restart the finder with them (issue #526), keeping the
+    /// last known servers of a family that resolves to nothing (#625) and dropping addresses
+    /// synthesised under a NAT64 prefix no longer in use (#626). Runs on a worker thread. Not for
+    /// explicit `stun_servers`.
+    fn refresh_stun_servers(&self, reason: &'static str) {
         let options = self.opts().clone();
         let explicit = options.stun_servers.as_ref().is_some_and(|s| !s.is_empty());
         let Some(finder) = self.stun.lock().ok().and_then(|g| g.clone()) else {
@@ -1043,19 +1075,31 @@ impl Engine {
         if explicit {
             return;
         }
+        tracing::info!("[Engine] refreshing STUN servers ({})", reason);
         let resolver = self.stun_resolver.clone();
+        let nat64 = self.nat64.clone();
         let (search_ms, repoll_ms) = self.stun_intervals();
         std::thread::spawn(move || {
-            let resolved = Self::stun_server_addresses_with(&options, resolver);
+            let current = |addrs: Vec<SocketAddr>| -> Vec<SocketAddr> {
+                addrs
+                    .into_iter()
+                    .filter(|a| !nat64.is_retired_synthesis(a))
+                    .collect()
+            };
+            let resolved = current(Self::stun_server_addresses_with(&options, resolver));
             let Ok(mut f) = finder.lock() else {
                 return;
             };
             // A family with no route on the new network yet resolves to nothing: keep its last
             // known servers, so it is still polled and noticed when it comes back (issue #625).
-            let servers = crate::util::stun_servers::carry_missing_families(resolved, &f.servers());
+            let servers = current(crate::util::stun_servers::carry_missing_families(
+                resolved,
+                &f.servers(),
+            ));
             if servers.is_empty() {
                 tracing::warn!(
-                    "[Engine::network_change] no STUN servers resolved; keeping the old list"
+                    "[Engine] no STUN servers resolved ({}); keeping the old list",
+                    reason
                 );
                 return;
             }
@@ -1064,6 +1108,53 @@ impl Engine {
             // reported as lost (issue #624).
             f.restart(servers, search_ms, repoll_ms);
         });
+    }
+
+    /// Discover NAT64 again [`NAT64_RECHECK_DELAY`] after a network change, unless another change
+    /// comes first (issue #626). A discovery made mid-switch can return the old network's prefix;
+    /// this corrects it even when no send through the stale prefix shows it. A changed prefix
+    /// refreshes the STUN servers through the NAT64 change handler.
+    fn schedule_nat64_recheck(&self) {
+        use std::sync::atomic::Ordering;
+        let generation = self.network_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let delay = match self.nat64_recheck_delay.lock() {
+            Ok(g) => *g,
+            Err(_) => NAT64_RECHECK_DELAY,
+        };
+        let api_weak = self.bingle_api.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            let Some(api) = api_weak.upgrade() else {
+                return;
+            };
+            api.with_engine(&mut |e| {
+                if e.network_generation.load(Ordering::SeqCst) == generation {
+                    tracing::info!(
+                        "[Engine] checking the NAT64 prefix again after the network change"
+                    );
+                    e.nat64.rediscover_in_background();
+                }
+            });
+        });
+    }
+
+    /// Test helper: shorten the wait before NAT64 is discovered again after a network change.
+    #[cfg(feature = "test-hooks")]
+    pub fn test_set_nat64_recheck_delay(&self, delay: Duration) {
+        if let Ok(mut g) = self.nat64_recheck_delay.lock() {
+            *g = delay;
+        }
+    }
+
+    /// Test helper: the servers the running STUN finder polls.
+    #[cfg(feature = "test-hooks")]
+    pub fn stun_servers_for_tests(&self) -> Vec<SocketAddr> {
+        self.stun
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .and_then(|f| f.lock().ok().map(|f| f.servers()))
+            .unwrap_or_default()
     }
 
     /// The STUN finder's search and re-poll intervals, in milliseconds.
@@ -1097,6 +1188,7 @@ impl Engine {
         }
         let api_weak = self.bingle_api.clone();
         let span = self.span();
+        let nat64 = self.nat64.clone();
         let pass: crate::util::periodic_task::PeriodicPass = Box::new(move || {
             let _guard = span.enter();
             let Some(api) = api_weak.upgrade() else {
@@ -1109,6 +1201,10 @@ impl Engine {
                 return true;
             };
             let resolved = Self::stun_server_addresses_with(&options, resolver);
+            let resolved: Vec<SocketAddr> = resolved
+                .into_iter()
+                .filter(|a| !nat64.is_retired_synthesis(a))
+                .collect();
             if let Ok(mut f) = finder.lock() {
                 let added =
                     crate::util::stun_servers::missing_family_addresses(&resolved, &f.servers());

@@ -67,6 +67,20 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - within two minutes of step 2, without the app going to the background, the log shows `[STUN] state change: V4 Consistent`, then `reaching relays over IPv4 again and re-registering`;
   - both messages in step 3 are delivered.
 
+### #626 leaving a NAT64 network drops its prefix and synthesised STUN servers
+
+- **Merged in:** the PR for #626; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode (the engine's `info` lines appear only in a Debug build's log); a dual-stack Wi-Fi network (Starlink was used in the 0.4.0 check); a Mac sharing a NAT64 network (Internet Sharing with "Create NAT64 Network"); a second account on another device.
+- **Steps:** this is the network-switch check from the 0.4.0 rollout.
+  1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
+  2. Join the Mac's NAT64 share, wait a minute, and send a message each way.
+  3. Rejoin the dual-stack Wi-Fi, wait a minute, and send a message each way.
+- **Passes when:**
+  - within a minute of step 3, the log shows `[nat64] prefixes changed: [...] -> []` (from the first discovery, the re-check about 10 seconds later, or `dropping it as stale`), followed by `refreshing STUN servers (NAT64 prefixes changed)`;
+  - after that, no `via NAT64` send fails, and the polled STUN servers include plain IPv4 addresses;
+  - the NAT type indicator shows the dual-stack network's type (not Symmetric);
+  - every message in steps 2 and 3 is delivered.
+
 ### #526 the app's networkChange reaches the engine on iOS and Android
 
 - **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).

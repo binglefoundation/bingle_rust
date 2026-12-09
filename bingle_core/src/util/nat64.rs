@@ -9,8 +9,8 @@
 //! above the socket keeps one IPv4 identity per peer.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The well-known name whose AAAA answer reveals the NAT64 prefix (RFC 7050).
@@ -22,6 +22,33 @@ const WELL_KNOWN_IPV4: [Ipv4Addr; 2] =
 /// Short enough that a brief Wi-Fi drop (which also gives "no route" errors) doesn't divert IPv4
 /// traffic for long; long enough that an IPv6-only network isn't re-probed on every send.
 pub const NO_IPV4_ROUTE_HOLD: Duration = Duration::from_secs(60);
+
+/// How long a prefix found unreachable (a send through it had no route) is refused when discovery
+/// reports it again, as a cached DNS64 answer from the network just left can (issue #626).
+pub const STALE_PREFIX_HOLD: Duration = Duration::from_secs(60);
+
+/// How many no-route failures in a row through NAT64 a prefix survives, outside the window after a
+/// network change: a brief Wi-Fi drop on a real NAT64 network gives the same error, and must not
+/// cost the translator (issue #626). The next failure drops it.
+pub const STALE_PREFIX_FAILURES: u32 = 3;
+
+/// How long after a network change one no-route failure through NAT64 is enough to drop the
+/// prefix, and a prefix dropped then is refused by discovery for [`STALE_PREFIX_HOLD`]: a discovery
+/// made mid-switch can return the network just left's cached answer (issue #626).
+pub const NETWORK_CHANGE_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many retired prefixes are remembered, to recognise addresses synthesised under them.
+const RETIRED_PREFIXES_KEPT: usize = 8;
+
+/// Called when the prefixes in use change (issue #626).
+pub type Nat64ChangeHandler = Arc<dyn Fn() + Send + Sync>;
+
+/// A prefix no longer in use: replaced by discovery, or found unreachable at `unreachable_at`.
+#[derive(Clone, Copy)]
+struct Retired {
+    prefix: Nat64Prefix,
+    unreachable_at: Option<Instant>,
+}
 /// Prefix lengths RFC 6052 §2.2 allows.
 const PREFIX_LENGTHS: [u8; 6] = [32, 40, 48, 56, 64, 96];
 
@@ -233,6 +260,18 @@ pub struct Nat64 {
     /// network has no IPv4 route, with no NAT64 prefix to carry it (issue #624). Cleared by a send
     /// to an IPv4 peer that goes out, and on a network change.
     ipv4_unreachable: AtomicBool,
+    /// Prefixes no longer in use, newest last, so STUN addresses synthesised under them can be
+    /// dropped and a prefix found unreachable isn't taken back at once (issue #626).
+    retired: Mutex<Vec<Retired>>,
+    stale_hold: Duration,
+    /// Set by the engine: told when the prefixes in use change.
+    on_change: Mutex<Option<Nat64ChangeHandler>>,
+    /// Whether a discovery started by `rediscover_in_background` is running.
+    rediscovering: Arc<AtomicBool>,
+    /// No-route failures in a row through NAT64; a send through it that goes out resets it.
+    nat64_failures: AtomicU32,
+    /// When the engine last reported a network change.
+    network_changed_at: Mutex<Option<Instant>>,
 }
 
 impl Nat64 {
@@ -246,7 +285,156 @@ impl Nat64 {
             no_ipv4_route_since: Mutex::new(None),
             hold: NO_IPV4_ROUTE_HOLD,
             ipv4_unreachable: AtomicBool::new(false),
+            retired: Mutex::new(Vec::new()),
+            stale_hold: STALE_PREFIX_HOLD,
+            on_change: Mutex::new(None),
+            rediscovering: Arc::new(AtomicBool::new(false)),
+            nat64_failures: AtomicU32::new(0),
+            network_changed_at: Mutex::new(None),
         }
+    }
+
+    /// Note that the device's network changed: for [`NETWORK_CHANGE_WINDOW`], a single no-route
+    /// failure through NAT64 means the prefix is the old network's.
+    pub fn note_network_change(&self) {
+        if let Ok(mut g) = self.network_changed_at.lock() {
+            *g = Some(Instant::now());
+        }
+    }
+
+    fn just_changed_network(&self) -> bool {
+        self.network_changed_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|t| t.elapsed() < NETWORK_CHANGE_WINDOW)
+    }
+
+    /// Note that a send through NAT64 went out: the translator works, so earlier no-route failures
+    /// were passing.
+    pub fn note_nat64_send_ok(&self) {
+        self.nat64_failures.store(0, Ordering::SeqCst);
+    }
+
+    /// As [`new`](Self::new), with a different hold for a prefix found unreachable (tests).
+    pub fn with_stale_prefix_hold(mut self, hold: Duration) -> Self {
+        self.stale_hold = hold;
+        self
+    }
+
+    /// Call `handler` whenever the prefixes in use change: discovery finds different ones, or one
+    /// is dropped as unreachable. It runs on the thread that made the change, so it should hand
+    /// any real work to another thread.
+    pub fn set_change_handler(&self, handler: Option<Nat64ChangeHandler>) {
+        if let Ok(mut g) = self.on_change.lock() {
+            *g = handler;
+        }
+    }
+
+    fn notify_change(&self) {
+        let handler = self.on_change.lock().ok().and_then(|g| g.clone());
+        if let Some(h) = handler {
+            h();
+        }
+    }
+
+    /// Replace the prefixes in use with `new`, retiring the old ones that aren't in it, and tell
+    /// the change handler if they changed.
+    fn replace_prefixes(&self, new: Vec<Nat64Prefix>, unreachable_at: Option<Instant>) {
+        let old = match self.prefixes.lock() {
+            Ok(mut p) => std::mem::replace(&mut *p, new.clone()),
+            Err(_) => return,
+        };
+        if old == new {
+            return;
+        }
+        if let Ok(mut r) = self.retired.lock() {
+            for prefix in old.iter().filter(|p| !new.contains(p)) {
+                r.retain(|x| x.prefix != *prefix);
+                r.push(Retired {
+                    prefix: *prefix,
+                    unreachable_at,
+                });
+            }
+            r.retain(|x| !new.contains(&x.prefix));
+            let excess = r.len().saturating_sub(RETIRED_PREFIXES_KEPT);
+            r.drain(..excess);
+        }
+        tracing::info!("[nat64] prefixes changed: {:?} -> {:?}", old, new);
+        self.notify_change();
+    }
+
+    /// Whether `prefix` was found unreachable within the stale-prefix hold.
+    fn recently_unreachable(&self, prefix: &Nat64Prefix) -> bool {
+        self.retired.lock().is_ok_and(|r| {
+            r.iter().any(|x| {
+                x.prefix == *prefix
+                    && x.unreachable_at
+                        .is_some_and(|t| t.elapsed() < self.stale_hold)
+            })
+        })
+    }
+
+    /// Note that a send through NAT64 found no route to the synthesised address. That means the
+    /// translator is gone, typically because the device left the NAT64 network and discovery ran
+    /// before the new one settled (issue #626), but a brief Wi-Fi drop gives the same error. So the
+    /// discovered prefixes are dropped (a configured one stays) only on the first failure within
+    /// [`NETWORK_CHANGE_WINDOW`] of a network change, or after more than
+    /// [`STALE_PREFIX_FAILURES`] failures in a row otherwise. Dropping also forgets the "no IPv4
+    /// route" finding, so IPv4 is tried natively. Only a prefix dropped just after a network change
+    /// is refused by discovery for [`STALE_PREFIX_HOLD`]. Returns whether the prefixes were
+    /// dropped; the caller then runs discovery again.
+    pub fn note_prefix_no_route(&self) -> bool {
+        if self.configured.is_some() || self.prefixes().is_empty() {
+            return false;
+        }
+        let failures = self.nat64_failures.fetch_add(1, Ordering::SeqCst) + 1;
+        let after_change = self.just_changed_network();
+        if !after_change && failures <= STALE_PREFIX_FAILURES {
+            tracing::info!(
+                "[nat64] no route through the NAT64 prefix ({}/{} before it is dropped)",
+                failures,
+                STALE_PREFIX_FAILURES + 1
+            );
+            return false;
+        }
+        tracing::warn!(
+            "[nat64] no route through the NAT64 prefix ({}); dropping it as stale",
+            if after_change {
+                "just after a network change"
+            } else {
+                "repeatedly"
+            }
+        );
+        self.nat64_failures.store(0, Ordering::SeqCst);
+        self.clear_no_ipv4_route();
+        self.replace_prefixes(Vec::new(), after_change.then(Instant::now));
+        true
+    }
+
+    /// Run [`rediscover`](Self::rediscover) on a worker thread, unless one is already running.
+    pub fn rediscover_in_background(self: &Arc<Self>) {
+        if self.rediscovering.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let nat64 = self.clone();
+        std::thread::spawn(move || {
+            nat64.rediscover();
+            nat64.rediscovering.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Whether `addr` is synthesised under a prefix no longer in use: a STUN address resolved
+    /// through the DNS64 of a network the device has left (issue #626).
+    pub fn is_retired_synthesis(&self, addr: &SocketAddr) -> bool {
+        let SocketAddr::V6(v6) = addr else {
+            return false;
+        };
+        let current = self.prefixes();
+        self.retired.lock().is_ok_and(|r| {
+            r.iter()
+                .any(|x| !current.contains(&x.prefix) && x.prefix.extract(*v6.ip()).is_some())
+        })
     }
 
     /// As [`new`](Self::new), with a different hold for the "no IPv4 route" finding (tests).
@@ -261,6 +449,7 @@ impl Nat64 {
     pub fn rediscover(&self) -> Vec<Nat64Prefix> {
         self.clear_no_ipv4_route();
         self.ipv4_unreachable.store(false, Ordering::SeqCst);
+        self.nat64_failures.store(0, Ordering::SeqCst);
         let found = if let Some(p) = self.configured {
             vec![p]
         } else {
@@ -276,10 +465,19 @@ impl Nat64 {
             }
             found
         };
-        tracing::info!("[nat64] prefixes: {:?}", found);
-        if let Ok(mut p) = self.prefixes.lock() {
-            p.clone_from(&found);
+        // A prefix that just had no route is refused for a while: discovery made straight after
+        // leaving a NAT64 network can return the old network's cached answer (issue #626).
+        let (refused, found): (Vec<Nat64Prefix>, Vec<Nat64Prefix>) = found
+            .into_iter()
+            .partition(|p| self.recently_unreachable(p));
+        if !refused.is_empty() {
+            tracing::info!(
+                "[nat64] ignoring prefixes found unreachable recently: {:?}",
+                refused
+            );
         }
+        tracing::info!("[nat64] prefixes: {:?}", found);
+        self.replace_prefixes(found.clone(), None);
         found
     }
 
