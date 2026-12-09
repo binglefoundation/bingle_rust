@@ -50,29 +50,19 @@ pub fn find_triangle_corner(
     }
 }
 
-/// This relay's own address in `checking`'s family, from the discovered root relays: its IPv4
-/// advert endpoint, or its usable IPv6 endpoint (#642). `None` when it isn't listed or has no
-/// address in that family.
-fn own_address_for(
-    finder: &dyn RelayFinderTrait,
-    my_id: &str,
-    checking: std::net::SocketAddr,
-) -> Option<std::net::SocketAddr> {
+/// This relay's own usable IPv6 endpoint, from its entry in the discovered root relays (#642).
+/// `None` when it isn't listed or has no usable IPv6 endpoint.
+fn own_ipv6_endpoint(finder: &dyn RelayFinderTrait, my_id: &str) -> Option<std::net::SocketAddr> {
     let my_id = my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
-    let family = if checking.ip().to_canonical().is_ipv6() {
-        crate::relay::relay_finder::AddrFamily::V6
-    } else {
-        crate::relay::relay_finder::AddrFamily::V4
-    };
     finder
         .list_root_relays(my_id, true)
         .into_iter()
         .find(|r| r.id() == my_id)
-        .and_then(|r| r.address_for(family))
+        .and_then(|r| r.usable_endpoint6())
 }
 
 /// Send `TriangleTest3` to `endpoint`, the address of the node `checking_id` being tested, from
-/// this node: as the corner relay, or as its own corner (#642).
+/// this node: as the corner relay, or as its own IPv6 corner (#642).
 fn send_triangle_test3(
     api: &Arc<dyn BingleApiBoth>,
     endpoint: std::net::SocketAddr,
@@ -1582,12 +1572,12 @@ impl MessageHandler for DefaultPrintingHandler {
                     return;
                 }
             };
-            // A test 1 from the other address family than the one checked can be answered by
-            // this relay itself, from its own address in the checked family, when the client
-            // hasn't sent to that address (#642). That needs no second relay.
-            let own = own_address_for(&finder, &my_id, checking_addr);
+            // An IPv6 test whose test 1 came over IPv4 can be answered by this relay itself, from
+            // its own IPv6 address, when the client hasn't sent to that address (#642). That
+            // needs no second relay. The IPv4 test keeps the usual rule: never itself.
+            let own = own_ipv6_endpoint(&finder, &my_id);
             if let Some(source) = from_nsk.inet_socket_address()
-                && let Some(own) = crate::relay::corner_exclusion::self_corner(
+                && let Some(own) = crate::relay::corner_exclusion::self_corner_v6(
                     source,
                     checking_addr,
                     own,
@@ -1595,7 +1585,7 @@ impl MessageHandler for DefaultPrintingHandler {
                 )
             {
                 tracing::info!(
-                    "[handlers::on_triangle_test1] test 1 came from {} in the other family; sending TriangleTest3 to {} from this relay ({})",
+                    "[handlers::on_triangle_test1] IPv6 test 1 came over IPv4 from {}; sending TriangleTest3 to {} from this relay ({})",
                     source,
                     checking_addr,
                     own

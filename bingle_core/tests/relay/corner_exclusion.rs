@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 
 use crate::util::test_util::signed_root_relay;
 use bingle_core::ddb::InetSocketAddress;
-use bingle_core::relay::corner_exclusion::{is_excluded_corner, is_excluded_relay, self_corner};
+use bingle_core::relay::corner_exclusion::{is_excluded_corner, is_excluded_relay, self_corner_v6};
 use bingle_core::relay::relay_finder::{RelayFinderTrait, RelayInfo, RelayInfoCache};
 
 fn sa(text: &str) -> SocketAddr {
@@ -185,14 +185,13 @@ pub fn a_relay_is_excluded_through_its_on_chain_endpoint6() {
     assert!(!is_excluded_relay(&relay, &[sa("[2001:db8:5:7::1]:9000")]));
 }
 
-// #642: a relay may be its own corner for a test 1 that came in the other address family.
+// #642: a relay may be its own corner for an IPv6 test whose test 1 came over IPv4.
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_cross_family_test_1_lets_the_relay_be_its_own_corner() {
-    // IPv6 checked, test 1 over IPv4: the relay sends test 3 from its IPv6 address.
+pub fn an_ipv6_test_sent_over_ipv4_lets_the_relay_be_its_own_corner() {
     assert_eq!(
-        self_corner(
+        self_corner_v6(
             sa("198.51.100.7:4000"),
             sa("[2a01:4f8::42]:40000"),
             Some(sa("[2600:1f11:6be:8600::1]:12121")),
@@ -200,23 +199,13 @@ pub fn a_cross_family_test_1_lets_the_relay_be_its_own_corner() {
         ),
         Some(sa("[2600:1f11:6be:8600::1]:12121"))
     );
-    // IPv4 checked, test 1 over IPv6: from its IPv4 address.
-    assert_eq!(
-        self_corner(
-            sa("[2a01:4f8::42]:40000"),
-            sa("198.51.100.7:4000"),
-            Some(sa("203.0.113.9:12121")),
-            &[sa("192.0.2.1:3478")],
-        ),
-        Some(sa("203.0.113.9:12121"))
-    );
 }
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_same_family_test_1_never_lets_the_relay_be_its_own_corner() {
+pub fn an_ipv6_test_sent_over_ipv6_never_lets_the_relay_be_its_own_corner() {
     assert_eq!(
-        self_corner(
+        self_corner_v6(
             sa("[2a01:4f8::42]:40000"),
             sa("[2a01:4f8::42]:40000"),
             Some(sa("[2600:1f11:6be:8600::1]:12121")),
@@ -224,25 +213,34 @@ pub fn a_same_family_test_1_never_lets_the_relay_be_its_own_corner() {
         ),
         None
     );
-    assert_eq!(
-        self_corner(
-            sa("198.51.100.7:4000"),
-            sa("198.51.100.7:4000"),
-            Some(sa("203.0.113.9:12121")),
-            &[],
-        ),
-        None
-    );
 }
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_relay_address_the_client_sent_to_is_never_its_own_corner() {
+pub fn the_ipv4_test_never_lets_the_relay_be_its_own_corner() {
+    // Over IPv4 as always, and even if one arrived over IPv6: the IPv4 test keeps the usual rule.
+    for source in [sa("198.51.100.7:4000"), sa("[2a01:4f8::42]:40000")] {
+        assert_eq!(
+            self_corner_v6(
+                source,
+                sa("198.51.100.7:4000"),
+                Some(sa("[2600:1f11:6be:8600::1]:12121")),
+                &[],
+            ),
+            None,
+            "source {source}"
+        );
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_relay_ipv6_address_the_client_sent_to_is_never_its_own_corner() {
     // A pinhole the client opened would let test 3 through and fake an Open result.
     let own = sa("[2600:1f11:6be:8600::1]:12121");
     for seen in [own, sa("[2600:1f11:6be:8600::99]:5000")] {
         assert_eq!(
-            self_corner(
+            self_corner_v6(
                 sa("198.51.100.7:4000"),
                 sa("[2a01:4f8::42]:40000"),
                 Some(own),
@@ -256,33 +254,26 @@ pub fn a_relay_address_the_client_sent_to_is_never_its_own_corner() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_relay_without_an_address_in_the_checked_family_is_not_its_own_corner() {
-    assert_eq!(
-        self_corner(
-            sa("198.51.100.7:4000"),
-            sa("[2a01:4f8::42]:40000"),
+pub fn a_relay_without_an_ipv6_endpoint_is_not_its_own_corner() {
+    for own in [None, Some(sa("203.0.113.9:12121"))] {
+        assert_eq!(
+            self_corner_v6(
+                sa("198.51.100.7:4000"),
+                sa("[2a01:4f8::42]:40000"),
+                own,
+                &[],
+            ),
             None,
-            &[],
-        ),
-        None
-    );
-    assert_eq!(
-        self_corner(
-            sa("198.51.100.7:4000"),
-            sa("[2a01:4f8::42]:40000"),
-            Some(sa("203.0.113.9:12121")),
-            &[],
-        ),
-        None,
-        "an IPv4 own address can't test an IPv6 one"
-    );
+            "own {own:?}"
+        );
+    }
 }
 
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn an_ipv4_mapped_source_counts_as_ipv4() {
     assert_eq!(
-        self_corner(
+        self_corner_v6(
             sa("[::ffff:198.51.100.7]:4000"),
             sa("[2a01:4f8::42]:40000"),
             Some(sa("[2600:1f11:6be:8600::1]:12121")),
