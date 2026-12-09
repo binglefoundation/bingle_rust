@@ -60,12 +60,12 @@ impl StunResolver for Dns {
 }
 
 /// Two STUN servers in each family on loopback.
-struct StunServers {
+pub struct StunServers {
     servers: Vec<SimpleStunServer>,
 }
 
 impl StunServers {
-    fn start() -> StunServers {
+    pub fn start() -> StunServers {
         let bind = |a: &str| {
             SimpleStunServer::start(simple_stun_server::StartOptions {
                 bind_addr: a.parse().unwrap(),
@@ -83,7 +83,7 @@ impl StunServers {
         }
     }
 
-    fn of(&self, ipv4: bool) -> Vec<SocketAddr> {
+    pub fn of(&self, ipv4: bool) -> Vec<SocketAddr> {
         self.servers
             .iter()
             .map(|s| s.local_addr())

@@ -153,6 +153,9 @@ pub fn mux_type_for(data: &[u8]) -> MuxType {
     MuxType::Unknown
 }
 
+/// Which destinations a test says have no route (see `UdpNetworkMux::set_no_route_for_tests`).
+pub type NoRouteForTests = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
+
 /// UDP-based NetworkMux implementation
 pub struct UdpNetworkMux {
     socket: Mutex<Option<UdpSocket>>,
@@ -168,9 +171,11 @@ pub struct UdpNetworkMux {
     /// synthesised IPv6 address when this network has no IPv4 route, and datagrams from a
     /// synthesised address are reported as their IPv4 peer.
     nat64: OnceLock<Arc<crate::util::nat64::Nat64>>,
-    /// Test switch: native IPv4 sends fail as the OS fails them on a network with no IPv4 route,
-    /// so a test can take IPv4 away from a loopback socket (issue #624). Always off outside tests.
-    ipv4_down: AtomicBool,
+    /// Test routes: a destination this says has no route fails as the OS fails it, so a test can
+    /// take IPv4 away from a loopback socket (#624) or make a NAT64 prefix unroutable (#626).
+    /// `test_routes_on` keeps the check to one atomic load outside tests.
+    test_routes_on: AtomicBool,
+    test_no_route: Mutex<Option<NoRouteForTests>>,
     handle_dtls: Mutex<Option<HandleDtls>>,
     handle_stun: Mutex<Option<HandleStun>>,
     handle_turn: OnceLock<HandleTurn>,
@@ -237,7 +242,8 @@ impl UdpNetworkMux {
             bind_addr,
             mode,
             nat64: OnceLock::new(),
-            ipv4_down: AtomicBool::new(false),
+            test_routes_on: AtomicBool::new(false),
+            test_no_route: Mutex::new(None),
             handle_dtls: Mutex::new(None),
             handle_stun: Mutex::new(None),
             handle_turn: OnceLock::new(),
@@ -293,13 +299,12 @@ impl UdpNetworkMux {
             && to.is_ipv4()
             && (self.mode == SocketMode::V6Only || n.no_ipv4_route())
         {
-            return Self::send_synthesised(sock, buf, to, n);
+            return self.send_synthesised(sock, buf, to, n);
         }
         let target = socket_target(self.mode, to)?;
-        let sent = if to.is_ipv4() && self.ipv4_down.load(Ordering::Relaxed) {
-            Err(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable))
-        } else {
-            sock.send_to(buf, target)
+        let sent = match self.test_no_route(to) {
+            Some(e) => Err(e),
+            None => sock.send_to(buf, target),
         };
         match sent {
             Ok(_) => {
@@ -316,7 +321,7 @@ impl UdpNetworkMux {
                     && crate::util::nat64::is_no_route_error(&e)
                 {
                     if n.mark_no_ipv4_route() {
-                        return Self::send_synthesised(sock, buf, to, n);
+                        return self.send_synthesised(sock, buf, to, n);
                     }
                     if crate::util::nat64::is_network_unreachable_error(&e) {
                         n.note_ipv4_unreachable();
@@ -328,22 +333,33 @@ impl UdpNetworkMux {
     }
 
     fn send_synthesised(
+        &self,
         sock: &UdpSocket,
         buf: &[u8],
         to: SocketAddr,
-        nat64: &crate::util::nat64::Nat64,
+        nat64: &Arc<crate::util::nat64::Nat64>,
     ) -> Result<()> {
         let Some(dest) = nat64.synthesise(to) else {
             nat64.note_ipv4_unreachable();
             return Err(format!("no IPv4 route and no NAT64 prefix to reach {to}"));
         };
-        match sock.send_to(buf, dest) {
+        let sent = match self.test_no_route(dest) {
+            Some(e) => Err(e),
+            None => sock.send_to(buf, dest),
+        };
+        match sent {
             Ok(_) => {
+                nat64.note_nat64_send_ok();
                 nat64.note_ipv4_reached();
                 Ok(())
             }
             Err(e) => {
-                if crate::util::nat64::is_network_unreachable_error(&e) {
+                // No route to the synthesised address: the translator may be gone. Once that is
+                // likely enough, the prefix is dropped and discovered again, and IPv4 is tried
+                // natively meanwhile (#626).
+                if crate::util::nat64::is_no_route_error(&e) && nat64.note_prefix_no_route() {
+                    nat64.rediscover_in_background();
+                } else if crate::util::nat64::is_network_unreachable_error(&e) {
                     nat64.note_ipv4_unreachable();
                 }
                 Err(format!("udp send_to {to} via NAT64 {dest} failed: {e}"))
@@ -351,11 +367,33 @@ impl UdpNetworkMux {
         }
     }
 
+    /// The error a test route gives for `dest`, if a test has said it has no route.
+    fn test_no_route(&self, dest: SocketAddr) -> Option<std::io::Error> {
+        if !self.test_routes_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let rule = self.test_no_route.lock().ok()?.clone()?;
+        rule(dest).then(|| std::io::Error::from(std::io::ErrorKind::NetworkUnreachable))
+    }
+
+    /// Test helper: sends to a destination `no_route` returns true for fail with "network
+    /// unreachable", as on a network with no route there; `None` restores every route.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_no_route_for_tests(&self, no_route: Option<NoRouteForTests>) {
+        let on = no_route.is_some();
+        if let Ok(mut g) = self.test_no_route.lock() {
+            *g = no_route;
+        }
+        self.test_routes_on.store(on, Ordering::Relaxed);
+    }
+
     /// Test helper: make native IPv4 sends fail with "network unreachable", as on a network that
     /// has lost IPv4, or succeed again.
     #[cfg(feature = "test-hooks")]
     pub fn set_ipv4_down_for_tests(&self, down: bool) {
-        self.ipv4_down.store(down, Ordering::Relaxed);
+        self.set_no_route_for_tests(
+            down.then(|| Arc::new(|a: SocketAddr| a.is_ipv4()) as NoRouteForTests),
+        );
     }
 
     /// Get only the bound IP address (for debug printing)
