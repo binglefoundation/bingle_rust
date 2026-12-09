@@ -1152,7 +1152,10 @@ impl Engine {
     /// Test helper: give the UDP mux `no_route` (see `UdpNetworkMux::set_no_route_for_tests`) as
     /// soon as `start` binds it, before the first STUN poll. Call before `start`.
     #[cfg(feature = "test-hooks")]
-    pub fn test_set_no_route(&self, no_route: Option<crate::dtls::network_mux_udp::NoRouteForTests>) {
+    pub fn test_set_no_route(
+        &self,
+        no_route: Option<crate::dtls::network_mux_udp::NoRouteForTests>,
+    ) {
         if let Ok(mut g) = self.test_no_route.lock() {
             *g = no_route;
         }
