@@ -50,6 +50,37 @@ pub fn find_triangle_corner(
     }
 }
 
+/// This relay's own usable IPv6 endpoint, from its entry in the discovered root relays (#642).
+/// `None` when it isn't listed or has no usable IPv6 endpoint.
+fn own_ipv6_endpoint(finder: &dyn RelayFinderTrait, my_id: &str) -> Option<std::net::SocketAddr> {
+    let my_id = my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
+    finder
+        .list_root_relays(my_id, true)
+        .into_iter()
+        .find(|r| r.id() == my_id)
+        .and_then(|r| r.usable_endpoint6())
+}
+
+/// Send `TriangleTest3` to `endpoint`, the address of the node `checking_id` being tested, from
+/// this node: as the corner relay, or as its own IPv6 corner (#642).
+fn send_triangle_test3(
+    api: &Arc<dyn BingleApiBoth>,
+    endpoint: std::net::SocketAddr,
+    checking_id: &str,
+) {
+    use crate::api::bingle_api::NetworkEndpoint;
+    let t3 = RelayTriangleTest3 { app: None };
+    let out = Message::Relay(RelayMessage::TriangleTest3(t3));
+    let json_val = crate::messages::marshal::to_json_value(&out);
+    let nsk = NetworkEndpoint::new_direct(endpoint);
+    // Convert checking_id (issuer) to raw address by trimming issuer suffix (base32 Algorand address)
+    let user_id = checking_id
+        .trim_end_matches(crate::protocol::ISSUER_SUFFIX)
+        .to_string();
+    let ok = api.send_message_to_network(&nsk, &user_id, json_val, None);
+    tracing::info!("[handlers] TriangleTest3 -> {} ok={:?}", endpoint, ok);
+}
+
 /// Send a TriangleTest1Response to the originator after an optional delay.
 /// Called with `delay = TRIANGLE_TEST_1_DELAY` when a corner node was found, or `Duration::ZERO`
 /// when no corner node is available (can't validate full NAT config, so respond immediately).
@@ -1541,6 +1572,35 @@ impl MessageHandler for DefaultPrintingHandler {
                     return;
                 }
             };
+            // An IPv6 test whose test 1 came over IPv4 can be answered by this relay itself, from
+            // its own IPv6 address, when the client hasn't sent to that address (#642). That
+            // needs no second relay. The IPv4 test keeps the usual rule: never itself.
+            let own = own_ipv6_endpoint(&finder, &my_id);
+            if let Some(source) = from_nsk.inet_socket_address()
+                && let Some(own) = crate::relay::corner_exclusion::self_corner_v6(
+                    source,
+                    checking_addr,
+                    own,
+                    &exclusions,
+                )
+            {
+                tracing::info!(
+                    "[handlers::on_triangle_test1] IPv6 test 1 came over IPv4 from {}; sending TriangleTest3 to {} from this relay ({})",
+                    source,
+                    checking_addr,
+                    own
+                );
+                send_triangle_test3(&api_for_thread, checking_addr, &from_user_id);
+                send_triangle_test1_response(
+                    &api_for_thread,
+                    &from_nsk,
+                    &from_user_id,
+                    msg_tag,
+                    false,
+                    TRIANGLE_TEST_1_DELAY,
+                );
+                return;
+            }
             tracing::info!(
                 "[handlers::on_triangle_test1] call find_relay_excluding my_id = {}",
                 my_id
@@ -1611,7 +1671,6 @@ impl MessageHandler for DefaultPrintingHandler {
         msg: &RelayTriangleTest2,
     ) {
         // On T2: send T3 to checking_endpoint (acts as peer relay behavior).
-        use crate::api::bingle_api::NetworkEndpoint;
         let Some(endpoint) = usable_endpoint(&msg.checking_endpoint) else {
             warn!(
                 "[handlers::on_triangle_test2] dropping message from {}: unusable checkingEndpoint",
@@ -1619,21 +1678,7 @@ impl MessageHandler for DefaultPrintingHandler {
             );
             return;
         };
-        let t3 = RelayTriangleTest3 { app: None };
-        let out = Message::Relay(RelayMessage::TriangleTest3(t3));
-        let json_val = crate::messages::marshal::to_json_value(&out);
-        let nsk = NetworkEndpoint::new_direct(endpoint);
-        // Convert checking_id (issuer) to raw address by trimming issuer suffix (base32 Algorand address)
-        let user_id = msg
-            .checking_id
-            .trim_end_matches(crate::protocol::ISSUER_SUFFIX)
-            .to_string();
-        let ok = api.send_message_to_network(&nsk, &user_id, json_val, None);
-        tracing::info!(
-            "[handlers::on_triangle_test2] TriangleTest3 -> {} ok={:?}",
-            endpoint,
-            ok
-        );
+        send_triangle_test3(&api, endpoint, &msg.checking_id);
     }
 
     fn on_triangle_test3(

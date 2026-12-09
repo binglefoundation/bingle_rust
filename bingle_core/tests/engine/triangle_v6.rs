@@ -252,11 +252,9 @@ pub fn disagreeing_or_absent_ipv6_mappings_are_not_tested() {
     );
 }
 
-#[test]
-#[cfg(not(target_os = "ios"))]
-pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
-    // #643: IPv6 STUN settles first, with no relay known yet, so its test waits; when IPv4 STUN
-    // settles and a triangle relay is chosen, both tests are due and the IPv6 one goes first.
+/// An engine over the recording relay network (see `relay_family`) with the IPv6 test on, a
+/// dual-stack relay to choose, and its `send_via_bingle` messages recorded.
+fn family_engine_with_sends() -> (Arc<super::relay_family::Network>, Sent) {
     use super::relay_family::{RELAY_B, build_with, engine as family_engine, relay, v4, v6};
     use bingle_core::relay::relay_finder::AddrFamily;
 
@@ -277,8 +275,21 @@ pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
             },
         )));
     });
-    let eng = family_engine(&network);
-    eng.test_set_relay_finder_for_inconsistent(vec![relay(RELAY_B, v4(7201), Some(v6(7201)))]);
+    family_engine(&network).test_set_relay_finder_for_inconsistent(vec![relay(
+        RELAY_B,
+        v4(7201),
+        Some(v6(7201)),
+    )]);
+    (network, sent)
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
+    // #643: IPv6 STUN settles first, with no relay known yet, so its test waits; when IPv4 STUN
+    // settles and a triangle relay is chosen, both tests are due and the IPv6 one goes first.
+    let (network, sent) = family_engine_with_sends();
+    let eng = super::relay_family::engine(&network);
 
     eng.test_stun_v6_process(StunState::Consistent, Some(host_mapped()));
     assert!(ipv6_tests(&sent).is_empty(), "waits for a relay");

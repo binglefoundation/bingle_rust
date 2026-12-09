@@ -260,6 +260,7 @@ If we didn't receive this response in a reasonable interval, we can assume symme
 Otherwise, we have full cone NAT and our endpoint address and port are valid.
 
 The corner node must not be one the client's NAT may already admit: the relay skips any candidate whose endpoint shares an IP with an entry in `doNotUseEndpoints` (on any port), or, for Internet Protocol version 6 (IPv6), shares its /64 prefix, since hosts rotate privacy addresses within their /64.
+An IPv4 packet opens no IPv6 firewall state. A dual-stack client sends its IPv6 test's `RelayTriangleTest1` over IPv4, so for an IPv6 `checkingEndpoint` whose test 1 arrived from an IPv4 source, the relay may be its own corner (#642): it sends `RelayTriangleTest3` itself, from its own IPv6 endpoint, when that address isn't excluded by `doNotUseEndpoints` as above, and answers as if a corner had been found. A single relay with an IPv6 endpoint can then test a dual-stack client. The IPv4 test always goes over IPv4, and its corner must still be another relay the client hasn't sent to over IPv4; a relay is never its own corner for it, nor for an IPv6 test sent over IPv6.
 A relay's `endpoint6` counts as one of its endpoints for this check.
 
 ### IPv6 triangle test (#499)
