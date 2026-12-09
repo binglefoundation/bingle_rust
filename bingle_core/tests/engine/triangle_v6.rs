@@ -241,11 +241,7 @@ pub fn a_consistent_mapping_behind_nat66_is_tested_and_can_pass() {
 pub fn disagreeing_or_absent_ipv6_mappings_are_not_tested() {
     let (eng, sent) = engine(true);
     eng.test_set_last_registered_relay(v6_capable_relay());
-    for state in [
-        StunState::Inconsistent,
-        StunState::None,
-        StunState::Blocked,
-    ] {
+    for state in [StunState::Inconsistent, StunState::None, StunState::Blocked] {
         eng.test_stun_v6_process(state, None);
         eng.maybe_start_ipv6_triangle();
     }
