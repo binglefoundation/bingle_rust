@@ -252,11 +252,9 @@ pub fn disagreeing_or_absent_ipv6_mappings_are_not_tested() {
     );
 }
 
-#[test]
-#[cfg(not(target_os = "ios"))]
-pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
-    // #643: IPv6 STUN settles first, with no relay known yet, so its test waits; when IPv4 STUN
-    // settles and a triangle relay is chosen, both tests are due and the IPv6 one goes first.
+/// An engine over the recording relay network (see `relay_family`) with the IPv6 test on, a
+/// dual-stack relay to choose, and its `send_via_bingle` messages recorded.
+fn family_engine_with_sends() -> (Arc<super::relay_family::Network>, Sent) {
     use super::relay_family::{RELAY_B, build_with, engine as family_engine, relay, v4, v6};
     use bingle_core::relay::relay_finder::AddrFamily;
 
@@ -277,8 +275,21 @@ pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
             },
         )));
     });
-    let eng = family_engine(&network);
-    eng.test_set_relay_finder_for_inconsistent(vec![relay(RELAY_B, v4(7201), Some(v6(7201)))]);
+    family_engine(&network).test_set_relay_finder_for_inconsistent(vec![relay(
+        RELAY_B,
+        v4(7201),
+        Some(v6(7201)),
+    )]);
+    (network, sent)
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
+    // #643: IPv6 STUN settles first, with no relay known yet, so its test waits; when IPv4 STUN
+    // settles and a triangle relay is chosen, both tests are due and the IPv6 one goes first.
+    let (network, sent) = family_engine_with_sends();
+    let eng = super::relay_family::engine(&network);
 
     eng.test_stun_v6_process(StunState::Consistent, Some(host_mapped()));
     assert!(ipv6_tests(&sent).is_empty(), "waits for a relay");
@@ -521,4 +532,44 @@ pub fn losing_the_ipv6_mapping_forgets_the_run() {
     // The same address coming back is a new mapping, tested again.
     eng.test_stun_v6_process(StunState::Consistent, Some(host_mapped()));
     assert_eq!(ipv6_tests(&sent).len(), 2);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_ipv4_test_excludes_only_ipv4_endpoints() {
+    // #642: an IPv6 send opens no IPv4 NAT mapping, so it rules out no IPv4 corner.
+    let (network, sent) = family_engine_with_sends();
+    let eng = super::relay_family::engine(&network);
+    let seen4: SocketAddr = "198.51.100.20:3478".parse().unwrap();
+    let seen6: SocketAddr = "[2a01:4f8:3::5]:6000".parse().unwrap();
+    eng.test_mark_endpoint_seen(seen4);
+    eng.test_mark_endpoint_seen(seen6);
+
+    eng.test_stun_consistent_process_with_addr("203.0.113.5:4000".parse().unwrap());
+
+    let v4_test = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, _, m)| {
+            m.get("type").and_then(|t| t.as_str()) == Some("TriangleTest1")
+                && m.get("tag").is_none_or(|t| t.is_null())
+        })
+        .map(|(_, _, m)| m.clone())
+        .expect("the IPv4 test was sent");
+    let dnu: Vec<SocketAddr> = v4_test
+        .get("doNotUseEndpoints")
+        .and_then(|v| v.as_array())
+        .expect("doNotUseEndpoints present")
+        .iter()
+        .map(|v| {
+            let ep: bingle_core::messages::types::InetSocketAddress =
+                serde_json::from_value(v.clone()).unwrap();
+            SocketAddr::try_from(ep).unwrap()
+        })
+        .collect();
+    assert!(dnu.contains(&seen4), "{dnu:?}");
+    assert!(!dnu.contains(&seen6), "{dnu:?}");
+    assert!(dnu.iter().all(|a| a.is_ipv4()), "{dnu:?}");
+    eng.stop();
 }

@@ -2978,7 +2978,16 @@ impl Engine {
             self.maybe_start_ipv6_triangle();
             let to_addr = target.address();
             let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
-            let seen = self.current_seen_endpoints();
+            // Only the current IPv4 endpoints: an IPv6 send opens no IPv4 NAT mapping, so it
+            // rules out no IPv4 corner (#642). The IPv6 test lists the IPv6 ones
+            // (`seen_ipv6_endpoints`).
+            let seen: Vec<InetSocketAddress> = self
+                .current_seen_endpoints()
+                .into_iter()
+                .filter(|ep| {
+                    SocketAddr::try_from(ep.clone()).is_ok_and(|a| a.ip().to_canonical().is_ipv4())
+                })
+                .collect();
             let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
                 app: None,
                 checking_endpoint: checking_ep.into(),

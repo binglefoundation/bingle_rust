@@ -7,8 +7,9 @@
 //   127.0.0.1 and one IPv6 responder on ::1. The IPv6 responder reports the client's source,
 //   `[::1]:<client port>`, which is one of the host's own addresses, so the IPv6 STUN result shows
 //   no NAT and the client (with `ipv6_triangle_test` on) sends the tagged IPv6 `TriangleTest1`.
-// - The first relay picks the other relay as the IPv6 corner; the corner sends `TriangleTest3` to
-//   the client over IPv6, in a new DTLS session from its dual-stack socket.
+// - The client sends the IPv6 test over IPv4, so the first relay may be its own IPv6 corner
+//   (#642): it sends `TriangleTest3` to the client over IPv6, in a new DTLS session from its
+//   dual-stack socket. Otherwise it picks the other relay as the corner, which does the same.
 //
 // The IPv4 triangle runs beside it through the same relays and decides the IPv4 NAT type alone.
 //
@@ -42,7 +43,7 @@ const CLIENT_HANDLE: &str = "client_v6";
 #[derive(Clone, Copy)]
 pub enum RelaysWithIpv6 {
     Both,
-    /// Only the first relay: no relay can be an IPv6 corner for the other.
+    /// Only the first relay: no other relay can be its IPv6 corner, so it must be its own (#642).
     FirstOnly,
 }
 
@@ -531,15 +532,19 @@ pub fn ipv6_triangle_on_loopback_fails_when_the_corner_cannot_reach_the_client()
     stop_all(&cluster, &client, &mut stun, &mut stun6);
 }
 
-/// Only one relay advertises IPv6, so no relay has an IPv6 corner for the other: the IPv6 result
-/// stays `Untested` (never `Failed`) and IPv6 is `OpenFirewalled`, while IPv4 is still FullCone.
-/// Whichever relay the client tests through, the outcome is the same: the relay with `endpoint6`
-/// answers `noCornerNode`, and the one without it is never sent an IPv6 test.
+/// Only one relay advertises IPv6, so no other relay can be its IPv6 corner (#642). The client
+/// sends the IPv6 test over IPv4, so it has never sent to that relay's IPv6 address, and the relay
+/// answers as its own corner: the IPv6 triangle succeeds with a single IPv6 relay. Before #642 the
+/// relay answered `noCornerNode` and the result stayed `Untested`.
+///
+/// The client tests through relay1: relays are ranked by id (relay1's sorts first) and the client
+/// account's first address byte picks the first. A client testing through relay2, which has no
+/// `endpoint6`, would never send an IPv6 test (see tests/engine/triangle_v6.rs).
 #[ntest::timeout(300_000)]
 #[serial(send_message_to_id)]
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn ipv6_triangle_on_loopback_stays_untested_without_an_ipv6_corner() {
+pub fn ipv6_triangle_on_loopback_succeeds_with_one_ipv6_relay_as_its_own_corner() {
     let cluster = start_cluster(RelaysWithIpv6::FirstOnly);
     let mut stun = start_ipv4_stun();
     let mut stun6 = start_reflecting_ipv6_stun();
@@ -549,8 +554,13 @@ pub fn ipv6_triangle_on_loopback_stays_untested_without_an_ipv6_corner() {
     );
 
     wait_for_ipv4_full_cone(&client);
-    // Nothing decides the IPv6 test here, so wait out the whole window before checking.
-    thread::sleep(ipv6_decision_window());
+    assert!(
+        wait_until(ipv6_decision_window(), || family_results(&client)
+            .ipv6_triangle
+            != Ipv6Triangle::Untested),
+        "the IPv6 triangle was not decided: {:?}",
+        family_results(&client)
+    );
 
     let expected6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), client_port(&client));
     let got = family_results(&client);
@@ -559,10 +569,10 @@ pub fn ipv6_triangle_on_loopback_stays_untested_without_an_ipv6_corner() {
         got,
         FamilyResults {
             nat_type: Some(NatType::FullCone),
-            ipv6_triangle: Ipv6Triangle::Untested,
-            nat_type_v6: NatTypeV6::OpenFirewalled,
+            ipv6_triangle: Ipv6Triangle::Succeeded,
+            nat_type_v6: NatTypeV6::Open,
             last_public_addr6: Some(expected6),
-            ipv6_open_endpoint: None,
+            ipv6_open_endpoint: Some(expected6),
         }
     );
 
