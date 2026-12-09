@@ -418,9 +418,9 @@ pub struct BingleJsiConfig {
     /// developer setting, not a user one: it reproduces single-stack problems and can switch IPv6
     /// off in the field. `null` defaults to `"auto"` (dual-stack where the device has IPv6).
     pub ip_family: Option<String>,
-    /// Run the IPv6 triangle test (issue #499): when the device's IPv6 address is not behind a NAT,
+    /// Run the IPv6 triangle test (issue #499): when the device's IPv6 STUN mapping is consistent,
     /// ask a relay that advertises IPv6 to check it can be reached unsolicited, and publish it as
-    /// `endpoint6` if so. `null` defaults to `false` while the test is being rolled out (#587).
+    /// `endpoint6` if so. `null` defaults to `true` (#587); `false` turns the test off.
     pub ipv6_triangle_test: Option<bool>,
 }
 

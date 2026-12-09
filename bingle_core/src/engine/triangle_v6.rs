@@ -95,7 +95,8 @@ impl Engine {
     /// client that never registered, the IPv4 triangle relay) advertises an IPv6 endpoint. Returns
     /// true when a test was sent. Safe to call on every STUN poll and relay change.
     pub fn maybe_start_ipv6_triangle(&self) -> bool {
-        if !self.opts().ipv6_triangle_test {
+        // A relay publishes its static IPv6 endpoint and never tests it.
+        if !self.opts().ipv6_triangle_test || self.opts().am_relay {
             return false;
         }
         let Some(mapped) = self.ipv6_consistent_mapping() else {
