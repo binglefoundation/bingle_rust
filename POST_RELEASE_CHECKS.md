@@ -93,15 +93,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - the `Starting:` and `Starting webserver:` lines show `--passphrase-file` and no phrase;
   - every relay passes step 3, and the gateway (both lines in step 4) and any webserver start with their account.
 
-### #526 the app's networkChange reaches the engine on iOS and Android
+### #526 the app's networkChange reaches the engine on iOS
 
-- **Merged in:** the PR for #526; first ships in the next `react-native-bingle-jsi` release. The check runs once the app calls `networkChange()` from its connectivity listener (bingle_ux_rn #211).
-- **Needs:** a Debug build of the app (bingle_ux_rn) with that change, run from Xcode on an iPhone and from Android Studio or Metro on an Android phone, each with Wi-Fi and cellular data; the engine's `info` lines appear only in a Debug build's log.
+- **Merged in:** #526's bridge shipped in `react-native-bingle-jsi` 0.4.0, and the app calls `networkChange()` from its connectivity listener (bingle_ux_device #18). The iOS check passed on 0.4.0 for Wi-Fi to Wi-Fi switches; Wi-Fi to cellular wasn't tried, as the phone had no mobile data. Run it again on 0.4.1. Android isn't supported, so it has no hand check: the Android Detox test `bingle_jsi/example/e2e/network_change.test.ts` covers the bridge into the engine in CI.
+- **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log; a second account on another device. For Wi-Fi to cellular, a SIM with mobile data; without one, turning Wi-Fi off and on still checks the call.
 - **Steps:**
   1. Start the app signed in, so the engine runs, and wait until it shows it is connected.
-  2. Turn Wi-Fi off, so the phone moves to cellular, wait 10 seconds, then turn it back on.
-  3. Send a message to another account after each switch.
-  4. Repeat on the other platform.
+  2. Turn Wi-Fi off, wait 10 seconds, then turn it back on. With mobile data, the phone moves to cellular while Wi-Fi is off.
+  3. Send a message to the other account after each switch.
 - **Passes when:**
   - each switch logs `[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN` once, plus at most one `... (end of burst)` line about 2 seconds later when the connectivity listener reports several events for it, each followed by `[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers`;
   - the app stays responsive during the switch (the call returns at once), and no `networkChange` rejection is logged;
