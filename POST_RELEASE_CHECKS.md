@@ -22,29 +22,27 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #551 a client registers over IPv6 when IPv4 is missing or lost
 
-- **Merged in:** #597, #599 and the slice 3 PR; first ships in `react-native-bingle-jsi` 0.4.0.
+- **Merged in:** #597, #599 and #607, first shipped in `react-native-bingle-jsi` 0.4.0. The 0.4.0 device check failed on IPv4 loss (#624) and on IPv4 coming back (#625), so run this check on 0.4.1, which has both fixes.
 - **Needs:**
-  - a TestNet build of the app (bingle_ux_rn or Bingler) with 0.4.0, as a Debug build, since the engine's `info` lines appear only in a Debug build's log;
-  - an IPv6-only network without NAT64, for example a router with IPv4 turned off and no NAT64 or DNS64;
-  - a dual-stack network where IPv4 can be turned off and on while IPv6 stays up;
+  - a TestNet Debug build of the app (Bingler) with 0.4.1 on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log;
+  - a dual-stack Wi-Fi network whose router does no NAT64 or DNS64 and advertises an IPv6 DNS server;
   - a second account on another device;
   - at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
-- **Before starting:** on the IPv6-only network, check that the Algorand indexer and node hosts in the node file have IPv6 (AAAA) addresses: `dig AAAA testnet-idx.4160.nodely.dev`. Without them, relay discovery fails before registration runs.
-- **Steps:**
-  1. IPv6-only: start the app signed in and wait about a minute (the engine waits 30 seconds for IPv4 first).
-  2. Send a message to the other account, then one back.
-  3. Dual-stack: start the app, wait until it is connected, then turn IPv4 off and leave IPv6 on.
-  4. After a minute, send a message each way again.
-  5. Turn IPv4 back on, wait a minute, and send a message each way.
+- **Before starting:** check that the Algorand indexer and node hosts in the node file have IPv6 (AAAA) addresses: `dig AAAA testnet-idx.4160.nodely.dev`. Without them, relay discovery fails before registration runs once IPv4 is gone.
+- **Steps:** run these together with the #624 and #625 checks below, in one session on the same build.
+  1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
+  2. IPv4 lost: in the iPhone's Wi-Fi settings, set IPv4 to a manual address with no router, and save. This is the #624 check. Within a minute, send a message each way.
+  3. IPv4 never there: with IPv4 still manual, force-quit the app and start it again. With no IPv4 route and no NAT64, the phone is IPv6-only for the engine. Wait about a minute (the engine waits 30 seconds for IPv4 first), then send a message each way.
+  4. IPv4 back: set IPv4 back to automatic (DHCP), keeping the app in the foreground. This is the #625 check. After two minutes, send a message each way.
 - **Passes when:**
-  - step 1 logs `IPv4 STUN never settled; registering through a relay over IPv6`, then `registered over IPv6`;
-  - step 3 logs `moving registration to IPv6`, then `registration moved to IPv6`, and the indicator never shows no connection;
-  - step 5 logs `reaching relays over IPv4 again and re-registering`, and the node registers over IPv4;
-  - every message in steps 2, 4 and 5 is delivered.
+  - step 2 logs `moving registration to IPv6`, then `registration moved to IPv6`, and the indicator never shows no connection;
+  - step 3 logs `IPv4 STUN never settled; registering through a relay over IPv6`, then `registered over IPv6`;
+  - step 4 logs `reaching relays over IPv4 again and re-registering`, and the node registers over IPv4;
+  - every message in steps 2, 3 and 4 is delivered.
 
 ### #624 a client that loses IPv4 with a network change registers over IPv6
 
-- **Merged in:** the PR for #624; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Merged in:** #633; first ships in the next `react-native-bingle-jsi` release (0.4.1).
 - **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log; a dual-stack Wi-Fi network; a second account on another device; at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
 - **Steps:** this is check a5 in the 0.4.0 rollout.
   1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
@@ -57,10 +55,10 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #625 IPv4 coming back is noticed without a network change
 
-- **Merged in:** the PR for #625; first ships in the next `react-native-bingle-jsi` release (0.4.1).
-- **Needs:** the same build, phone and network as the #624 entry above. Run it straight after that check.
+- **Merged in:** #634; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Needs:** the same build, phone and network as the #624 entry above. Run it straight after that check, or after step 3 of the #551 check, which leaves the app registered over IPv6.
 - **Steps:** this is the restore half of check a5 in the 0.4.0 rollout.
-  1. With the app registered over IPv6 after the #624 check, keep the app in the foreground the whole time.
+  1. With the app registered over IPv6 after the #624 check (or #551 step 3), keep the app in the foreground the whole time.
   2. Set IPv4 back to automatic (DHCP) in the iPhone's Wi-Fi settings.
   3. After two minutes, send a message to the other account, then one back.
 - **Passes when:**
@@ -69,7 +67,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #626 leaving a NAT64 network drops its prefix and synthesised STUN servers
 
-- **Merged in:** the PR for #626; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Merged in:** #637; first ships in the next `react-native-bingle-jsi` release (0.4.1).
 - **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode (the engine's `info` lines appear only in a Debug build's log); a dual-stack Wi-Fi network (Starlink was used in the 0.4.0 check); a Mac sharing a NAT64 network (Internet Sharing with "Create NAT64 Network"); a second account on another device.
 - **Steps:** this is the network-switch check from the 0.4.0 rollout.
   1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
