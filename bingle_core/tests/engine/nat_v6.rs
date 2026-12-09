@@ -69,16 +69,18 @@ pub fn mapped_equal_to_local_before_any_triangle_is_never_open() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_translated_mapped_address_is_never_open() {
-    let translated = Some("[2001:db8:ffff::9]:5000".parse().unwrap());
-    for triangle in [
-        Ipv6Triangle::Untested,
-        Ipv6Triangle::Succeeded,
-        Ipv6Triangle::Failed,
+pub fn a_translated_mapped_address_is_open_only_once_the_test_passes() {
+    // A NAT66 or prefix translator (NPTv6) with a consistent mapping (#643).
+    let translated = Some("[2a02:6b8:ffff::9]:5000".parse().unwrap());
+    for (triangle, expected) in [
+        (Ipv6Triangle::Untested, NatTypeV6::OpenFirewalled),
+        (Ipv6Triangle::Failed, NatTypeV6::OpenFirewalled),
+        (Ipv6Triangle::Succeeded, NatTypeV6::Open),
     ] {
         assert_eq!(
             classify_nat_v6(StunState::Consistent, translated, &routed(), triangle),
-            NatTypeV6::OpenFirewalled
+            expected,
+            "{triangle:?}"
         );
     }
 }

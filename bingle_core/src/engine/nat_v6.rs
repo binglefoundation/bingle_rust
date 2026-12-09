@@ -17,12 +17,13 @@ pub enum NatTypeV6 {
     None = 1,
     /// The host has an IPv6 route but no STUN server answered over UDP.
     NoConnection = 2,
-    /// The host can connect out over IPv6 but cannot be reached unsolicited: no NAT and a failed
-    /// (or not yet passed) IPv6 triangle test, typically a stateful firewall (RFC 6092). No
-    /// `endpoint6` is published; the host can still connect directly to `Open` peers.
+    /// The host can connect out over IPv6 but cannot be reached unsolicited: a failed (or not yet
+    /// passed) IPv6 triangle test, typically a stateful firewall (RFC 6092), or STUN servers that
+    /// disagree. No `endpoint6` is published; the host can still connect directly to `Open` peers.
     OpenFirewalled = 3,
-    /// No NAT and the IPv6 triangle test passed: reachable unsolicited at its own address. The
-    /// only state that publishes `endpoint6`.
+    /// A consistent IPv6 mapping and the IPv6 triangle test passed: reachable unsolicited at the
+    /// mapped address, the host's own or one a NAT66 or prefix translator (NPTv6) maps to it
+    /// (#643). The only state that publishes `endpoint6`.
     Open = 4,
 }
 
@@ -65,11 +66,12 @@ pub enum Ipv6Triangle {
 ///
 /// - Blocked: `NoConnection`, or `None` when the host has no IPv6 route at all.
 /// - No reply yet: `Unknown`, or `None` when the host has no IPv6 route.
-/// - A mapped address (from one server or several in agreement) equal to a local address means no
-///   NAT: `Open` once the triangle test has passed, else `OpenFirewalled`. An untested address is
-///   never `Open`.
-/// - A mapped address that is not local (a NAT66 or prefix translator), or servers that disagree:
-///   `OpenFirewalled`, since the host can connect out but has no address to be reached on.
+/// - A mapped address from one server or several in agreement: `Open` once the triangle test has
+///   passed for it, else `OpenFirewalled`. An untested address is never `Open`. The address may be
+///   the host's own or a NAT66 or prefix translator's (#643): the test, not the address, decides
+///   whether it can be reached unsolicited.
+/// - Servers that disagree: `OpenFirewalled`, since the host can connect out but has no single
+///   address to be reached on.
 pub fn classify_nat_v6(
     state: StunState,
     mapped: Option<SocketAddr>,
@@ -82,9 +84,7 @@ pub fn classify_nat_v6(
         StunState::None => NatTypeV6::Unknown,
         StunState::Inconsistent => NatTypeV6::OpenFirewalled,
         StunState::Single | StunState::Consistent => match mapped {
-            Some(m) if local.contains(&m.ip()) && triangle == Ipv6Triangle::Succeeded => {
-                NatTypeV6::Open
-            }
+            Some(_) if triangle == Ipv6Triangle::Succeeded => NatTypeV6::Open,
             Some(_) => NatTypeV6::OpenFirewalled,
             None => NatTypeV6::Unknown,
         },

@@ -203,13 +203,105 @@ pub fn with_the_option_off_no_ipv6_triangle_is_sent() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_mapped_address_behind_nat66_is_not_tested() {
+pub fn a_consistent_mapping_behind_nat66_is_tested_and_can_pass() {
+    // #643: a NAT66 or prefix translator (NPTv6) mapping that isn't one of the host's addresses.
     let (eng, sent) = engine(true);
     eng.test_set_last_registered_relay(v6_capable_relay());
-    let translated: SocketAddr = "[2001:db8:ffff::9]:5000".parse().unwrap();
+    let translated: SocketAddr = "[2a02:6b8:ffff::9]:5000".parse().unwrap();
     eng.test_stun_v6_process(StunState::Consistent, Some(translated));
-    eng.test_stun_v6_process(StunState::Inconsistent, None);
-    assert!(ipv6_tests(&sent).is_empty());
+
+    let tests = ipv6_tests(&sent);
+    assert_eq!(tests.len(), 1, "sent: {tests:?}");
+    assert_eq!(
+        tests[0].2.get("checkingEndpoint").map(|v| v.to_string()),
+        Some(
+            serde_json::to_value(bingle_core::messages::types::InetSocketAddress::from(
+                translated
+            ))
+            .unwrap()
+            .to_string()
+        ),
+        "checks the translated address"
+    );
+    let tag = tag_of(&tests[0].2);
+    assert_eq!(
+        eng.on_ipv6_triangle_response(&tag, false),
+        Ipv6TriangleResponse::AwaitTest3
+    );
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        Ipv6Test3::Ipv6Accepted
+    );
+    assert_eq!(eng.nat_type_v6(), NatTypeV6::Open);
+    assert_eq!(eng.ipv6_open_endpoint(), Some(translated));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn disagreeing_or_absent_ipv6_mappings_are_not_tested() {
+    let (eng, sent) = engine(true);
+    eng.test_set_last_registered_relay(v6_capable_relay());
+    for state in [StunState::Inconsistent, StunState::None, StunState::Blocked] {
+        eng.test_stun_v6_process(state, None);
+        eng.maybe_start_ipv6_triangle();
+    }
+    assert!(
+        ipv6_tests(&sent).is_empty(),
+        "sent: {:?}",
+        sent.lock().unwrap()
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_ipv6_test_is_sent_before_the_ipv4_test_when_both_are_due() {
+    // #643: IPv6 STUN settles first, with no relay known yet, so its test waits; when IPv4 STUN
+    // settles and a triangle relay is chosen, both tests are due and the IPv6 one goes first.
+    use super::relay_family::{RELAY_B, build_with, engine as family_engine, relay, v4, v6};
+    use bingle_core::relay::relay_finder::AddrFamily;
+
+    let mut opts = StartOptions::new("triangle-order".into());
+    opts.ipv6_triangle_test = true;
+    let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    let (network, _api) = build_with(AddrFamily::V4, &opts, |eng| {
+        eng.set_local_addrs_for_tests(Arc::new(FixedLocal(LocalIpv6 {
+            addrs: vec![HOST],
+            route: true,
+        })));
+        eng.set_send_via_bingle(Some(Arc::new(
+            move |nsk: &NetworkEndpoint, uid: &UserId, json: serde_json::Value| {
+                let to = nsk.inet_socket_address().expect("sent direct");
+                sink.lock().unwrap().push((to, uid.to_string(), json));
+                true
+            },
+        )));
+    });
+    let eng = family_engine(&network);
+    eng.test_set_relay_finder_for_inconsistent(vec![relay(RELAY_B, v4(7201), Some(v6(7201)))]);
+
+    eng.test_stun_v6_process(StunState::Consistent, Some(host_mapped()));
+    assert!(ipv6_tests(&sent).is_empty(), "waits for a relay");
+
+    eng.test_stun_consistent_process_with_addr("203.0.113.5:4000".parse().unwrap());
+
+    let order: Vec<&'static str> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, m)| m.get("type").and_then(|t| t.as_str()) == Some("TriangleTest1"))
+        .map(|(_, _, m)| {
+            let ep: bingle_core::messages::types::InetSocketAddress =
+                serde_json::from_value(m.get("checkingEndpoint").cloned().unwrap()).unwrap();
+            if SocketAddr::try_from(ep).unwrap().is_ipv6() {
+                "v6"
+            } else {
+                "v4"
+            }
+        })
+        .collect();
+    assert_eq!(order, vec!["v6", "v4"]);
+    eng.stop();
 }
 
 #[test]

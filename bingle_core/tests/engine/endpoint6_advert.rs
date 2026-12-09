@@ -131,7 +131,8 @@ fn register(api: &BingleApiImpl, ddb: &RecordingDdbClient) {
     assert_eq!(ddb.adverts(), vec![(relay_registration(), None)]);
 }
 
-/// Drive the IPv6 state to `Open` at `mapped`: STUN shows no NAT, then the triangle test passes.
+/// Drive the IPv6 state to `Open` at `mapped`: STUN shows a consistent mapping, then the triangle
+/// test passes.
 fn pass_triangle(api: &BingleApiImpl, mapped: SocketAddr) {
     let e = api.engine_for_tests();
     e.test_stun_v6_process(StunState::Consistent, Some(mapped));
@@ -159,6 +160,23 @@ pub fn a_passed_ipv6_triangle_republishes_the_advert_with_the_tested_endpoint6()
     assert_eq!(
         api.engine_for_tests().endpoint6_advert().published(),
         Some(host_mapped())
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_passed_test_on_a_translated_mapping_publishes_it_as_endpoint6() {
+    // #643: a NAT66 or prefix translator's address, not one of the host's own.
+    let (api, ddb) = host_client(true);
+    register(&api, &ddb);
+    let translated: SocketAddr = "[2a02:6b8:ffff::9]:5000".parse().unwrap();
+
+    pass_triangle(&api, translated);
+
+    assert_eq!(api.engine_for_tests().nat_type_v6(), NatTypeV6::Open);
+    assert_eq!(
+        ddb.adverts().last(),
+        Some(&(relay_registration(), Some(translated)))
     );
 }
 
