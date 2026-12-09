@@ -4,6 +4,7 @@ use crate::dtls::dtls_trait::{
 
 pub mod openssl_impl {
     use super::*;
+    use crate::dtls::dtls_retransmit::DtlsRetransmitTimer;
     use crate::dtls::peer_identity::{ExpectedPeerIds, verify_server_peer_certificate};
     use crate::themes;
 
@@ -450,11 +451,16 @@ pub mod openssl_impl {
 
         // Step 1: drive the DTLS accept-side handshake to completion.
         let hs_result = dtls_async_runtime.block_on(async {
+            let mut retransmit = DtlsRetransmitTimer::new();
             match tokio::time::timeout(
                 handshake_timeout,
                 std::future::poll_fn(|cx| {
-                    let pinned = Pin::new(&mut stream);
-                    pinned.poll_do_handshake(cx)
+                    let polled = Pin::new(&mut stream).poll_do_handshake(cx);
+                    // A lost flight is sent again when its timer is due (issue #647).
+                    if polled.is_pending() {
+                        retransmit.arm(stream.ssl(), cx);
+                    }
+                    polled
                 }),
             )
             .await
@@ -2712,6 +2718,7 @@ pub mod openssl_impl {
             let mut verified_id: Option<String> = None;
             let io_result = runtime.block_on(async {
                 tokio::time::timeout(connect_deadline, async {
+                    let mut retransmit = DtlsRetransmitTimer::new();
                     std::future::poll_fn(|cx| {
                         let polled = Pin::new(&mut *stream).poll_do_handshake(cx);
                         // Once the peer state is closed (a connect yielded to the peer's inbound
@@ -2719,6 +2726,10 @@ pub mod openssl_impl {
                         // so the handshake would wait out the deadline. End it instead.
                         if polled.is_pending() && stream.get_ref().async_queue.is_closed() {
                             return Poll::Ready(Err("dtls peer state closed".to_string()));
+                        }
+                        // A lost flight is sent again when its timer is due (issue #647).
+                        if polled.is_pending() {
+                            retransmit.arm(stream.ssl(), cx);
                         }
                         polled.map_err(|e| e.to_string())
                     })

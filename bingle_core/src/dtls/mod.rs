@@ -1,6 +1,7 @@
 pub mod dtls_cookie;
 pub mod dtls_debug;
 pub mod dtls_openssl;
+pub(crate) mod dtls_retransmit;
 pub mod dtls_trait;
 pub mod network_mux_trait;
 pub mod network_mux_udp;

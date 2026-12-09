@@ -114,3 +114,6 @@ pub mod dtls_cookie;
 
 #[path = "dtls_send_during_handshake.rs"]
 pub mod dtls_send_during_handshake;
+
+#[path = "dtls_handshake_loss.rs"]
+pub mod dtls_handshake_loss;

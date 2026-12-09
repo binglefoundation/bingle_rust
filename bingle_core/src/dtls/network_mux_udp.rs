@@ -156,6 +156,10 @@ pub fn mux_type_for(data: &[u8]) -> MuxType {
 /// Which destinations a test says have no route (see `UdpNetworkMux::set_no_route_for_tests`).
 pub type NoRouteForTests = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
 
+/// Which outgoing datagrams a test says are lost: given the destination and the datagram, true
+/// drops it (see `UdpNetworkMux::set_drop_for_tests`).
+pub type DropForTests = Arc<dyn Fn(SocketAddr, &[u8]) -> bool + Send + Sync>;
+
 /// UDP-based NetworkMux implementation
 pub struct UdpNetworkMux {
     socket: Mutex<Option<UdpSocket>>,
@@ -176,6 +180,8 @@ pub struct UdpNetworkMux {
     /// `test_routes_on` keeps the check to one atomic load outside tests.
     test_routes_on: AtomicBool,
     test_no_route: Mutex<Option<NoRouteForTests>>,
+    /// Test loss: a datagram this says is lost is reported sent but never sent (issue #647).
+    test_drop: Mutex<Option<DropForTests>>,
     handle_dtls: Mutex<Option<HandleDtls>>,
     handle_stun: Mutex<Option<HandleStun>>,
     handle_turn: OnceLock<HandleTurn>,
@@ -244,6 +250,7 @@ impl UdpNetworkMux {
             nat64: OnceLock::new(),
             test_routes_on: AtomicBool::new(false),
             test_no_route: Mutex::new(None),
+            test_drop: Mutex::new(None),
             handle_dtls: Mutex::new(None),
             handle_stun: Mutex::new(None),
             handle_turn: OnceLock::new(),
@@ -294,6 +301,9 @@ impl UdpNetworkMux {
     /// all is noted on the NAT64 state, where the engine reads it (issue #624).
     fn send_datagram(&self, sock: &UdpSocket, buf: &[u8], to: SocketAddr) -> Result<()> {
         let to = crate::util::ip_addr::canonical_socket_addr(to);
+        if self.test_dropped(to, buf) {
+            return Ok(());
+        }
         let nat64 = self.nat64.get();
         if let Some(n) = nat64
             && to.is_ipv4()
@@ -376,15 +386,41 @@ impl UdpNetworkMux {
         rule(dest).then(|| std::io::Error::from(std::io::ErrorKind::NetworkUnreachable))
     }
 
+    /// Whether a test has said the datagram `buf` to `dest` is lost.
+    fn test_dropped(&self, dest: SocketAddr, buf: &[u8]) -> bool {
+        if !self.test_routes_on.load(Ordering::Relaxed) {
+            return false;
+        }
+        let rule = self.test_drop.lock().ok().and_then(|g| g.clone());
+        rule.is_some_and(|r| r(dest, buf))
+    }
+
+    /// Keep the fast-path flag on while any test rule is set.
+    #[cfg(feature = "test-hooks")]
+    fn update_test_routes_on(&self) {
+        let on = self.test_no_route.lock().is_ok_and(|g| g.is_some())
+            || self.test_drop.lock().is_ok_and(|g| g.is_some());
+        self.test_routes_on.store(on, Ordering::Relaxed);
+    }
+
     /// Test helper: sends to a destination `no_route` returns true for fail with "network
     /// unreachable", as on a network with no route there; `None` restores every route.
     #[cfg(feature = "test-hooks")]
     pub fn set_no_route_for_tests(&self, no_route: Option<NoRouteForTests>) {
-        let on = no_route.is_some();
         if let Ok(mut g) = self.test_no_route.lock() {
             *g = no_route;
         }
-        self.test_routes_on.store(on, Ordering::Relaxed);
+        self.update_test_routes_on();
+    }
+
+    /// Test helper: an outgoing datagram `drop` returns true for is reported sent but never sent,
+    /// as on a lossy network; `None` delivers everything (issue #647).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_drop_for_tests(&self, drop: Option<DropForTests>) {
+        if let Ok(mut g) = self.test_drop.lock() {
+            *g = drop;
+        }
+        self.update_test_routes_on();
     }
 
     /// Test helper: make native IPv4 sends fail with "network unreachable", as on a network that

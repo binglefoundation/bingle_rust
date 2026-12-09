@@ -62,8 +62,10 @@ tracing = "0.1"
 # tracing-subscriber = { version = "0.3", features = ["env-filter"] } # Moving to dev-deps if only used there, or keep here if needed for lib
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", features = ["serde"] }
-openssl = { version = "0.10.81", features = ["vendored"] }
-openssl-sys = { version = "0.9.117" }
+openssl = { version = "0.10.82", features = ["vendored"] }
+openssl-sys = { version = "0.9.118" }
+# `ForeignTypeRef::as_ptr` for the DTLS timer wrapper (issue #647); the version openssl uses.
+foreign-types = "0.3"
 # X25519 keys for store-and-forward Diffie-Hellman (issue #201). Pinned to v2 so it shares
 # curve25519-dalek 4.x with ed25519-dalek 2 rather than pulling a second copy (v3 -> dalek 5).
 # `static_secrets` enables the reusable `StaticSecret` used for the converted identity key.
