@@ -53,8 +53,8 @@ pub unsafe fn take_passphrase_env() -> Option<String> {
 ///
 /// `--passphrase-file <path>` and `--remove-passphrase-file` are always taken out of the returned
 /// arguments, so command parsers never see them. With `--remove-passphrase-file`, the file is
-/// deleted once the arguments are resolved, whether or not it was read, so a file written for one
-/// start doesn't outlive it.
+/// deleted once it has been read. When `--passphrase` wins, the file isn't read and is left as it
+/// is: the binary only deletes a file it took the phrase from.
 ///
 /// Error messages never include the phrase.
 pub fn resolve_passphrase_args(
@@ -103,7 +103,10 @@ pub fn resolve_passphrase_args(
         Ok(env_value.filter(|v| !v.trim().is_empty()))
     };
 
-    if remove_file && let Some(path) = file.as_deref() {
+    if remove_file
+        && !have_passphrase
+        && let Some(path) = file.as_deref()
+    {
         remove_passphrase_file(Path::new(path))?;
     }
 

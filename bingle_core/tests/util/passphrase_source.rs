@@ -152,7 +152,7 @@ pub fn remove_passphrase_file_deletes_the_file_once_read() {
 }
 
 #[test]
-pub fn remove_passphrase_file_deletes_the_file_even_when_the_flag_wins() {
+pub fn remove_passphrase_file_keeps_a_file_that_the_flag_overrides() {
     let file = TempPhraseFile::new(OTHER);
     let out = resolve_passphrase_args(
         strings(&[
@@ -166,7 +166,10 @@ pub fn remove_passphrase_file_deletes_the_file_even_when_the_flag_wins() {
     )
     .expect("resolve");
     assert_eq!(passphrase_of(&out), (Some(PHRASE.to_string()), 1));
-    assert!(!file.path.exists(), "the phrase file was not removed");
+    assert!(
+        file.path.exists(),
+        "a file the phrase wasn't taken from is left alone"
+    );
 }
 
 #[test]
