@@ -597,15 +597,31 @@ account, and for redeploying.
 Some checks need a peer whose network lets unsolicited UDP in on any port, so that the IPv6 triangle test succeeds (`Open`), such as the 0.4.0 post-release checks for #587 and #501. Home routers usually filter inbound IPv6, and some (Starlink's, for one) can't be changed. `aws/test_peer.sh` creates a temporary EC2 instance for this in the TestNet account, from `aws/test_peer.yaml`:
 
 - its own dual-stack VPC, with a public IPv4 and a public IPv6 address;
-- a security group that allows inbound UDP on ports 1024 to 65535, over IPv4 and IPv6, and no other inbound traffic;
+- a security group that allows inbound UDP on ports 1024 to 65535, over IPv4 and IPv6, and no other inbound traffic, or with `--inbound closed`, no inbound traffic at all;
 - no SSH: the shell is a Session Manager (SSM) session, so the AWS CLI's Session Manager plugin is needed;
-- `bingle_cli` runs from the `bingle-relay` image already in ECR, with host networking, so it sees the instance's own addresses.
+- `bingle_cli` runs from the `bingle-relay` image in the account's Elastic Container Registry (ECR), with host networking, so it sees the instance's own addresses.
 
 Run it after `source ~/.config/bingle/bingle_env.sh testnet`. It refuses any other network.
 
 1. Create it: `aws/test_peer.sh up`
-2. Open a shell: `aws/test_peer.sh shell`. It prints the commands to paste there: pull the image (the newest version tag, or `--tag x.y.z`); start `bingle_cli chat` with `--ipv6-triangle-test` in a detached container, so it outlives the session, after prompting for a TestNet account's passphrase; watch its log; and attach to send. Fill in `--handle` (the account's own) and `--to`. The passphrase is typed into the session; it stays in the container's arguments until `down` deletes the instance.
+2. Run the check (below), or open a shell with `aws/test_peer.sh shell`. The shell prints the commands to paste there: pull the image (the newest version tag, or `--tag x.y.z`); start `bingle_cli chat` in a detached container, so it outlives the session, after prompting for a TestNet account's passphrase; watch its log; and attach to send. Fill in `--handle` (the account's own) and `--to`. The passphrase is typed into the session; it stays in the container's arguments until `down` deletes the instance.
 3. Delete it when the check is done: `aws/test_peer.sh down`. It costs a few cents an hour while it runs.
+
+#### The IPv6 triangle check (#653)
+
+`aws/test_peer.sh triangle` runs `bingle_cli run` on the peer for two minutes (`--seconds` to change it) and prints the client's triangle and NAT lines, then a verdict line such as `VERDICT ipv6_triangle=Succeeded ipv4_nat=FullCone no_corner_lines=0 inbound_udp=open`. With `--relay-logs` it also prints the relays' CloudWatch lines for the peer's addresses, so the corner relay's TriangleTest3 and its outcome show.
+
+Use a registered TestNet account that nothing else is running as: the run moves its registration to the peer. The passphrase file holds the phrase and nothing else. The phrase is stored in a temporary SSM SecureString parameter that only the peer can read, copied to a file in `/dev/shm` that `bingle_cli` deletes once read, and the parameter is deleted when the run ends. It never appears in a command line or in the Run Command history.
+
+1. `aws/test_peer.sh up --inbound open`
+2. `aws/test_peer.sh triangle --handle <handle> --passphrase-file <file> --relay-logs`: expect `ipv6_triangle=Succeeded`.
+3. `aws/test_peer.sh up --inbound closed`: the same instance, with no inbound rule.
+4. Repeat step 2: expect `ipv6_triangle=Failed`. A pass here would be a false positive.
+5. `aws/test_peer.sh down`
+
+`triangle` uses the newest version tag in ECR, which the TestNet relay roll pushes; `--tag` picks another. The image must be 0.4.1 or later, for `--passphrase-file` (#628); with an older one the run stops with `RESULT image-too-old`.
+
+**In your own AWS account:** with credentials for your account and `BINGLE_NETWORK=testnet` (no inventory file needed), run `aws/test_peer.sh image` first. It builds the arm64 `bingle-relay` image of your checkout and pushes it to your account's ECR as `<version>-<commit>`; it needs Docker. Then run steps 1 to 5. `--relay-logs` finds relay logs only in your account, under `/bingle/relay/`, so without relays of your own it prints none; the client's lines and the verdict are still complete.
 
 ### Monitoring
 
