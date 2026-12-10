@@ -3,8 +3,11 @@ Description: 'Bingle TestNet test peer: a temporary EC2 instance on an Open IPv6
 
 # An Open network: the instance has a public IPv4 and a public IPv6 address, and inbound UDP on
 # every unprivileged port is allowed, so a peer reaches the engine's ephemeral port directly and the
-# IPv6 triangle test can succeed. There is no SSH: aws/test_peer.sh opens a shell over SSM Session
-# Manager. Nothing is stored on the instance; an account's passphrase is typed into the session.
+# IPv6 triangle test can succeed. With InboundUdp closed the inbound rules are removed, for a
+# negative run on the same instance. There is no SSH: aws/test_peer.sh opens a shell over SSM
+# Session Manager, and its `triangle` command runs the test through SSM Run Command. An account's
+# passphrase reaches the instance only as the temporary SecureString parameter named by
+# PassphraseParameter, which the script deletes after each run (#653).
 
 Parameters:
   InstanceType:
@@ -18,6 +21,18 @@ Parameters:
     Type: String
     Default: 'bingle_dev'
     Description: 'Cost allocation tag'
+  InboundUdp:
+    Type: String
+    Default: 'open'
+    AllowedValues: [ 'open', 'closed' ]
+    Description: 'open allows inbound UDP on 1024-65535 over both families; closed allows no inbound traffic'
+  PassphraseParameter:
+    Type: String
+    Default: '/bingle-test-peer/passphrase'
+    Description: 'The SSM parameter the triangle command puts the passphrase in, and the only one the instance can read'
+
+Conditions:
+  InboundOpen: !Equals [ !Ref InboundUdp, 'open' ]
 
 Resources:
   # Dual stack, as in relay_stack.yaml (#502): an Amazon-provided /56 on the VPC, a /64 on the
@@ -97,17 +112,8 @@ Resources:
   PeerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: 'Bingle test peer: inbound UDP open, no other inbound'
+      GroupDescription: 'Bingle test peer: inbound UDP when InboundUdp is open, no other inbound'
       VpcId: !Ref VPC
-      SecurityGroupIngress:
-        - IpProtocol: udp
-          FromPort: 1024
-          ToPort: 65535
-          CidrIp: '0.0.0.0/0'
-        - IpProtocol: udp
-          FromPort: 1024
-          ToPort: 65535
-          CidrIpv6: '::/0'
       # A security group's default egress rule is IPv4 only; setting egress replaces
       # that default, so the IPv4 rule is restated next to the IPv6 one.
       SecurityGroupEgress:
@@ -119,7 +125,31 @@ Resources:
         - Key: cost
           Value: !Ref CostTag
 
-  # Session Manager for the shell, and read access to ECR for the bingle-relay image.
+  # The inbound rules are their own resources, so InboundUdp can remove them without replacing
+  # the security group or the instance.
+  InboundUdpIpv4:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: InboundOpen
+    Properties:
+      GroupId: !Ref PeerSecurityGroup
+      IpProtocol: udp
+      FromPort: 1024
+      ToPort: 65535
+      CidrIp: '0.0.0.0/0'
+
+  InboundUdpIpv6:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: InboundOpen
+    Properties:
+      GroupId: !Ref PeerSecurityGroup
+      IpProtocol: udp
+      FromPort: 1024
+      ToPort: 65535
+      CidrIpv6: '::/0'
+
+  # Session Manager for the shell and Run Command, read access to ECR for the bingle-relay image,
+  # and read access to the one passphrase parameter. Its default aws/ssm key decrypts through SSM
+  # for principals in the account, so no KMS permission is needed.
   PeerRole:
     Type: AWS::IAM::Role
     Properties:
@@ -133,6 +163,14 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
         - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+      Policies:
+        - PolicyName: read-passphrase-parameter
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 'ssm:GetParameter'
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${PassphraseParameter}'
 
   PeerInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -167,3 +205,5 @@ Outputs:
     Value: !Ref PeerInstance
   PublicIp:
     Value: !GetAtt PeerInstance.PublicIp
+  InboundUdp:
+    Value: !Ref InboundUdp

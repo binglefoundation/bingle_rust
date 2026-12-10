@@ -3,32 +3,51 @@
 #
 # Purpose: create, use and delete a temporary TestNet test peer: an EC2 instance on an Open IPv6
 # network (public addresses, inbound UDP open), for the checks that need an Open peer, such as the
-# IPv6 triangle test (#587) and direct IPv6 (#501). See aws/test_peer.yaml.
+# IPv6 triangle test (#587, #653) and direct IPv6 (#501). See aws/test_peer.yaml.
 #
 # Usage:
-#   aws/test_peer.sh up [--region <region>]       create the stack, then print the instance's addresses
-#   aws/test_peer.sh shell [--tag <x.y.z>]        open a shell on it, and print the commands to run there
-#   aws/test_peer.sh status [--region <region>]   show the stack, the instance and its addresses
-#   aws/test_peer.sh down [--region <region>]     delete the stack
+#   aws/test_peer.sh up [--inbound open|closed]   create the stack (or switch its inbound UDP rules), then print its addresses
+#   aws/test_peer.sh triangle --handle <h> --passphrase-file <file> [--tag <tag>] [--seconds <n>] [--relay-logs]
+#                                                 run the IPv6 triangle test on it and print the result
+#   aws/test_peer.sh image                        build this checkout's bingle-relay image and push it to this account's ECR
+#   aws/test_peer.sh shell [--tag <tag>]          open a shell on it, and print the commands to run there
+#   aws/test_peer.sh status                       show the stack, the instance and its addresses
+#   aws/test_peer.sh down                         delete the stack
+#   Every command also takes --region <region>.
 #
 # Run it after `source ~/.config/bingle/bingle_env.sh testnet` (or with BINGLE_NETWORK=testnet and
-# AWS credentials for the TestNet account). It refuses any other network, and, when BINGLE_RELAYS_FILE
-# names an inventory, any AWS account but that inventory's. The shell needs the AWS CLI's Session
-# Manager plugin. The instance costs a few cents an hour: run `down` when the check is done.
+# AWS credentials for the TestNet account, or your own). It refuses any other network, and, when
+# BINGLE_RELAYS_FILE names an inventory, any AWS account but that inventory's. The shell needs the
+# AWS CLI's Session Manager plugin. The instance costs a few cents an hour: run `down` when done.
+#
+# triangle: the passphrase file holds the account's phrase and nothing else. The phrase is put in a
+# temporary SSM SecureString parameter, which the instance copies to a file in /dev/shm that
+# bingle_cli deletes once read (--remove-passphrase-file); the parameter is deleted when the run
+# ends, however it ends. The phrase is never in a command line or the Run Command history.
 
 set -euo pipefail
 
 STACK_NAME="bingle-test-peer"
 TEMPLATE="$(cd "$(dirname "$0")" && pwd)/test_peer.yaml"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGION="${AWS_REGION:-$(aws configure get region 2>/dev/null || true)}"
 REGION="${REGION:-us-east-1}"
 REPO_NAME="bingle-relay"
+PASSPHRASE_PARAMETER="/bingle-test-peer/passphrase"
+NODE_FILE_IN_IMAGE="/app/nodely_staging_testnet_node.json"
+RELAY_LOG_PREFIX="/bingle/relay/"
 TAG=""
+INBOUND=""
+HANDLE=""
+PASSPHRASE_FILE=""
+SECONDS_TO_RUN=120
+RELAY_LOGS=0
+POLL_SECONDS="${TEST_PEER_POLL_SECONDS:-5}"
 
 die() { echo "test_peer: $*" >&2; exit 1; }
 
 usage() {
-  sed -n '7,12p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '8,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -38,10 +57,21 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --region) REGION="$2"; shift 2 ;;
     --tag) TAG="$2"; shift 2 ;;
+    --inbound) INBOUND="$2"; shift 2 ;;
+    --handle) HANDLE="$2"; shift 2 ;;
+    --passphrase-file) PASSPHRASE_FILE="$2"; shift 2 ;;
+    --seconds) SECONDS_TO_RUN="$2"; shift 2 ;;
+    --relay-logs) RELAY_LOGS=1; shift ;;
     -h|--help) usage ;;
     *) die "unknown option $1" ;;
   esac
 done
+
+case "$INBOUND" in
+  ""|open|closed) ;;
+  *) die "--inbound is open or closed, not '$INBOUND'" ;;
+esac
+[[ "$SECONDS_TO_RUN" =~ ^[0-9]+$ && "$SECONDS_TO_RUN" -ge 30 ]] || die "--seconds is a whole number, at least 30 (the triangle test takes about 20 s after STUN)"
 
 # TestNet only: the peer opens inbound UDP to the world and is meant for test accounts.
 check_network() {
@@ -63,6 +93,11 @@ print_addresses() {
   aws ec2 describe-instances --region "$REGION" --instance-ids "$id" --query 'Reservations[0].Instances[0].{state:State.Name,ipv4:PublicIpAddress,ipv6:NetworkInterfaces[0].Ipv6Addresses[0].Ipv6Address}' --output table
 }
 
+# "<ipv4> <ipv6>" of the instance.
+addresses() {
+  aws ec2 describe-instances --region "$REGION" --instance-ids "$1" --query 'Reservations[0].Instances[0].[PublicIpAddress,NetworkInterfaces[0].Ipv6Addresses[0].Ipv6Address]' --output text
+}
+
 # The newest image's version tag (x.y.z-commit), when --tag isn't given. The CLI applies --query to
 # each page of results separately, so every image is listed and sorted here instead; and `latest`
 # is skipped, as it names the image only by when it was pushed.
@@ -75,21 +110,132 @@ pick_version_tag() {
   sort | tr ',\t' '\n\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1
 }
 
+# The script Run Command runs on the instance, as root. It holds no secret: the phrase is fetched
+# from the parameter into /dev/shm, and bingle_cli deletes that file once read.
+remote_script() { # <image> <handle> <seconds>
+  local image="$1" handle="$2" seconds="$3" registry="${1%%/*}"
+  cat <<EOF
+set -uo pipefail
+cloud-init status --wait >/dev/null 2>&1
+command -v docker >/dev/null && systemctl is-active --quiet docker || { echo 'RESULT docker-not-ready'; exit 1; }
+aws ecr get-login-password --region ${REGION} | docker login --username AWS --password-stdin ${registry} >/dev/null || { echo 'RESULT ecr-login-failed'; exit 1; }
+docker pull -q ${image} >/dev/null || { echo 'RESULT image-pull-failed'; exit 1; }
+docker rm -f bingle-triangle >/dev/null 2>&1
+install -d -m 700 /dev/shm/bingle-triangle
+( umask 077; aws ssm get-parameter --region ${REGION} --name ${PASSPHRASE_PARAMETER} --with-decryption --query Parameter.Value --output text > /dev/shm/bingle-triangle/phrase ) || { echo 'RESULT passphrase-read-failed'; rm -rf /dev/shm/bingle-triangle; exit 1; }
+log=/var/tmp/bingle-triangle-\$(date -u +%Y%m%dT%H%M%SZ).log
+timeout ${seconds} docker run --rm --name bingle-triangle --network host -v /dev/shm/bingle-triangle:/run/bingle --entrypoint /app/bingle_cli ${image} run --handle ${handle} --node-file ${NODE_FILE_IN_IMAGE} --passphrase-file /run/bingle/phrase --remove-passphrase-file --info > "\$log" 2>&1
+docker rm -f bingle-triangle >/dev/null 2>&1
+rm -rf /dev/shm/bingle-triangle
+echo "LOG \$log"
+grep -q 'Unknown option: --passphrase-file' "\$log" && { echo 'RESULT image-too-old: its bingle_cli has no --passphrase-file (#628, in 0.4.1); pass a newer --tag'; exit 1; }
+grep -E 'nat_type_v6 |IPv6 triangle|TriangleTest1 for|set_nat_type\]\[enter\]|noCornerNode":true|no corner node|endpoint6|RELAY STARTUP ABORTED|Error:' "\$log" | grep -v -i passphrase | cut -c1-300 | tail -n 40 || true
+EOF
+}
+
+# Prints the verdict from the client's lines on stdin: the IPv6 triangle result and the IPv4 NAT type.
+# Every grep may match nothing, which pipefail would turn into an exit, hence the `|| true`s.
+verdict() {
+  local lines v6 v4 corner
+  lines=$(cat)
+  v6=$(grep -oE 'IPv6 triangle result: [A-Za-z]+' <<<"$lines" | tail -n 1 | awk '{print $4}' || true)
+  v4=$(grep -oE 'set_nat_type\]\[enter\] nat_type=[A-Za-z]+' <<<"$lines" | tail -n 1 | sed 's/.*=//' || true)
+  corner=$(grep -cE 'noCornerNode":true|no corner node' <<<"$lines" || true)
+  echo "VERDICT ipv6_triangle=${v6:-none} ipv4_nat=${v4:-none} no_corner_lines=${corner}"
+}
+
+# Deletes the passphrase parameter; run on every exit of `triangle`.
+delete_parameter() {
+  aws ssm delete-parameter --region "$REGION" --name "$PASSPHRASE_PARAMETER" >/dev/null 2>&1 || true
+}
+
+# The relays' CloudWatch lines that mention the peer's addresses between two times (epoch ms).
+relay_lines() { # <ipv4> <ipv6> <start ms> <end ms>
+  local v4="$1" v6="$2" start="$3" end="$4" group groups
+  groups=$(aws logs describe-log-groups --region "$REGION" --log-group-name-prefix "$RELAY_LOG_PREFIX" --query 'logGroups[].logGroupName' --output text 2>/dev/null || true)
+  [[ -n "$groups" && "$groups" != "None" ]] || { echo "  (no log groups under $RELAY_LOG_PREFIX in $REGION)"; return 0; }
+  for group in $groups; do
+    echo "== $group"
+    aws logs filter-log-events --region "$REGION" --log-group-name "$group" --start-time "$start" --end-time "$end" --filter-pattern "?\"$v4\" ?\"$v6\"" --query 'events[].message' --output text 2>/dev/null | tr '\t' '\n' | grep -E 'TriangleTest[123]|on_triangle_test|connect timeout' | grep -v -i passphrase | cut -c1-300 | head -n 30 || echo "  (no triangle lines for the peer)"
+  done
+}
+
+now_ms() { echo "$(( $(date +%s) * 1000 ))"; }
+
 check_network
 
 case "$CMD" in
   up)
-    echo "==> creating stack $STACK_NAME in $REGION (account $ACCOUNT_ID)"
-    aws cloudformation deploy --region "$REGION" --stack-name "$STACK_NAME" --template-file "$TEMPLATE" --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset
+    params=()
+    [[ -n "$INBOUND" ]] && params=(--parameter-overrides "InboundUdp=$INBOUND")
+    echo "==> creating or updating stack $STACK_NAME in $REGION (account $ACCOUNT_ID)${INBOUND:+, inbound UDP $INBOUND}"
+    aws cloudformation deploy --region "$REGION" --stack-name "$STACK_NAME" --template-file "$TEMPLATE" --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset ${params[@]+"${params[@]}"}
     id=$(instance_id)
     [[ -n "$id" && "$id" != "None" ]] || die "the stack has no instance"
     print_addresses "$id"
-    echo "Next: aws/test_peer.sh shell. Delete it afterwards with aws/test_peer.sh down."
+    echo "Next: aws/test_peer.sh triangle or shell. Delete it afterwards with aws/test_peer.sh down."
     ;;
   status)
     aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_NAME" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || { echo "no stack $STACK_NAME in $REGION"; exit 0; }
+    aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='InboundUdp'].OutputValue" --output text 2>/dev/null | sed 's/^/inbound UDP: /'
     id=$(instance_id)
     [[ -n "$id" && "$id" != "None" ]] && print_addresses "$id"
+    ;;
+  image)
+    command -v docker >/dev/null || die "docker is not installed"
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/bingle_core/Cargo.toml" | head -n 1)
+    [[ -n "$version" ]] || die "could not read the version from bingle_core/Cargo.toml"
+    TAG="${TAG:-$version-$(git -C "$REPO_ROOT" rev-parse --short=8 HEAD)}"
+    registry="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+    echo "==> building $REPO_NAME:$TAG (arm64) from $REPO_ROOT"
+    bash "$REPO_ROOT/scripts/build_cli_image.sh" --platform linux/arm64 --tag "$REPO_NAME:$TAG"
+    aws ecr describe-repositories --region "$REGION" --repository-names "$REPO_NAME" >/dev/null 2>&1 || aws ecr create-repository --region "$REGION" --repository-name "$REPO_NAME" >/dev/null
+    aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$registry"
+    docker tag "$REPO_NAME:$TAG" "$registry/$REPO_NAME:$TAG"
+    docker push "$registry/$REPO_NAME:$TAG"
+    echo "pushed $registry/$REPO_NAME:$TAG; run: aws/test_peer.sh triangle --tag $TAG ..."
+    ;;
+  triangle)
+    [[ -n "$HANDLE" ]] || die "triangle needs --handle <the account's handle>"
+    [[ "$HANDLE" =~ ^[A-Za-z0-9._-]+$ ]] || die "--handle '$HANDLE' has characters a handle can't have"
+    [[ -n "$PASSPHRASE_FILE" && -r "$PASSPHRASE_FILE" ]] || die "triangle needs --passphrase-file <a readable file holding the phrase>"
+    id=$(instance_id)
+    [[ -n "$id" && "$id" != "None" ]] || die "no test peer in $REGION; run: aws/test_peer.sh up"
+    [[ -n "$TAG" ]] || TAG=$(latest_tag)
+    [[ -n "$TAG" ]] || die "no version tag in $REPO_NAME; pass --tag, or push one with aws/test_peer.sh image"
+    image="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPO_NAME}:${TAG}"
+    read -r peer_v4 peer_v6 <<<"$(addresses "$id")"
+    inbound=$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='InboundUdp'].OutputValue" --output text 2>/dev/null || true)
+    echo "==> IPv6 triangle test on $id ($peer_v4, $peer_v6; inbound UDP ${inbound:-open}) as $HANDLE, image $TAG, for ${SECONDS_TO_RUN} s"
+
+    trap delete_parameter EXIT
+    aws ssm put-parameter --region "$REGION" --name "$PASSPHRASE_PARAMETER" --type SecureString --overwrite --value "file://$PASSPHRASE_FILE" >/dev/null || die "could not store the passphrase parameter"
+
+    work=$(mktemp -d)
+    trap 'delete_parameter; rm -rf "$work"' EXIT
+    remote_script "$image" "$HANDLE" "$SECONDS_TO_RUN" > "$work/script.sh"
+    python3 -c 'import json,sys; print(json.dumps({"commands": open(sys.argv[1]).read().splitlines(), "executionTimeout": [str(int(sys.argv[2]) + 300)]}))' "$work/script.sh" "$SECONDS_TO_RUN" > "$work/params.json"
+    start=$(now_ms)
+    command_id=$(aws ssm send-command --region "$REGION" --instance-ids "$id" --document-name AWS-RunShellScript --comment "bingle IPv6 triangle test (#653)" --parameters "file://$work/params.json" --query Command.CommandId --output text) || die "send-command failed"
+
+    status="Pending"
+    for _ in $(seq 1 $(( (SECONDS_TO_RUN + 300) / 5 ))); do
+      sleep "$POLL_SECONDS"
+      status=$(aws ssm get-command-invocation --region "$REGION" --command-id "$command_id" --instance-id "$id" --query Status --output text 2>/dev/null || echo Pending)
+      case "$status" in Pending|InProgress|Delayed) ;; *) break ;; esac
+    done
+    end=$(now_ms)
+    delete_parameter
+
+    output=$(aws ssm get-command-invocation --region "$REGION" --command-id "$command_id" --instance-id "$id" --query StandardOutputContent --output text 2>/dev/null || true)
+    echo "--- client (command $command_id, $status)"
+    echo "$output"
+    if [[ $RELAY_LOGS -eq 1 ]]; then
+      echo "--- relays"
+      relay_lines "$peer_v4" "$peer_v6" "$(( start - 5000 ))" "$(( end + 5000 ))"
+    fi
+    echo "---"
+    verdict <<<"$output" | sed "s/\$/ inbound_udp=${inbound:-open}/"
     ;;
   shell)
     id=$(instance_id)
@@ -106,7 +252,7 @@ other side's handle: without a state file, chat needs --handle.
   aws ecr get-login-password --region ${REGION} | sudo docker login --username AWS --password-stdin ${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com && sudo docker pull ${image}
 
 2. Start the chat in the background, so it outlives this session (it asks for the passphrase):
-  sudo docker rm -f peer 2>/dev/null; read -rsp 'Passphrase: ' P && echo && sudo docker run -dit --name peer --network host --entrypoint /app/bingle_cli ${image} chat --handle <this handle> --node-file /app/nodely_staging_testnet_node.json --passphrase "\$P" --to <other handle> --ipv6-triangle-test --info; unset P
+  sudo docker rm -f peer 2>/dev/null; read -rsp 'Passphrase: ' P && echo && sudo docker run -dit --name peer --network host --entrypoint /app/bingle_cli ${image} chat --handle <this handle> --node-file ${NODE_FILE_IN_IMAGE} --passphrase "\$P" --to <other handle> --info; unset P
 
 3. Watch the lines that matter (Ctrl-C stops watching; the chat keeps running):
   sudo docker logs -f peer 2>&1 | grep -E --line-buffered 'IPv6 triangle|endpoint6|direct IPv6|Connected|delivered'
@@ -114,13 +260,14 @@ other side's handle: without a state file, chat needs --handle.
 4. To send, attach and type a line: sudo docker attach peer
    Session Manager may not pass Docker's detach keys (Ctrl-P Ctrl-Q); Ctrl-C there ends the chat.
 
-Host networking gives bingle_cli the instance's own addresses, so its IPv6 triangle test should
-succeed. Type 'exit' to leave the shell; run aws/test_peer.sh down when the check is done.
+Host networking gives bingle_cli the instance's own addresses, so its IPv6 triangle test (on by
+default) should succeed. Type 'exit' to leave the shell; run aws/test_peer.sh down when done.
 EOF
     aws ssm start-session --region "$REGION" --target "$id"
     ;;
   down)
     echo "==> deleting stack $STACK_NAME in $REGION"
+    delete_parameter
     aws cloudformation delete-stack --region "$REGION" --stack-name "$STACK_NAME"
     aws cloudformation wait stack-delete-complete --region "$REGION" --stack-name "$STACK_NAME"
     echo "deleted"
