@@ -280,7 +280,7 @@ A client publishes `endpoint6` in its advert only after its IPv6 triangle test s
 - **Ordering:** each re-signed advert is a new advert with a fresh `date` (see [Advert dates, ordering and expiry](#advert-dates-ordering-and-expiry-434)). Every date a node signs is later than the previous one (see **Strictly increasing dates** below), so a withdraw always orders after the publish it replaces. The client makes its adverts one at a time, reading the `endpoint6` to carry and dating the advert under one lock, so the latest-dated advert carries the latest `endpoint6`.
 - **Global unicast only:** the client never publishes a link-local (`fe80::/10`), unique local (`fc00::/7`), multicast, IPv4-mapped, unspecified or loopback address. A receiver uses `endpoint6` only when it is global unicast (loopback is also accepted, for the loopback test topologies). A relay stores and re-serves a record whatever its `endpoint6` holds, since the signature covers the field.
 - **Relays:** a relay's own advert never carries `endpoint6` from this path; a relay publishes its IPv6 endpoint on chain (#500).
-- **Off by default:** with `ipv6_triangle_test` off, a client never publishes `endpoint6`. Enabling it is tracked in #587.
+- **On by default:** `ipv6_triangle_test` is on unless the app sets it to `false` or the command-line interface (CLI) passes `--no-ipv6-triangle-test` (#587). With it off, a client never publishes `endpoint6`.
 
 ## Advertising endpoints
 

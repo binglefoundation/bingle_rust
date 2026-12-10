@@ -20,6 +20,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
+### #587 the IPv6 triangle test runs without being turned on
+
+- **Merged in:** the PR for the default; first ships in `react-native-bingle-jsi` 0.4.1.
+- **Needs:** a Debug build of the app on an iPhone, run from Xcode, from a flavour that doesn't set `ipv6_triangle_test` (the TestNet Bingler flavour sets it, so use the generic flavour); a network with native IPv6.
+- **Steps:**
+  1. Start the app signed in and watch the log for about two minutes, filtering on `IPv6 triangle`.
+- **Passes when:** the log shows `IPv6 triangle: TriangleTest1 for [<its IPv6 address>]:<port> sent`, then an `IPv6 triangle result:` line (`Succeeded` or `Failed`, depending on the router's firewall), with no `no corner node available` line.
+
 ### #551 a client registers over IPv6 when IPv4 is missing or lost
 
 - **Merged in:** #597, #599 and #607, first shipped in `react-native-bingle-jsi` 0.4.0. The 0.4.0 device check failed on IPv4 loss (#624) and on IPv4 coming back (#625), so run this check on 0.4.1, which has both fixes.

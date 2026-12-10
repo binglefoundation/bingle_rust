@@ -615,10 +615,14 @@ pub struct StartOptions {
     /// registration relay, if it advertises an IPv6 endpoint, to have a corner relay reach this
     /// node unsolicited at its IPv6 address. Only a passed test makes IPv6 `Open`, and only then
     /// does a client publish that address as `endpoint6` in its advert (withdrawn when a later
-    /// test fails or the mapping changes). Off by default until the relay fleet runs the relay
-    /// side and publishes IPv6 endpoints (#587).
-    #[serde(default)]
+    /// test fails or the mapping changes). On by default (#587); relays never run it.
+    #[serde(default = "default_ipv6_triangle_test")]
     pub ipv6_triangle_test: bool,
+}
+
+/// `StartOptions::ipv6_triangle_test` is on unless turned off (#587).
+fn default_ipv6_triangle_test() -> bool {
+    true
 }
 
 impl StartOptions {
@@ -644,7 +648,7 @@ impl StartOptions {
             ip_family: IpFamily::Auto,
             nat64_prefix: None,
             reject_legacy_advert_dates: false,
-            ipv6_triangle_test: false,
+            ipv6_triangle_test: default_ipv6_triangle_test(),
         }
     }
 }

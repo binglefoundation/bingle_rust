@@ -20,7 +20,8 @@ use std::net::{Ipv6Addr, SocketAddr};
 ///  --ip-family <auto|v4|v6>
 ///  --nat64-prefix <addr/len>
 ///  --reject-legacy-advert-dates
-///  --ipv6-triangle-test
+///  --ipv6-triangle-test      (the default; kept so existing command lines work)
+///  --no-ipv6-triangle-test   (turn the IPv6 triangle test off)
 ///  --node-file <file>
 ///  --auto-migrate
 /// ```
@@ -52,7 +53,7 @@ where
     let mut handle_cache_expiry: Option<std::time::Duration> = None;
     let mut ip_family = crate::api::bingle_api::IpFamily::Auto;
     let mut reject_legacy_advert_dates = false;
-    let mut ipv6_triangle_test = false;
+    let mut ipv6_triangle_test = true;
     let dangerous_debug = false;
 
     while let Some(arg) = it.next() {
@@ -175,6 +176,9 @@ where
             }
             "--ipv6-triangle-test" => {
                 ipv6_triangle_test = true;
+            }
+            "--no-ipv6-triangle-test" => {
+                ipv6_triangle_test = false;
             }
             "--debug" => {
                 // Accept a --debug flag. The binary may use this to enable verbose output.
