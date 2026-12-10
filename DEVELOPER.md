@@ -609,12 +609,12 @@ Run it after `source ~/.config/bingle/bingle_env.sh testnet`. It refuses any oth
 
 #### The IPv6 triangle check (#653)
 
-`aws/test_peer.sh triangle` runs `bingle_cli run` on the peer for two minutes (`--seconds` to change it) and prints the client's triangle and NAT lines, then a verdict line such as `VERDICT ipv6_triangle=Passed ipv4_nat=Open no_corner_lines=0 inbound_udp=open`. With `--relay-logs` it also prints the relays' CloudWatch lines for the peer's addresses, so the corner relay's TriangleTest3 and its outcome show.
+`aws/test_peer.sh triangle` runs `bingle_cli run` on the peer for two minutes (`--seconds` to change it) and prints the client's triangle and NAT lines, then a verdict line such as `VERDICT ipv6_triangle=Succeeded ipv4_nat=FullCone no_corner_lines=0 inbound_udp=open`. With `--relay-logs` it also prints the relays' CloudWatch lines for the peer's addresses, so the corner relay's TriangleTest3 and its outcome show.
 
 Use a registered TestNet account that nothing else is running as: the run moves its registration to the peer. The passphrase file holds the phrase and nothing else. The phrase is stored in a temporary SSM SecureString parameter that only the peer can read, copied to a file in `/dev/shm` that `bingle_cli` deletes once read, and the parameter is deleted when the run ends. It never appears in a command line or in the Run Command history.
 
 1. `aws/test_peer.sh up --inbound open`
-2. `aws/test_peer.sh triangle --handle <handle> --passphrase-file <file> --relay-logs`: expect `ipv6_triangle=Passed`.
+2. `aws/test_peer.sh triangle --handle <handle> --passphrase-file <file> --relay-logs`: expect `ipv6_triangle=Succeeded`.
 3. `aws/test_peer.sh up --inbound closed`: the same instance, with no inbound rule.
 4. Repeat step 2: expect `ipv6_triangle=Failed`. A pass here would be a false positive.
 5. `aws/test_peer.sh down`

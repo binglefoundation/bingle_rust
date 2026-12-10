@@ -117,10 +117,10 @@ check "triangle refuses MainNet" "1" "$(STUB_INSTANCE=i-0123 run mainnet '' tria
 
 # triangle: a run on an open peer. The phrase goes only into the parameter, from the file; the
 # instance's script reads it into /dev/shm and has bingle_cli delete it; the parameter is deleted.
-output='nat_type_v6 Unknown -> OpenFirewalled\nIPv6 triangle result: Passed\n[BingleApiImpl::set_nat_type][enter] nat_type=Open\n'
+output='nat_type_v6 Unknown -> OpenFirewalled\nIPv6 triangle result: Succeeded\n[BingleApiImpl::set_nat_type][enter] nat_type=FullCone\n'
 : > "$STUB_LOG"; rm -f "$STUB_DIR/params.json"
 tri_out=$(STUB_INSTANCE=i-0123 STUB_OUTPUT="$output" BINGLE_NETWORK=testnet bash "$SCRIPT" triangle --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc 2>&1)
-check "the verdict reads both families" "1" "$(grep -c 'VERDICT ipv6_triangle=Passed ipv4_nat=Open no_corner_lines=0 inbound_udp=open' <<<"$tri_out")"
+check "the verdict reads both families" "1" "$(grep -c 'VERDICT ipv6_triangle=Succeeded ipv4_nat=FullCone no_corner_lines=0 inbound_udp=open' <<<"$tri_out")"
 check "the phrase is put from the file" "1" "$(count_calls "put-parameter .*--type SecureString .*--value file://$phrase_file")"
 check "the phrase is in no AWS call" "0" "$(count_calls 'alpha bravo')"
 check "the phrase is not in the instance's script" "0" "$(grep -c 'alpha bravo' "$STUB_DIR/params.json")"
