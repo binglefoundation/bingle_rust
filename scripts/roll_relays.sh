@@ -158,6 +158,11 @@ parse_inventory() { # <file>
   done
 }
 
+# "1 email gateway" or "2 email gateways": the only gateway kind is the email gateway (#489).
+email_gateways() {
+  [[ $1 -eq 1 ]] && echo "1 email gateway" || echo "$1 email gateways"
+}
+
 print_inventory() {
   local i
   echo "network $INV_NETWORK, AWS account $INV_ACCOUNT, ${#R_HANDLE[@]} relay(s):"
@@ -165,7 +170,7 @@ print_inventory() {
     printf '  %d. %-20s stack %-32s %-14s %-7s %s\n' $((i + 1)) "${R_HANDLE[i]}" "${R_STACK[i]}" "${R_REGION[i]}" "${R_MODE[i]}" "${R_NODE_FILE[i]}"
   done
   [[ ${#G_STACK[@]} -gt 0 ]] || return 0
-  echo "${#G_STACK[@]} gateway(s), deployed after the relays:"
+  echo "$(email_gateways ${#G_STACK[@]}), deployed after the relays:"
   for ((i = 0; i < ${#G_STACK[@]}; i++)); do
     printf '  %d. stack %-32s on relay stack %-24s %s\n' $((i + 1)) "${G_STACK[i]}" "${G_RELAY_STACK[i]}" "${G_REGION[i]}"
   done
@@ -506,4 +511,4 @@ done
 
 RUN_STATE=success
 record_status success "$TAG: success"
-info "rolled ${#R_HANDLE[@]} $INV_NETWORK relay(s)$([[ ${#G_STACK[@]} -gt 0 ]] && echo " and ${#G_STACK[@]} gateway(s)") onto $SHORT ($TAG)"
+info "rolled ${#R_HANDLE[@]} $INV_NETWORK relay(s)$([[ ${#G_STACK[@]} -gt 0 ]] && echo " and $(email_gateways ${#G_STACK[@]})") onto $SHORT ($TAG)"
