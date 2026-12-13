@@ -511,6 +511,62 @@ fn shared_sender_waits_until_listening() {
 }
 
 #[test]
+fn shared_sender_delivers_while_registered_over_ipv6_only() {
+    // Issue #656: registered through a relay over IPv6, the engine reports the IPv4 NAT type as
+    // NoConnection on purpose. The sender and network_available() must still see a route.
+    use bingle_jsi::api::bingle_jsi_api::BingleJsiApi;
+    let local = BingleApiLocalImpl::new(LocalApiConfig::default());
+    let api = mock_api(vec![], 0);
+    let jsi = BingleJsiApiImpl::init_for_tests_with_pending_sender(api.clone(), local.clone());
+    let timestamp = 7005i64;
+    queue_pending(&local, timestamp);
+
+    jsi.start().unwrap();
+    assert!(!jsi.network_available(false).unwrap(), "not listening yet");
+    api.notify_listening_both(
+        true,
+        bingle_core::engine::NatType::NoConnection,
+        bingle_core::engine::NatTypeV6::OpenFirewalled,
+    );
+
+    assert!(
+        jsi.network_available(false).unwrap(),
+        "an IPv6 registration is a route"
+    );
+    assert!(
+        wait_for(&local, timestamp, Duration::from_secs(5), |m| m.progress
+            == Some(1.0)),
+        "the shared sender delivers over the IPv6 registration"
+    );
+    jsi.stop().unwrap();
+}
+
+#[test]
+fn shared_sender_waits_while_neither_family_has_a_route() {
+    use bingle_jsi::api::bingle_jsi_api::BingleJsiApi;
+    let local = BingleApiLocalImpl::new(LocalApiConfig::default());
+    let api = mock_api(vec![], 0);
+    let jsi = BingleJsiApiImpl::init_for_tests_with_pending_sender(api.clone(), local.clone());
+    let timestamp = 7006i64;
+    queue_pending(&local, timestamp);
+
+    jsi.start().unwrap();
+    api.notify_listening_both(
+        true,
+        bingle_core::engine::NatType::NoConnection,
+        bingle_core::engine::NatTypeV6::NoConnection,
+    );
+    assert!(!jsi.network_available(false).unwrap());
+    assert!(
+        !wait_for(&local, timestamp, Duration::from_millis(600), |m| m
+            .progress
+            == Some(1.0)),
+        "nothing is sent without a route"
+    );
+    jsi.stop().unwrap();
+}
+
+#[test]
 fn shared_sender_keeps_a_failed_message_pending_then_delivers_it() {
     // First attempt fails transiently: pending with the human-readable reason and typed kind; the
     // retry after RETRY_BACKOFF delivers it and clears both (parity with the legacy loop, #43/#99).

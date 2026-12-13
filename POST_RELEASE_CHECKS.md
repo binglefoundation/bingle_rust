@@ -141,3 +141,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 2 logs `ip_family_in_use=V6` with `listening=true` throughout;
   - step 3 logs `ip_family_in_use=V4 ipv4_via_nat64=true` once a send to an IPv4 relay has gone through the NAT64 prefix;
   - `getNatType()` returns the same values as the last `onListening` event.
+
+### #656 a device registered over IPv6 only can send
+
+- **Merged in:** #656's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.1 the phone received messages in this state but its own stayed pending.
+- **Needs:** a TestNet Debug build of the app on an iPhone, run from Xcode; a dual-stack Wi-Fi with no NAT64; `bingle_cli chat` on a Mac as the other end. To take IPv4 away, set the Wi-Fi's Configure IP to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty), as in #551's check. iOS can revert it to Automatic, so check it before each step.
+- **Steps:**
+  1. With IPv4 on Manual, start the app from the home screen (Xcode can't install without IPv4; attach to `bingle_ux` instead) and wait about a minute.
+  2. Send a message from the Mac to the phone, then one from the phone to the Mac.
+- **Passes when:**
+  - the log shows `registered over IPv6` and `on_listening: listening=true nat_type=NoConnection nat_type_v6=OpenFirewalled ip_family_in_use=V6` (`nat_type_v6` may be `Open`);
+  - both messages arrive, and the phone's message doesn't stay pending.

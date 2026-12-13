@@ -12,6 +12,7 @@ use crate::api::callback::{
 };
 use crate::api::debounce::{Debounce, DebounceCall, NETWORK_CHANGE_DEBOUNCE};
 use crate::api::error::BingleJsiError;
+use crate::api::transport_gate::TransportGate;
 use crate::api::types::{
     BingleJsiConfig, BingleMessage, Contact, ContactSource, DeliveryRoute, FailureKind,
     HandleLookupMatch, HandleLookupPartialResult, InetSocketAddress, IpFamilyInUse,
@@ -792,17 +793,10 @@ impl BingleJsiApiImpl {
         if guard.is_some() {
             return true;
         }
-        // The transport can deliver only when listening and not in NoConnection (no route) — the
-        // same gate as the legacy loop.
-        let listening = self.listening.clone();
-        let nat_type = self.nat_type.clone();
-        let ready = Arc::new(move || {
-            listening.load(Ordering::SeqCst)
-                && nat_type
-                    .lock()
-                    .map(|g| *g != "NoConnection")
-                    .unwrap_or(true)
-        });
+        // The transport can deliver only when listening with a route over either family: the same
+        // gate as the legacy loop and network_available() (issue #656).
+        let gate = self.transport_gate();
+        let ready = Arc::new(move || gate.is_open());
         let delivery: Arc<dyn MessageDelivery> = Arc::new(self.api.clone());
         *guard = Some(PendingSender::start(
             Arc::new(outbound),
@@ -1188,6 +1182,15 @@ fn bingle_error_to_jsi(e: BingleError) -> BingleJsiError {
 }
 
 impl BingleJsiApiImpl {
+    /// The send gate over this JSI's listening mirrors (issue #656).
+    fn transport_gate(&self) -> TransportGate {
+        TransportGate::new(
+            self.listening.clone(),
+            self.nat_type.clone(),
+            self.nat_type_v6.clone(),
+        )
+    }
+
     /// Save the state now and report a failure, unlike [`save_if_configured`]: for a change the
     /// caller must know has reached the disk (app records, issue #471). Nothing to do without a
     /// state file.
@@ -1637,8 +1640,7 @@ impl BingleJsiApiImpl {
         api: Arc<dyn BingleApiBoth>,
         local_api: Option<Arc<Mutex<Box<dyn BingleLocalApi>>>>,
         local_file: Option<PathBuf>,
-        listening: Arc<AtomicBool>,
-        nat_type: Arc<Mutex<String>>,
+        gate: TransportGate,
         started: Arc<Mutex<bool>>,
     ) {
         tracing::info!("[BingleJsiApiImpl] Starting background processing loop");
@@ -1659,14 +1661,9 @@ impl BingleJsiApiImpl {
             return;
         };
 
-        // The transport can deliver only when we are listening and not in NoConnection (no route).
-        let transport_up = || {
-            listening.load(Ordering::SeqCst)
-                && nat_type
-                    .lock()
-                    .map(|g| *g != "NoConnection")
-                    .unwrap_or(true)
-        };
+        // The transport can deliver only when we are listening with a route over either family
+        // (issue #656).
+        let transport_up = || gate.is_open();
 
         // Scheduler -> worker: the pending message to send. Worker -> scheduler: the outcome
         // (id, progress, failure_reason) to persist.
@@ -2921,16 +2918,9 @@ impl BingleJsiApi for BingleJsiApiImpl {
         // (issue #31). Message delivery uses the STUN-discovered endpoint and DTLS relays; handle
         // lookups are served from cache. So a node outage must not mark the network unavailable for
         // messaging — that would wrongly stop queue draining while messages can still be delivered.
-        // We are available when listening and the engine reports a usable route (not NoConnection).
-        if !self.listening.load(Ordering::SeqCst) {
-            return Ok(false);
-        }
-        let no_route = self
-            .nat_type
-            .lock()
-            .map(|g| *g == "NoConnection")
-            .unwrap_or(false);
-        Ok(!no_route)
+        // We are available when listening with a route over either family, the same gate the
+        // senders use (issue #656).
+        Ok(self.transport_gate().is_open())
     }
 
     fn keypair_status(&self) -> Result<KeypairStatusResponse, BingleJsiError> {
@@ -3108,8 +3098,7 @@ impl BingleJsiApi for BingleJsiApiImpl {
         let api_inner = self.api.clone();
         let local_inner = self.local_api.clone();
         let local_file_inner = self.local_file.clone();
-        let listening_inner = self.listening.clone();
-        let nat_type_inner = self.nat_type.clone();
+        let gate_inner = self.transport_gate();
         let started_inner = self.started.clone();
 
         let processing_thread = std::thread::spawn(move || {
@@ -3117,8 +3106,7 @@ impl BingleJsiApi for BingleJsiApiImpl {
                 api_inner,
                 local_inner,
                 local_file_inner,
-                listening_inner,
-                nat_type_inner,
+                gate_inner,
                 started_inner,
             );
         });
