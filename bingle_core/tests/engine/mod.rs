@@ -125,5 +125,8 @@ pub mod ipv4_lost_network_change;
 #[path = "ipv4_returns.rs"]
 pub mod ipv4_returns;
 
+#[path = "reregister_after_reset.rs"]
+pub mod reregister_after_reset;
+
 #[path = "nat64_switch.rs"]
 pub mod nat64_switch;

@@ -49,6 +49,8 @@ pub struct Network {
     // DTLS layer would write it, and fails as that write fails (issue #624). IPv6 relay messages
     // are answered without a write: the test relays' IPv6 addresses aren't on this host.
     ipv4_socket: OnceLock<Arc<bingle_core::dtls::UdpNetworkMux>>,
+    // While set, every relay refuses a Listen, as when no relay can be reached (issue #657).
+    pub refuse_listen: std::sync::atomic::AtomicBool,
 }
 
 impl Network {
@@ -114,6 +116,14 @@ impl InnerBingleApi for NetworkApi {
                     .map(|(_, a)| *a)
                     .unwrap_or(addr);
                 Ok(relays_status_response(user_id, status_addr))
+            }
+            "Listen"
+                if self
+                    .0
+                    .refuse_listen
+                    .load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                Err(BingleError::Other("Listen refused".to_string()))
             }
             "Listen" => Ok(serde_json::json!({ "type": "ListenResponse" })),
             "Call" => Ok(serde_json::json!({ "type": "RelayResponse", "channel": 5 })),

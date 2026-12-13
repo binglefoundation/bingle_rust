@@ -113,3 +113,17 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - each switch logs `[BingleJsiApiImpl] network_change(): rediscovering NAT64 and STUN` once, plus at most one `... (end of burst)` line about 2 seconds later when the connectivity listener reports several events for it, each followed by `[Engine::network_change] rediscovering NAT64 and re-resolving STUN servers`;
   - the app stays responsive during the switch (the call returns at once), and no `networkChange` rejection is logged;
   - the messages in step 3 are delivered.
+
+### #657 the app reconnects by itself after Wi-Fi off and on
+
+- **Merged in:** #657's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.1 the phone stayed at no connection after this step until the app was restarted.
+- **Needs:** a TestNet Debug build of the app on an iPhone with no mobile data (or with mobile data turned off for the app), run from Xcode so the engine's `info` lines show; `bingle_cli chat` on a Mac as the other end.
+- **Steps:**
+  1. Start the app signed in and wait until it shows it is connected.
+  2. Turn Wi-Fi off and wait until the indicator shows no connection and the log shows `no relay accepted the registration over IPv6; resetting` (about 10 seconds after the app tries to send or comes to the foreground).
+  3. Turn Wi-Fi back on. Don't restart the app.
+  4. Within a minute, send a message each way.
+- **Passes when:**
+  - after step 3, the log shows `[STUN] state change: V4 Consistent`, then `on_stun_consistent` and `StunIdentify -> TrianglePing`, then `listening=true`, all within a minute and without an app restart;
+  - the indicator shows connected again;
+  - both messages in step 4 arrive.
