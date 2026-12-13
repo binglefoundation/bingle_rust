@@ -110,6 +110,9 @@ pub struct Client {
     pub app: AppLog,
     ipv4_gone: Arc<AtomicBool>,
     pub home: RelayInfo,
+    // The API the engine was built with, for a test that routes relay messages to the engine's
+    // handlers (issue #657).
+    pub api: bingle_core::api::bingle_api::BingleApiBothType,
     _stun: StunServers,
     _relay_sink: UdpSocket,
 }
@@ -172,7 +175,7 @@ pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) ->
         v6: stun.of(false),
         ipv4_gone: ipv4_gone.clone(),
     });
-    let (network, _api) = build_with(AddrFamily::V4, &options, |e| {
+    let (network, api) = build_with(AddrFamily::V4, &options, |e| {
         e.set_network_resolvers_for_tests(Box::new(NoNat64), dns);
     });
     // The home relay's IPv4 endpoint is a loopback socket, so the writes while IPv4 is up go
@@ -212,6 +215,7 @@ pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) ->
         app,
         ipv4_gone,
         home,
+        api,
         _stun: stun,
         _relay_sink: relay_sink,
     }

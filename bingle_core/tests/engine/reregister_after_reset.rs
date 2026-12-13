@@ -8,11 +8,18 @@
 // state change reached the engine, which waits for one in StunIdentify. It never registered.
 //
 // What runs for real: engine start, the dual-stack mux, the STUN finder and its servers on
-// loopback, `Engine::network_change` and `move_registration_to_ipv6`. What is faked: the relays,
-// which refuse every Listen during the outage.
+// loopback, `Engine::network_change` and `move_registration_to_ipv6`, the triangle test's
+// TriangleTest1, the client's TriangleTest1Response handler (`DefaultPrintingHandler`), and the
+// registration it starts. What is faked: the relays, which refuse every Listen during the outage
+// and answer each TriangleTest1 at once with no corner node.
 
-use bingle_core::engine::EngineState;
+use bingle_core::engine::{EngineState, NatType};
+use bingle_core::messages::handlers::DefaultPrintingHandler;
+use bingle_core::messages::marshal::from_json_value;
+use bingle_core::messages::router::Router;
+use bingle_core::messages::types::{Message, RelayMessage, RelayTriangleTest1Response};
 use bingle_core::stun::StunState;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -23,10 +30,15 @@ const REPOLL: Duration = Duration::from_secs(1);
 
 /// A registered client whose relays refused a registration over IPv6, so the engine reset to
 /// StunIdentify while its STUN finder still holds both families as they were. The relays accept
-/// again on return.
+/// again on return, and answer the triangle test.
 fn client_reset_by_an_outage() -> Client {
     let client = registered_dual_stack_client(Some((SEARCH, REPOLL)));
     let eng = client.engine();
+    relays_answer_the_triangle_test(&client);
+    // A relay reports its IPv4 endpoint in a status response, even one asked for over IPv6.
+    client
+        .network
+        .report_relay_v4(client.home.id(), client.home.address());
 
     client.network.refuse_listen.store(true, Ordering::SeqCst);
     assert!(
@@ -34,30 +46,76 @@ fn client_reset_by_an_outage() -> Client {
         "no relay accepts during the outage"
     );
     assert_eq!(eng.state(), EngineState::StunIdentify, "the engine reset");
+    client.network.listening.lock().unwrap().clear();
     client.network.refuse_listen.store(false, Ordering::SeqCst);
     client
 }
 
-/// The engine has left StunIdentify: STUN reported a settled IPv4 mapping and the engine started
-/// identifying its NAT again on the way to registering.
-fn identifying_again(client: &Client) -> bool {
+/// A relay answers the IPv4 TriangleTest1 (the one without a tag; the IPv6 test carries one) with
+/// a TriangleTest1Response saying it has no corner node, as a relay alone on its network would. The
+/// client's handler then falls back to Restricted and registers with a relay at once, as it does
+/// after its 10 s wait for a TriangleTest3 when there is a corner.
+fn relays_answer_the_triangle_test(client: &Client) {
+    let router = Arc::new(Router::new(client.api.clone()));
+    client
+        .engine()
+        .set_send_via_bingle(Some(Arc::new(move |_nsk, _uid, json| {
+            let Ok(Message::Relay(RelayMessage::TriangleTest1(test))) = from_json_value(json)
+            else {
+                return true;
+            };
+            if test.tag.is_some() {
+                return true;
+            }
+            let response = Message::Relay(RelayMessage::TriangleTest1Response(
+                RelayTriangleTest1Response {
+                    app: None,
+                    no_corner_node: true,
+                    response_tag: None,
+                },
+            ));
+            let router = router.clone();
+            std::thread::spawn(move || {
+                Router::with_current_router(router.clone(), || {
+                    router.route(&DefaultPrintingHandler, &response, "relay");
+                });
+            });
+            true
+        })));
+}
+
+/// The engine registered again and told the app it is listening, behind a Restricted NAT.
+fn registered_and_listening(client: &Client) -> bool {
     let eng = client.engine();
-    eng.state() != EngineState::StunIdentify && eng.stun_v4_state() == StunState::Consistent
+    eng.state() == EngineState::Registered
+        && eng.stun_v4_state() == StunState::Consistent
+        && client
+            .network
+            .listening
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|(listening, nat)| *listening && *nat == NatType::Restricted)
 }
 
 #[ntest::timeout(40_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_network_change_after_a_reset_starts_registration_again() {
+pub fn a_network_change_after_a_reset_registers_again() {
     let client = client_reset_by_an_outage();
     let eng = client.engine();
 
     // The network comes back with the same mappings, and the app reports the change.
     eng.network_change();
     wait_for(
-        "the engine to identify again after the network change",
-        Duration::from_secs(15),
-        || identifying_again(&client),
+        "the engine to register and listen again after the network change",
+        Duration::from_secs(20),
+        || registered_and_listening(&client),
+    );
+    assert_eq!(
+        client.network.sent("Listen").last(),
+        Some(&client.home.address()),
+        "registered with the relay over IPv4"
     );
     eng.stop();
 }
@@ -65,15 +123,20 @@ pub fn a_network_change_after_a_reset_starts_registration_again() {
 #[ntest::timeout(40_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn the_next_stun_poll_after_a_reset_starts_registration_again() {
+pub fn the_next_stun_poll_after_a_reset_registers_again() {
     let client = client_reset_by_an_outage();
     let eng = client.engine();
 
     // No network change reaches the engine: only the finder's own polling can recover it.
     wait_for(
-        "the engine to identify again on a STUN poll",
-        Duration::from_secs(15),
-        || identifying_again(&client),
+        "the engine to register and listen again on a STUN poll",
+        Duration::from_secs(20),
+        || registered_and_listening(&client),
+    );
+    assert_eq!(
+        client.network.sent("Listen").last(),
+        Some(&client.home.address()),
+        "registered with the relay over IPv4"
     );
     eng.stop();
 }
