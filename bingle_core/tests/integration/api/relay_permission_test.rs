@@ -59,6 +59,7 @@ pub fn test_relay_start_fails_if_not_allowed_on_chain() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
 
     let relay = BingleApiImpl::new(&r_opts);
@@ -137,6 +138,7 @@ pub fn test_relay_start_fails_if_not_opted_in() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
 
     let relay = BingleApiImpl::new(&r_opts);

@@ -152,3 +152,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - the log shows `registered over IPv6` and `on_listening: listening=true nat_type=NoConnection nat_type_v6=OpenFirewalled ip_family_in_use=V6` (`nat_type_v6` may be `Open`);
   - both messages arrive, and the phone's message doesn't stay pending.
+
+### #601 with `best_ip_family` on, a client registers over the best family; relay keep-alives are short through a NAT or firewall (#658)
+
+- **Merged in:** #601's registration PR, first shipped in bingle_rust 0.4.2. `best_ip_family` is off by default; this check turns it on, on TestNet only, before it becomes the default. The short keep-alive applies with the option off too.
+- **Needs:** the 0.4.2 CLI on the dual-stack Mac (home router: IPv4 behind a cone NAT, IPv6 behind a firewall), and the Mac's NAT64 share for a phone or a second machine; `bingle_cli chat` as a second account; TestNet relays with IPv6 endpoints (`checkrelays` shows `ipv6=`). The app can take part once bingle_ux_device passes `best_ip_family` from its environment file.
+- **Steps:**
+  1. `bingle_cli run --handle prepaid11 --best-ip-family --info --node-file nodely_staging_testnet_node.json` on the dual-stack Mac (with the passphrase as in the rollout's chat command), and leave it for two minutes.
+  2. Leave it idle for three minutes, then send it a message from the second account.
+  3. Repeat step 1 without `--best-ip-family`.
+- **Passes when:**
+  - step 1 logs `best IP family for the relay registration is V6`, the Listen goes to the relay's IPv6 address, `on_listening` reports `ip_family_in_use=V6` and the IPv4 NAT type it found (not `NoConnection`), and `keep-alive to relay … every 20s`;
+  - in step 2, the message arrives at once, with no lost first message;
+  - step 3 registers over IPv4 as before, with `keep-alive … every 20s` (a cone NAT).

@@ -298,6 +298,7 @@ pub fn engine_upserts_root_relays_into_backend() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
     let eng = Engine::new_with_dtls(
         &opts,

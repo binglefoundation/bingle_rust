@@ -40,6 +40,7 @@ pub fn engine_binds_to_unspecified_ip_when_static_addr_is_provided() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
 
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts))

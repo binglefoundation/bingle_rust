@@ -86,6 +86,24 @@ impl InnerBingleApi for NetworkApi {
         Some("test_client_id".to_string())
     }
 
+    /// Records a one-way message, such as a relay keep-alive, and reports it sent (issue #601).
+    fn send_message_to_network(
+        &self,
+        nsk: &NetworkEndpoint,
+        _user_id: &UserId,
+        message: serde_json::Value,
+        _progress: Option<Arc<bingle_core::api::bingle_api::ProgressCallback>>,
+    ) -> Result<bool, BingleError> {
+        let addr = nsk.inet_socket_address().expect("direct endpoint");
+        let ty = message
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        self.0.sends.lock().unwrap().push((ty, addr));
+        Ok(true)
+    }
+
     fn send_message_to_network_with_response(
         &self,
         nsk: &NetworkEndpoint,

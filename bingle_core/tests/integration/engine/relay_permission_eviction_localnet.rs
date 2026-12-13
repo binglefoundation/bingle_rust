@@ -94,6 +94,7 @@ pub fn relay_disabled_on_chain_leaves_the_set_at_the_next_refresh() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
     let api = BingleApiImpl::new(&opts);
     api.with_engine_mut(|e| e.set_issuer(format!("{creator_addr}{ISSUER_SUFFIX}")));

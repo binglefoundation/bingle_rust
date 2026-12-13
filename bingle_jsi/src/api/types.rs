@@ -438,6 +438,10 @@ pub struct BingleJsiConfig {
     /// ask a relay that advertises IPv6 to check it can be reached unsolicited, and publish it as
     /// `endpoint6` if so. `null` defaults to `true` (#587); `false` turns the test off.
     pub ipv6_triangle_test: Option<bool>,
+    /// Register with the relay over the IP family with the best connectivity (issue #601), and
+    /// move the registration when the ranking changes. `ip_family` `"v4"` or `"v6"` pins the
+    /// family. `null` defaults to `false` until it has been verified on TestNet.
+    pub best_ip_family: Option<bool>,
 }
 
 /// What the last load of the state file found (issue #459): read with
