@@ -67,17 +67,19 @@ fn setup_on_listening(
 ) {
     let flag = listening_flag.clone();
     let nat = nat_type_guard.clone();
-    let handler: Arc<OnListeningHandler> = Arc::new(move |is_listening, nt, _nat6| {
-        tracing::info!(
-            "[Test][on_listening] listening={} nat_type={:?}",
-            is_listening,
-            nt
-        );
-        flag.store(is_listening, Ordering::SeqCst);
-        if let Ok(mut g) = nat.lock() {
-            *g = Some(nt);
-        }
-    });
+    let handler: Arc<OnListeningHandler> =
+        Arc::new(move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let (is_listening, nt) = (r.listening, r.nat_type);
+            tracing::info!(
+                "[Test][on_listening] listening={} nat_type={:?}",
+                is_listening,
+                nt
+            );
+            flag.store(is_listening, Ordering::SeqCst);
+            if let Ok(mut g) = nat.lock() {
+                *g = Some(nt);
+            }
+        });
     api.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.set_on_listening(Some(handler)));
 }
 

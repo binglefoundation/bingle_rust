@@ -125,6 +125,9 @@ pub mod ipv4_lost_network_change;
 #[path = "ipv4_returns.rs"]
 pub mod ipv4_returns;
 
+#[path = "family_in_use.rs"]
+pub mod family_in_use;
+
 #[path = "reregister_after_reset.rs"]
 pub mod reregister_after_reset;
 

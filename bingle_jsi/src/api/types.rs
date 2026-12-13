@@ -320,12 +320,28 @@ pub enum NatTypeV6 {
     Open,
 }
 
+/// The IP families the node can be reached over now (issue #601): the family of its relay
+/// registration, from the last successful exchange with the relay, plus each family it publishes
+/// as open (IPv4 `FullCone`, IPv6 `Open`).
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
+pub enum IpFamilyInUse {
+    /// Not reachable: not listening, or the home relay isn't answering and no family is open.
+    None,
+    V4,
+    V6,
+    Both,
+}
+
 /// NAT type response: the IPv4 state in `nat_type` (values unchanged) and the IPv6 state in
-/// `nat_type_v6`. Combining them into one indicator is the app's job.
+/// `nat_type_v6`. Combining them into one indicator is the app's job. `ip_family_in_use` and
+/// `ipv4_via_nat64` say which family carries traffic now (issue #601).
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct NatTypeResponse {
     pub nat_type: NatType,
     pub nat_type_v6: NatTypeV6,
+    pub ip_family_in_use: IpFamilyInUse,
+    /// True while IPv4 traffic to the home relay goes through NAT64.
+    pub ipv4_via_nat64: bool,
 }
 
 /// Configuration for initializing the Bingle JSI API.

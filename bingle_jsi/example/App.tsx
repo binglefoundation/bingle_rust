@@ -179,8 +179,16 @@ function registerNativeListeners(logMatch: string | undefined): void {
   );
   emitter.addListener(
     'onListening',
-    (e: {listening: boolean; nat_type: string; nat_type_v6?: string}) => {
-      pushEvent(`onListening ${e.listening} ${e.nat_type} v6=${e.nat_type_v6}`);
+    (e: {
+      listening: boolean;
+      nat_type: string;
+      nat_type_v6?: string;
+      ip_family_in_use?: string;
+      ipv4_via_nat64?: boolean;
+    }) => {
+      pushEvent(
+        `onListening ${e.listening} ${e.nat_type} v6=${e.nat_type_v6} family=${e.ip_family_in_use} nat64=${e.ipv4_via_nat64}`,
+      );
     },
   );
   emitter.addListener('onMailboxChecked', (e: {read: number}) => {

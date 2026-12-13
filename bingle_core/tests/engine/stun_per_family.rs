@@ -33,9 +33,12 @@ fn engine_with_host_v6() -> (Engine, ListenLog) {
     })));
     let log: ListenLog = Arc::new(Mutex::new(Vec::new()));
     let sink = log.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, nat, nat6| {
-        sink.lock().unwrap().push((listening, nat, nat6));
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let (listening, nat, nat6) = (r.listening, r.nat_type, r.nat_type_v6);
+            sink.lock().unwrap().push((listening, nat, nat6));
+        },
+    )));
     (eng, log)
 }
 

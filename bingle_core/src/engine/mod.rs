@@ -22,6 +22,8 @@ mod advert_lifecycle;
 pub mod direct_ipv6;
 /// Publishing and withdrawing `endpoint6` in the client's advert (issue #499).
 pub mod endpoint6_advert;
+/// The IP families the node can be reached over, reported with the listening state (issue #601).
+pub mod family_in_use;
 pub mod nat_v6;
 /// Registering over IPv6 when IPv4 never settles (issue #551).
 pub mod register_v6;
@@ -35,6 +37,7 @@ use crate::stun::stun_endpoint_finder::StunEndpointFinder;
 use crate::stun::stun_endpoint_finder_impl::StunEndpointFinderImpl;
 use crate::turn::turn_handler::TurnHandler;
 use ed25519_dalek::SigningKey;
+pub use family_in_use::IpFamilyInUse;
 pub use nat_v6::{Ipv6Triangle, NatTypeV6};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -352,6 +355,8 @@ pub struct Engine {
     local_addrs: Mutex<Arc<dyn crate::util::local_addrs::LocalAddrSource>>,
     // The listening flag last reported to the app, so an IPv6-only change can be re-reported.
     listening: std::sync::atomic::AtomicBool,
+    // The family of the last successful relay exchange, and what was last reported (issue #601).
+    family_in_use_state: family_in_use::FamilyInUseState,
     // Per-connection state tracked at the Engine level (keyed by NetworkEndpointKey)
     connections: Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, ConnectionEntry>>>,
     // Pending responses map and issuer state moved from BingleApiImpl
@@ -607,13 +612,11 @@ impl Engine {
 
     /// Notify the application-level OnListening handler, if installed.
     pub fn notify_listening(&self, listening: bool) {
-        self.note_listening(listening);
-        let nat = self.nat_type();
-        let nat6 = self.nat_type_v6();
+        let report = self.listening_report(listening, self.nat_type());
         if let Ok(g) = self.on_listening_cb.lock()
             && let Some(cb) = &*g
         {
-            cb(listening, nat, nat6);
+            cb(&report);
         }
     }
 
@@ -842,6 +845,7 @@ impl Engine {
             triangle_relay: Mutex::new(None),
             local_addrs: Mutex::new(Arc::new(crate::util::local_addrs::SystemLocalAddrs)),
             listening: std::sync::atomic::AtomicBool::new(false),
+            family_in_use_state: family_in_use::FamilyInUseState::default(),
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_responses: Arc::new(Mutex::new(HashMap::new())),
             issuer: std::sync::OnceLock::new(),
@@ -3264,6 +3268,7 @@ impl Engine {
                         attempt
                     );
                     api.turn_client_handle_listen_response(relay_addr, relay.id().to_string());
+                    self.note_relay_exchange(crate::stun::AddrFamily::of(&relay_addr), true);
                     listen_ok = true;
                     break;
                 }
@@ -3285,6 +3290,7 @@ impl Engine {
                 "[Engine::send_relay_listen] Listen failed after {} attempts",
                 LISTEN_ATTEMPTS
             );
+            self.note_relay_exchange(crate::stun::AddrFamily::of(&relay_addr), false);
         }
         listen_ok
     }

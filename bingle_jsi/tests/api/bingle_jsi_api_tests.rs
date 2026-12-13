@@ -708,7 +708,14 @@ fn stub_set_listening_callback_does_not_panic() {
         called: Arc<AtomicBool>,
     }
     impl ListeningCallback for TestListeningCallback {
-        fn on_listening(&self, _listening: bool, _nat_type: String, _nat_type_v6: String) {
+        fn on_listening(
+            &self,
+            _listening: bool,
+            _nat_type: String,
+            _nat_type_v6: String,
+            _ip_family_in_use: String,
+            _ipv4_via_nat64: bool,
+        ) {
             self.called.store(true, Ordering::SeqCst);
         }
     }

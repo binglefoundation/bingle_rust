@@ -149,8 +149,9 @@ pub fn engine_static_ip_triggers_on_listening_handler() {
     // Build API with mock DTLS and install sentinel creator handler
     let api = BingleApiImpl::new_with_dtls(Box::new(MockDtls));
     let path_clone = sentinel_str.clone();
-    let handler: Arc<OnListeningHandler> = Arc::new(
-        move |listening: bool, _nat_type: bingle_core::engine::NatType, _nat6| {
+    let handler: Arc<OnListeningHandler> =
+        Arc::new(move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
             if listening {
                 if let Ok(mut f) = fs::OpenOptions::new()
                     .create(true)
@@ -164,8 +165,7 @@ pub fn engine_static_ip_triggers_on_listening_handler() {
             } else {
                 let _ = fs::remove_file(&path_clone);
             }
-        },
-    );
+        });
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.set_on_listening(Some(handler)));
 
     // Static IP with port 0 ensures start_with_addr path and ephemeral bind

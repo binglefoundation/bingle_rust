@@ -18,8 +18,9 @@ pub fn on_listening_handler_creates_and_deletes_sentinel() {
     // Set up API and install an OnListeningHandler that mirrors CLI behavior
     let api = BingleApiImpl::new(&StartOptions::new("".into()));
     let path_clone = sentinel_str.clone();
-    let handler: Arc<OnListeningHandler> = Arc::new(
-        move |listening: bool, _nat_type: bingle_core::engine::NatType, _nat6| {
+    let handler: Arc<OnListeningHandler> =
+        Arc::new(move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
             if listening {
                 // Create or truncate the sentinel file
                 if let Ok(mut f) = fs::OpenOptions::new()
@@ -34,8 +35,7 @@ pub fn on_listening_handler_creates_and_deletes_sentinel() {
             } else {
                 let _ = fs::remove_file(&path_clone);
             }
-        },
-    );
+        });
     api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.set_on_listening(Some(handler)));
 
     // Notify true -> file should exist

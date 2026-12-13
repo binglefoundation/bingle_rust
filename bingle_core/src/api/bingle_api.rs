@@ -521,14 +521,25 @@ pub type OnMessageHandler = dyn Fn(UserId, Handle, JsonValue) + Send + Sync + 's
 /// - sender_handle: handle of the sender
 pub type OnConnectHandler = dyn Fn(UserId, Handle) + Send + Sync + 'static;
 
-/// Handler invoked when the node starts/stops listening for network messages.
-/// Parameters:
-/// - listening: true when the node is listening; false when it has stopped.
-/// - nat_type: the detected IPv4 NAT type at the time of the notification.
-/// - nat_type_v6: the IPv6 reachability at that time, classified on its own (issue #498). An
-///   IPv6-only change is reported too, with the listening flag unchanged.
-pub type OnListeningHandler =
-    dyn Fn(bool, crate::engine::NatType, crate::engine::NatTypeV6) + Send + Sync + 'static;
+/// What [`OnListeningHandler`] is told when the node starts or stops listening, or its
+/// reachability changes while it listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListeningReport {
+    /// True when the node is listening; false when it has stopped.
+    pub listening: bool,
+    /// The detected IPv4 NAT type at the time of the report.
+    pub nat_type: crate::engine::NatType,
+    /// The IPv6 reachability at that time, classified on its own (issue #498).
+    pub nat_type_v6: crate::engine::NatTypeV6,
+    /// The IP families the node can be reached over now (issue #601).
+    pub ip_family_in_use: crate::engine::IpFamilyInUse,
+    /// Whether IPv4 traffic to the home relay goes through NAT64 (issue #601).
+    pub ipv4_via_nat64: bool,
+}
+
+/// Handler invoked when the node starts/stops listening for network messages. A change of IPv6
+/// reachability or of the family in use is reported too, with the listening flag unchanged.
+pub type OnListeningHandler = dyn Fn(&ListeningReport) + Send + Sync + 'static;
 
 /// Sends a protocol message through the Bingle API, returning whether it was sent.
 /// Parameters:

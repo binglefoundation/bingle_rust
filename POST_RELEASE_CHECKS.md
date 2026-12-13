@@ -127,3 +127,17 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - after step 3, the log shows `[STUN] state change: V4 Consistent`, then `on_stun_consistent` and `StunIdentify -> TrianglePing`, then `listening=true`, all within a minute and without an app restart;
   - the indicator shows connected again;
   - both messages in step 4 arrive.
+
+### #601 the app is told which IP family carries its traffic
+
+- **Merged in:** #601's reporting PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). Only the reporting: which family registers is unchanged until #601's second PR.
+- **Needs:** a TestNet Debug build of the app on an iPhone, run from Xcode; the dual-stack Wi-Fi with no NAT64; the Mac's NAT64 share; the IPv6-only setup from #551's check (Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty).
+- **Steps:**
+  1. On the dual-stack Wi-Fi, start the app and wait until it's connected.
+  2. Set IPv4 to Manual with no router, and wait until the registration moves to IPv6.
+  3. Set Configure IP back to Automatic, then join the Mac's NAT64 share, and wait until it's connected.
+- **Passes when:**
+  - step 1 logs `on_listening: listening=true … ip_family_in_use=V4 ipv4_via_nat64=false` (or `Both` when IPv6 is `Open`);
+  - step 2 logs `ip_family_in_use=V6` with `listening=true` throughout;
+  - step 3 logs `ip_family_in_use=V4 ipv4_via_nat64=true` once a send to an IPv4 relay has gone through the NAT64 prefix;
+  - `getNatType()` returns the same values as the last `onListening` event.

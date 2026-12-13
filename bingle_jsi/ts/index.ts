@@ -54,6 +54,7 @@ export {
   KeypairStatus,
   NatType,
   NatTypeV6,
+  IpFamilyInUse,
 } from "./NativeBingleJsi";
 
 /**
@@ -231,8 +232,15 @@ export const BingleJsi = BingleJsiNative as {
   getVersions(): Promise<Record<string, VersionInfo>>;
   queued(): Promise<Record<string, unknown>[]>;
   /** `nat_type` is the IPv4 NAT type (values unchanged); `nat_type_v6` the IPv6 reachability
-   * (bingle_rust #498). */
-  getNatType(): Promise<{ nat_type: string; nat_type_v6: string }>;
+   * (bingle_rust #498); `ip_family_in_use` the families the node can be reached over now
+   * ("None", "V4", "V6" or "Both"), and `ipv4_via_nat64` whether IPv4 goes through NAT64
+   * (bingle_rust #601). */
+  getNatType(): Promise<{
+    nat_type: string;
+    nat_type_v6: string;
+    ip_family_in_use: string;
+    ipv4_via_nat64: boolean;
+  }>;
   /** Generate a keypair and make it current. With the Keychain store, a different key the user
    * syncs through iCloud Keychain isn't replaced, as that removes the account from every device on
    * their Apple Account: the call rejects with a message naming SyncedKeyWouldBeReplaced and the

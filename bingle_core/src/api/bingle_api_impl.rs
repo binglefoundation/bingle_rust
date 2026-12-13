@@ -1013,11 +1013,13 @@ impl BingleApi for BingleApiImpl {
         // Notify listeners that we are no longer listening
         let on_listening = self.on_listening.lock().expect("on_listening lock").clone();
         if let Some(cb) = on_listening {
-            cb(
-                false,
-                crate::engine::NatType::Unknown,
-                crate::engine::NatTypeV6::Unknown,
-            );
+            cb(&crate::api::bingle_api::ListeningReport {
+                listening: false,
+                nat_type: crate::engine::NatType::Unknown,
+                nat_type_v6: crate::engine::NatTypeV6::Unknown,
+                ip_family_in_use: crate::engine::IpFamilyInUse::None,
+                ipv4_via_nat64: false,
+            });
         }
         // Remove our advert from the DDB before the transport goes down, so peers stop resolving a
         // stopped node (#279). A relay does not sign off: its membership of the relay set follows
@@ -1992,11 +1994,10 @@ impl crate::api::bingle_api::BingleApiInternal for BingleApiImpl {
             listening,
             nat_type
         );
-        self.engine.note_listening(listening);
-        let nat_type_v6 = self.engine.nat_type_v6();
+        let report = self.engine.listening_report(listening, nat_type);
         let on_listening = self.on_listening.lock().expect("on_listening lock").clone();
         if let Some(cb) = on_listening {
-            cb(listening, nat_type, nat_type_v6);
+            cb(&report);
         }
     }
     fn turn_handle_called(&self, source: SocketAddr, dest: SocketAddr, channel: u16) {

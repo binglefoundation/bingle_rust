@@ -213,10 +213,14 @@ export interface KeypairStatusResponse {
 }
 
 /** The IPv4 NAT type in `nat_type` (values unchanged) and the IPv6 reachability in `nat_type_v6`,
- * classified independently (bingle_rust #498). Combining them into one indicator is the app's job. */
+ * classified independently (bingle_rust #498). Combining them into one indicator is the app's job.
+ * `ip_family_in_use` and `ipv4_via_nat64` say which family carries traffic now (bingle_rust #601). */
 export interface NatTypeResponse {
   nat_type: NatType;
   nat_type_v6: NatTypeV6;
+  ip_family_in_use: IpFamilyInUse;
+  /** True while IPv4 traffic to the home relay goes through NAT64. */
+  ipv4_via_nat64: boolean;
 }
 
 export interface BingleJsiConfig {
@@ -351,6 +355,17 @@ export enum NatTypeV6 {
   Open = "Open",
 }
 
+/** The IP families the node can be reached over now (bingle_rust #601): the family of its relay
+ * registration, from the last successful exchange with the relay, plus each family it publishes
+ * as open (IPv4 `FullCone`, IPv6 `Open`). */
+export enum IpFamilyInUse {
+  /** Not reachable: not listening, or the home relay isn't answering and no family is open. */
+  None = "None",
+  V4 = "V4",
+  V6 = "V6",
+  Both = "Both",
+}
+
 // ── Callback interface ───────────────────────────────────────────────
 
 export interface MessageCallback {
@@ -364,8 +379,16 @@ export interface LogCallback {
 export interface ListeningCallback {
   /** `natType` is the IPv4 NAT type ("Unknown" while not listening); `natTypeV6` the IPv6
    * reachability (a `NatTypeV6` value). An IPv6-only change is reported with `listening`
-   * unchanged (bingle_rust #498). */
-  onListening(listening: boolean, natType: string, natTypeV6: string): void;
+   * unchanged (bingle_rust #498). `ipFamilyInUse` is an `IpFamilyInUse` value, and
+   * `ipv4ViaNat64` whether IPv4 goes through NAT64; a change of either is reported with
+   * `listening` unchanged (bingle_rust #601). */
+  onListening(
+    listening: boolean,
+    natType: string,
+    natTypeV6: string,
+    ipFamilyInUse: string,
+    ipv4ViaNat64: boolean,
+  ): void;
 }
 
 /** How far a store-and-forward Mailbox check has got (bingle_rust #447). */
@@ -532,7 +555,8 @@ export interface BingleJsiApi {
   // Events (emitted by the native bridge)
   // onMessage: { sender_id: string; sender_handle: string; message: BingleMessage }
   // onLog: { timestamp: number; level: string; message: string }
-  // onListening: { listening: boolean; nat_type: string; nat_type_v6: string }
+  // onListening: { listening: boolean; nat_type: string; nat_type_v6: string;
+  //   ip_family_in_use: string; ipv4_via_nat64: boolean }
   // onMailboxChecked: { read: number }
   // onMailboxProgress: { stage: MailboxCheckStage; read: number; retry_in_secs?: number }
 

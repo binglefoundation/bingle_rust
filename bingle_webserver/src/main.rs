@@ -175,9 +175,10 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
         let nat_type_for_closure = nat_type.clone();
         api.access(|api_mut| {
             let on_listening: Arc<bingle_core::api::bingle_api::OnListeningHandler> = Arc::new(
-                move |listening: bool, nt: bingle_core::engine::NatType, _nat6| {
+                move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                    let listening = report.listening;
                     let type_str = if listening {
-                        format!("{:?}", nt)
+                        format!("{:?}", report.nat_type)
                     } else {
                         "Unknown".to_string()
                     };

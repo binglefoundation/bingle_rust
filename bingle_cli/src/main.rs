@@ -537,8 +537,8 @@ fn cmd_run(mut args: Vec<String>) {
             if let Some(path) = sentinel_file.clone() {
                 let p = path.clone();
                 let on_listening: Arc<OnListeningHandler> = Arc::new(
-                    move |listening: bool, _nat_type: bingle_core::engine::NatType, _nat6| {
-                        if listening {
+                    move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                        if report.listening {
                             match fs::OpenOptions::new()
                                 .create(true)
                                 .write(true)
@@ -970,8 +970,9 @@ fn run_chat_session(
             });
             api_mut.set_on_connect(Some(on_connect));
 
-            let on_listening: Arc<OnListeningHandler> =
-                Arc::new(move |listening, _nat_type, _nat6| {
+            let on_listening: Arc<OnListeningHandler> = Arc::new(
+                move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                    let listening = report.listening;
                     tracing::debug!("chat: listening={}", listening);
                     let was = listening_now_cb.swap(listening, std::sync::atomic::Ordering::SeqCst);
                     // Say when the connection drops or comes back, so a queued message is explained
@@ -991,7 +992,8 @@ fn run_chat_session(
                         *ready = true;
                         listening_gate_cb.1.notify_all();
                     }
-                });
+                },
+            );
             api_mut.set_on_listening(Some(on_listening));
         });
     }
@@ -1258,8 +1260,9 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
             api_mut.set_on_message(Some(on_message));
 
             // Log only changes, so a reconnect is visible in the log without repeating every call.
-            let on_listening: Arc<OnListeningHandler> =
-                Arc::new(move |listening, _nat_type, _nat6| {
+            let on_listening: Arc<OnListeningHandler> = Arc::new(
+                move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                    let listening = report.listening;
                     if listening_now.swap(listening, Ordering::SeqCst) == listening {
                         return;
                     }
@@ -1271,7 +1274,8 @@ fn run_logclient_session(client: LogClient, poll_interval: Option<Duration>) {
                     } else {
                         warn!("logclient: connection lost; reconnecting");
                     }
-                });
+                },
+            );
             api_mut.set_on_listening(Some(on_listening));
         });
     }

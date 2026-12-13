@@ -1104,7 +1104,14 @@ struct RecordingListeningCallback {
 }
 
 impl ListeningCallback for RecordingListeningCallback {
-    fn on_listening(&self, listening: bool, nat_type: String, nat_type_v6: String) {
+    fn on_listening(
+        &self,
+        listening: bool,
+        nat_type: String,
+        nat_type_v6: String,
+        _ip_family_in_use: String,
+        _ipv4_via_nat64: bool,
+    ) {
         let mut guard = self.events.lock().unwrap();
         guard.push((listening, nat_type, nat_type_v6));
     }

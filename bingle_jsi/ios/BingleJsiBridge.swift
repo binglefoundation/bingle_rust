@@ -310,6 +310,8 @@ class BingleJsiBridge: RCTEventEmitter {
                 resolve([
                     "nat_type": self.natTypeToString(resp.natType),
                     "nat_type_v6": self.natTypeV6ToString(resp.natTypeV6),
+                    "ip_family_in_use": self.ipFamilyInUseToString(resp.ipFamilyInUse),
+                    "ipv4_via_nat64": resp.ipv4ViaNat64,
                 ])
             } catch {
                 self.rejectBingle(error, reject)
@@ -1416,6 +1418,16 @@ class BingleJsiBridge: RCTEventEmitter {
         }
     }
 
+    /// The IP families the node can be reached over now (bingle_rust #601).
+    private func ipFamilyInUseToString(_ family: IpFamilyInUse) -> String {
+        switch family {
+        case IpFamilyInUse.none: return "None"
+        case IpFamilyInUse.v4: return "V4"
+        case IpFamilyInUse.v6: return "V6"
+        case IpFamilyInUse.both: return "Both"
+        }
+    }
+
     /// The dictionary `keypairStatus` and `inspectPassphrase` resolve with (KeypairStatusResponse in
     /// ts/NativeBingleJsi.ts).
     private func keypairStatusToDict(_ status: KeypairStatusResponse) -> [String: Any] {
@@ -1568,7 +1580,8 @@ class MessageCallbackBridge: MessageCallback {
 /// Bridges uniffi's ListeningCallback to RCTEventEmitter events.
 ///
 /// Each `onListening` invocation sends an "onListening" event with listening
-/// state, the IPv4 NAT type and the IPv6 reachability (bingle_rust #498) to the
+/// state, the IPv4 NAT type, the IPv6 reachability (bingle_rust #498), the IP
+/// families in use and whether IPv4 goes through NAT64 (bingle_rust #601) to the
 /// JS layer via React Native's event emitter infrastructure.
 class ListeningCallbackBridge: ListeningCallback {
     private weak var emitter: RCTEventEmitter?
@@ -1577,11 +1590,13 @@ class ListeningCallbackBridge: ListeningCallback {
         self.emitter = emitter
     }
 
-    func onListening(listening: Bool, natType: String, natTypeV6: String) {
+    func onListening(listening: Bool, natType: String, natTypeV6: String, ipFamilyInUse: String, ipv4ViaNat64: Bool) {
         emitter?.sendEvent(withName: "onListening", body: [
             "listening": listening,
             "nat_type": natType,
             "nat_type_v6": natTypeV6,
+            "ip_family_in_use": ipFamilyInUse,
+            "ipv4_via_nat64": ipv4ViaNat64,
         ])
     }
 }
