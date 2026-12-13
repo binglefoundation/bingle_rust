@@ -38,9 +38,12 @@ type AppLog = Arc<Mutex<Vec<(bool, NatType)>>>;
 fn record_app_reports(eng: &Engine) -> AppLog {
     let log: AppLog = Arc::new(Mutex::new(Vec::new()));
     let sink = log.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, nat, _nat6| {
-        sink.lock().unwrap().push((listening, nat));
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let (listening, nat) = (r.listening, r.nat_type);
+            sink.lock().unwrap().push((listening, nat));
+        },
+    )));
     log
 }
 

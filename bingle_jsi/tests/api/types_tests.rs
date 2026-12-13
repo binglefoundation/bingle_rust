@@ -289,9 +289,15 @@ fn nat_type_response_construction() {
     let resp = NatTypeResponse {
         nat_type: NatType::FullCone,
         nat_type_v6: NatTypeV6::Open,
+        ip_family_in_use: bingle_jsi::api::types::IpFamilyInUse::Both,
+        ipv4_via_nat64: false,
     };
     assert_eq!(resp.nat_type, NatType::FullCone);
     assert_eq!(resp.nat_type_v6, NatTypeV6::Open);
+    assert_eq!(
+        resp.ip_family_in_use,
+        bingle_jsi::api::types::IpFamilyInUse::Both
+    );
 }
 
 /// The IPv4 `nat_type` keeps exactly its released values (issue #498): existing app builds parse

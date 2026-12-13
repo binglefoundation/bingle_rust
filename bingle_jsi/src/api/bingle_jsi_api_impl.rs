@@ -14,10 +14,10 @@ use crate::api::debounce::{Debounce, DebounceCall, NETWORK_CHANGE_DEBOUNCE};
 use crate::api::error::BingleJsiError;
 use crate::api::types::{
     BingleJsiConfig, BingleMessage, Contact, ContactSource, DeliveryRoute, FailureKind,
-    HandleLookupMatch, HandleLookupPartialResult, InetSocketAddress, KeyStorageBackend,
-    KeyStorageStatus, Keypair, KeypairStatus, KeypairStatusResponse, MailboxCheckStage, Message,
-    MessagingSettings, NatType, NatTypeResponse, NatTypeV6, NetworkSourceKey,
-    NotifyRegisterRequest, StateFileStatus, VersionInfo,
+    HandleLookupMatch, HandleLookupPartialResult, InetSocketAddress, IpFamilyInUse,
+    KeyStorageBackend, KeyStorageStatus, Keypair, KeypairStatus, KeypairStatusResponse,
+    MailboxCheckStage, Message, MessagingSettings, NatType, NatTypeResponse, NatTypeV6,
+    NetworkSourceKey, NotifyRegisterRequest, StateFileStatus, VersionInfo,
 };
 use algo_ops::error::AlgoErrorKind;
 use bingle_core::api::bingle_api::{
@@ -64,6 +64,10 @@ pub struct BingleJsiApiImpl {
     listening_callback: Arc<Mutex<Option<Box<dyn ListeningCallback>>>>,
     push_registration_callback: Arc<Mutex<Option<Box<dyn PushRegistrationCallback>>>>,
     listening: Arc<AtomicBool>,
+    /// The families the node can be reached over, as last reported (issue #601), as its JSI name.
+    ip_family_in_use: Arc<Mutex<String>>,
+    /// Whether IPv4 traffic to the home relay goes through NAT64, as last reported (issue #601).
+    ipv4_via_nat64: Arc<AtomicBool>,
     processing_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
     started: Arc<Mutex<bool>>,
     opts: Arc<Mutex<StartOptions>>,
@@ -1076,6 +1080,85 @@ fn parse_nat_type_v6(nat: &str) -> NatTypeV6 {
     }
 }
 
+/// Parse a family-in-use name (`IpFamilyInUse::as_str`) into an IpFamilyInUse enum.
+fn parse_ip_family_in_use(family: &str) -> IpFamilyInUse {
+    match family {
+        "V4" => IpFamilyInUse::V4,
+        "V6" => IpFamilyInUse::V6,
+        "Both" => IpFamilyInUse::Both,
+        _ => IpFamilyInUse::None,
+    }
+}
+
+/// The JSI's copies of what the engine last reported with the listening state, read by
+/// `get_nat_type`, `network_available` and the senders.
+#[derive(Clone)]
+struct ListeningMirrors {
+    listening: Arc<AtomicBool>,
+    nat_type: Arc<Mutex<String>>,
+    nat_type_v6: Arc<Mutex<String>>,
+    ip_family_in_use: Arc<Mutex<String>>,
+    ipv4_via_nat64: Arc<AtomicBool>,
+}
+
+impl ListeningMirrors {
+    fn new() -> ListeningMirrors {
+        ListeningMirrors {
+            listening: Arc::new(AtomicBool::new(false)),
+            nat_type: Arc::new(Mutex::new("Unknown".to_string())),
+            nat_type_v6: Arc::new(Mutex::new("Unknown".to_string())),
+            ip_family_in_use: Arc::new(Mutex::new("None".to_string())),
+            ipv4_via_nat64: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn record(&self, told: &HostListeningReport) {
+        self.listening.store(told.listening, Ordering::SeqCst);
+        if let Ok(mut g) = self.nat_type.lock() {
+            *g = told.nat_type.clone();
+        }
+        if let Ok(mut g) = self.nat_type_v6.lock() {
+            *g = told.nat_type_v6.clone();
+        }
+        if let Ok(mut g) = self.ip_family_in_use.lock() {
+            *g = told.ip_family_in_use.clone();
+        }
+        self.ipv4_via_nat64
+            .store(told.ipv4_via_nat64, Ordering::SeqCst);
+    }
+}
+
+/// A listening report as the host sees it: names rather than engine types, and the NAT states
+/// "Unknown" while not listening.
+#[derive(Clone, PartialEq)]
+struct HostListeningReport {
+    listening: bool,
+    nat_type: String,
+    nat_type_v6: String,
+    ip_family_in_use: String,
+    ipv4_via_nat64: bool,
+}
+
+impl HostListeningReport {
+    fn of(report: &bingle_core::api::bingle_api::ListeningReport) -> HostListeningReport {
+        let (nat_type, nat_type_v6) = if report.listening {
+            (
+                format!("{:?}", report.nat_type),
+                report.nat_type_v6.as_str().to_string(),
+            )
+        } else {
+            ("Unknown".to_string(), "Unknown".to_string())
+        };
+        HostListeningReport {
+            listening: report.listening,
+            nat_type,
+            nat_type_v6,
+            ip_family_in_use: report.ip_family_in_use.as_str().to_string(),
+            ipv4_via_nat64: report.ipv4_via_nat64,
+        }
+    }
+}
+
 fn bingle_error_to_jsi(e: BingleError) -> BingleJsiError {
     match e {
         BingleError::Algo(ae) if ae.kind == AlgoErrorKind::HostUnreachable => {
@@ -1277,8 +1360,9 @@ impl BingleJsiApiImpl {
 
         let api = BingleApiImpl::new(&opts);
         let messages: Arc<Mutex<Vec<JsonValue>>> = Arc::new(Mutex::new(Vec::new()));
-        let nat_type: Arc<Mutex<String>> = Arc::new(Mutex::new("Unknown".to_string()));
-        let nat_type_v6: Arc<Mutex<String>> = Arc::new(Mutex::new("Unknown".to_string()));
+        let mirrors = ListeningMirrors::new();
+        let nat_type = mirrors.nat_type.clone();
+        let nat_type_v6 = mirrors.nat_type_v6.clone();
 
         // Initialize local API if --local was provided
         let mut local_api: Option<Arc<Mutex<Box<dyn BingleLocalApi>>>> = None;
@@ -1347,7 +1431,7 @@ impl BingleJsiApiImpl {
         let message_callback: Arc<Mutex<Option<Box<dyn MessageCallback>>>> =
             Arc::new(Mutex::new(None));
 
-        let listening = Arc::new(AtomicBool::new(false));
+        let listening = mirrors.listening.clone();
         let processing_thread = Arc::new(Mutex::new(None));
         let started = Arc::new(Mutex::new(false));
         let opts_mutex = Arc::new(Mutex::new(opts.clone()));
@@ -1371,6 +1455,8 @@ impl BingleJsiApiImpl {
             listening_callback: listening_callback.clone(),
             push_registration_callback: Arc::new(Mutex::new(None)),
             listening: listening.clone(),
+            ip_family_in_use: mirrors.ip_family_in_use.clone(),
+            ipv4_via_nat64: mirrors.ipv4_via_nat64.clone(),
             processing_thread: processing_thread.clone(),
             started: started.clone(),
             opts: opts_mutex,
@@ -1393,12 +1479,7 @@ impl BingleJsiApiImpl {
 
         // Setup on-listening handler to update nat_type and invoke user callback
         {
-            let on_listening = Self::listening_handler(
-                nat_type.clone(),
-                nat_type_v6.clone(),
-                listening.clone(),
-                listening_callback.clone(),
-            );
+            let on_listening = Self::listening_handler(mirrors.clone(), listening_callback.clone());
             api.access(|api_mut| api_mut.set_on_listening(Some(on_listening)));
         }
 
@@ -1502,58 +1583,51 @@ impl BingleJsiApiImpl {
         Ok(api_instance)
     }
 
-    /// The engine's on-listening handler: records the listening flag and both NAT states, then
-    /// tells the host. Both states read "Unknown" while not listening: the IPv4 state as before,
-    /// and the IPv6 state because it can't be final until the IPv6 triangle test, which needs a
-    /// relay (issue #498). The host is told only when what it would see changes, so a repeated
-    /// notification, or an IPv6 change while not listening, raises no event.
+    /// The engine's on-listening handler: records the listening flag, both NAT states, the family
+    /// in use and whether IPv4 goes through NAT64 (issue #601), then tells the host. Both NAT
+    /// states read "Unknown" while not listening: the IPv4 state as before, and the IPv6 state
+    /// because it can't be final until the IPv6 triangle test, which needs a relay (issue #498).
+    /// The host is told only when what it would see changes, so a repeated notification, or an
+    /// IPv6 change while not listening, raises no event.
     fn listening_handler(
-        nat_type: Arc<Mutex<String>>,
-        nat_type_v6: Arc<Mutex<String>>,
-        listening: Arc<AtomicBool>,
+        mirrors: ListeningMirrors,
         listening_callback: Arc<Mutex<Option<Box<dyn ListeningCallback>>>>,
     ) -> Arc<bingle_core::api::bingle_api::OnListeningHandler> {
-        // The (listening, nat_type, nat_type_v6) last passed to the host; None before the first.
-        let last_told: Mutex<Option<(bool, String, String)>> = Mutex::new(None);
+        // What was last passed to the host; None before the first.
+        let last_told: Mutex<Option<HostListeningReport>> = Mutex::new(None);
         Arc::new(
-            move |listening_val: bool,
-                  nt: bingle_core::engine::NatType,
-                  nt6: bingle_core::engine::NatTypeV6| {
-                let (type_str, type_v6_str) = if listening_val {
-                    (format!("{:?}", nt), nt6.as_str().to_string())
-                } else {
-                    ("Unknown".to_string(), "Unknown".to_string())
-                };
-                listening.store(listening_val, Ordering::SeqCst);
-                if let Ok(mut guard) = nat_type.lock() {
-                    *guard = type_str.clone();
-                }
-                if let Ok(mut guard) = nat_type_v6.lock() {
-                    *guard = type_v6_str.clone();
-                }
-                let report = (listening_val, type_str, type_v6_str);
+            move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                let told = HostListeningReport::of(report);
+                mirrors.record(&told);
                 match last_told.lock() {
                     Ok(mut last) => {
-                        if last.as_ref() == Some(&report) {
+                        if last.as_ref() == Some(&told) {
                             return;
                         }
-                        *last = Some(report.clone());
+                        *last = Some(told.clone());
                     }
                     Err(_) => {
                         tracing::error!("on_listening: last-told lock poisoned; reporting anyway");
                     }
                 }
-                let (listening_val, type_str, type_v6_str) = report;
                 tracing::info!(
-                    "on_listening: listening={} nat_type={} nat_type_v6={}",
-                    listening_val,
-                    type_str,
-                    type_v6_str
+                    "on_listening: listening={} nat_type={} nat_type_v6={} ip_family_in_use={} ipv4_via_nat64={}",
+                    told.listening,
+                    told.nat_type,
+                    told.nat_type_v6,
+                    told.ip_family_in_use,
+                    told.ipv4_via_nat64
                 );
                 if let Ok(guard) = listening_callback.lock()
                     && let Some(ref callback) = *guard
                 {
-                    callback.on_listening(listening_val, type_str, type_v6_str);
+                    callback.on_listening(
+                        told.listening,
+                        told.nat_type,
+                        told.nat_type_v6,
+                        told.ip_family_in_use,
+                        told.ipv4_via_nat64,
+                    );
                 }
             },
         )
@@ -1950,9 +2024,10 @@ impl BingleJsiApiImpl {
         global_blocklist: Option<Arc<GlobalBlocklist>>,
     ) -> Arc<Self> {
         let messages: Arc<Mutex<Vec<JsonValue>>> = Arc::new(Mutex::new(Vec::new()));
-        let nat_type: Arc<Mutex<String>> = Arc::new(Mutex::new("Unknown".to_string()));
-        let nat_type_v6: Arc<Mutex<String>> = Arc::new(Mutex::new("Unknown".to_string()));
-        let listening = Arc::new(AtomicBool::new(false));
+        let mirrors = ListeningMirrors::new();
+        let nat_type = mirrors.nat_type.clone();
+        let nat_type_v6 = mirrors.nat_type_v6.clone();
+        let listening = mirrors.listening.clone();
         let listening_callback: Arc<Mutex<Option<Box<dyn ListeningCallback>>>> =
             Arc::new(Mutex::new(None));
         let started = Arc::new(Mutex::new(false));
@@ -1960,12 +2035,7 @@ impl BingleJsiApiImpl {
         opts_obj.dangerous_debug = true;
         let opts = Arc::new(Mutex::new(opts_obj));
 
-        let on_listening = Self::listening_handler(
-            nat_type.clone(),
-            nat_type_v6.clone(),
-            listening.clone(),
-            listening_callback.clone(),
-        );
+        let on_listening = Self::listening_handler(mirrors.clone(), listening_callback.clone());
         api.access(|api_mut| api_mut.set_on_listening(Some(on_listening)));
 
         Arc::new(Self {
@@ -1979,6 +2049,8 @@ impl BingleJsiApiImpl {
             listening_callback,
             push_registration_callback: Arc::new(Mutex::new(None)),
             listening,
+            ip_family_in_use: mirrors.ip_family_in_use.clone(),
+            ipv4_via_nat64: mirrors.ipv4_via_nat64.clone(),
             processing_thread: Arc::new(Mutex::new(None)),
             started,
             opts,
@@ -2245,9 +2317,20 @@ impl BingleJsiApi for BingleJsiApiImpl {
             .map_err(|_| BingleJsiError::InternalError {
                 reason: "IPv6 NAT type lock poisoned".to_string(),
             })?;
+        let nat_type_v6 = parse_nat_type_v6(&guard_v6);
+        drop(guard_v6);
+        let ip_family_in_use = self
+            .ip_family_in_use
+            .lock()
+            .map(|g| parse_ip_family_in_use(&g))
+            .map_err(|_| BingleJsiError::InternalError {
+                reason: "family-in-use lock poisoned".to_string(),
+            })?;
         Ok(NatTypeResponse {
             nat_type,
-            nat_type_v6: parse_nat_type_v6(&guard_v6),
+            nat_type_v6,
+            ip_family_in_use,
+            ipv4_via_nat64: self.ipv4_via_nat64.load(Ordering::SeqCst),
         })
     }
 

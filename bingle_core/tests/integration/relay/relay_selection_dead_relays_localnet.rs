@@ -205,11 +205,13 @@ pub fn client_reaches_live_relay_past_two_dead_ones() {
     let client = BingleApiImpl::new(&opts);
     let listening = Arc::new(AtomicBool::new(false));
     let flag = listening.clone();
-    let handler: Arc<OnListeningHandler> = Arc::new(move |is_listening, _nat, _nat6| {
-        if is_listening {
-            flag.store(true, Ordering::SeqCst);
-        }
-    });
+    let handler: Arc<OnListeningHandler> =
+        Arc::new(move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let is_listening = r.listening;
+            if is_listening {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
     client.access_unsafe_for_tests(|c: &mut BingleApiImpl| c.set_on_listening(Some(handler)));
 
     let started = Instant::now();

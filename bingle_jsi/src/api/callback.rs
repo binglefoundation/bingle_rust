@@ -62,7 +62,17 @@ pub trait ListeningCallback: Send + Sync {
     /// - nat_type_v6: the IPv6 reachability as a string
     ///   ("Unknown", "None", "NoConnection", "OpenFirewalled", "Open"), classified independently of
     ///   IPv4 (issue #498). An IPv6-only change is reported with `listening` unchanged.
-    fn on_listening(&self, listening: bool, nat_type: String, nat_type_v6: String);
+    /// - ip_family_in_use: the families the node can be reached over now, as a string
+    ///   ("None", "V4", "V6", "Both"; issue #601). A change is reported with `listening` unchanged.
+    /// - ipv4_via_nat64: true while IPv4 traffic to the home relay goes through NAT64.
+    fn on_listening(
+        &self,
+        listening: bool,
+        nat_type: String,
+        nat_type_v6: String,
+        ip_family_in_use: String,
+        ipv4_via_nat64: bool,
+    );
 }
 
 /// Callback interface for finished Mailbox checks (issue #358).

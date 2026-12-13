@@ -206,9 +206,12 @@ pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) ->
 
     let app: AppLog = Arc::new(Mutex::new(Vec::new()));
     let sink = app.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, nat, _nat6| {
-        sink.lock().unwrap().push((listening, nat));
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let (listening, nat) = (r.listening, r.nat_type);
+            sink.lock().unwrap().push((listening, nat));
+        },
+    )));
 
     Client {
         network,

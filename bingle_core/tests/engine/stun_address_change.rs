@@ -297,11 +297,14 @@ pub fn stun_port_only_change_does_not_reset_or_drop_listening() {
 
     let listening_false = Arc::new(AtomicBool::new(false));
     let flag = listening_false.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat: NatType, _nat6| {
-        if !listening {
-            flag.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if !listening {
+                flag.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     // Committed on a stable IP:port.
     eng.set_last_public_addr4(Some("1.2.3.4:5000".parse().unwrap()));
@@ -345,11 +348,14 @@ pub fn stun_ip_change_debounced_over_polls_then_resets() {
 
     let listening_false = Arc::new(AtomicBool::new(false));
     let flag = listening_false.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat: NatType, _nat6| {
-        if !listening {
-            flag.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if !listening {
+                flag.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     eng.set_last_public_addr4(Some("1.2.3.4:5000".parse().unwrap()));
     let new_ip: SocketAddr = "5.6.7.8:9000".parse().unwrap();
@@ -423,11 +429,14 @@ pub fn stun_same_address_does_not_reset_peers() {
     // This is the "address lost" case which should also reset.
     let listening_false_called = Arc::new(AtomicBool::new(false));
     let flag = listening_false_called.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat: NatType, _nat6| {
-        if !listening {
-            flag.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if !listening {
+                flag.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     eng.test_stun_consistent_process_no_addr();
 
@@ -457,11 +466,14 @@ pub fn stun_address_change_resets_peers_and_calls_on_listening_false() {
     // Track on_listening calls
     let listening_false_called = Arc::new(AtomicBool::new(false));
     let flag = listening_false_called.clone();
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat: NatType, _nat6| {
-        if !listening {
-            flag.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if !listening {
+                flag.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     // Set initial nat type to something other than Unknown to verify it gets reset
     eng.set_nat_type(NatType::FullCone);

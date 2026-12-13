@@ -36,16 +36,43 @@ impl BingleApiInternal for MockBingleApi {
 
 impl MockBingleApi {
     /// Report listening with both the IPv4 and the IPv6 state, as the engine does (issue #498).
+    /// The family in use is the one a real registration would have: IPv4 when IPv4 has a NAT
+    /// type, otherwise IPv6 when IPv6 has a route (#551), plus each open family (issue #601).
     pub fn notify_listening_both(
         &self,
         listening: bool,
         nat_type: bingle_core::engine::NatType,
         nat_type_v6: bingle_core::engine::NatTypeV6,
     ) {
+        use bingle_core::engine::{NatType, NatTypeV6};
+        use bingle_core::stun::AddrFamily;
+        let relay = if !matches!(nat_type, NatType::Unknown | NatType::NoConnection) {
+            Some(AddrFamily::V4)
+        } else if matches!(nat_type_v6, NatTypeV6::OpenFirewalled | NatTypeV6::Open) {
+            Some(AddrFamily::V6)
+        } else {
+            None
+        };
+        self.notify_listening_report(&bingle_core::api::bingle_api::ListeningReport {
+            listening,
+            nat_type,
+            nat_type_v6,
+            ip_family_in_use: bingle_core::engine::family_in_use::family_in_use(
+                listening,
+                relay,
+                nat_type,
+                nat_type_v6,
+            ),
+            ipv4_via_nat64: false,
+        });
+    }
+
+    /// Pass `report` to the listening handler, as the engine would.
+    pub fn notify_listening_report(&self, report: &bingle_core::api::bingle_api::ListeningReport) {
         if let Ok(guard) = self.on_listening.lock()
             && let Some(handler) = guard.as_ref()
         {
-            handler(listening, nat_type, nat_type_v6);
+            handler(report);
         }
     }
 }
@@ -542,14 +569,27 @@ fn shared_sender_does_not_need_the_local_api_lock() {
 /// Records every listening event the host receives.
 struct RecordingListening {
     events: Arc<Mutex<Vec<(bool, String, String)>>>,
+    // The (family in use, IPv4 via NAT64) of each event (issue #601).
+    families: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 impl bingle_jsi::api::callback::ListeningCallback for RecordingListening {
-    fn on_listening(&self, listening: bool, nat_type: String, nat_type_v6: String) {
+    fn on_listening(
+        &self,
+        listening: bool,
+        nat_type: String,
+        nat_type_v6: String,
+        ip_family_in_use: String,
+        ipv4_via_nat64: bool,
+    ) {
         self.events
             .lock()
             .expect("events")
             .push((listening, nat_type, nat_type_v6));
+        self.families
+            .lock()
+            .expect("families")
+            .push((ip_family_in_use, ipv4_via_nat64));
     }
 }
 
@@ -572,6 +612,7 @@ fn listening_reports_ipv4_and_ipv6_states_separately() {
     let events = Arc::new(Mutex::new(Vec::new()));
     jsi.set_listening_callback(Box::new(RecordingListening {
         events: events.clone(),
+        families: Arc::new(Mutex::new(Vec::new())),
     }));
 
     mock_api.notify_listening_both(true, CoreNat::Restricted, CoreV6::Open);
@@ -601,6 +642,73 @@ fn listening_reports_ipv4_and_ipv6_states_separately() {
     );
 }
 
+/// Issue #601: `onListening` and `getNatType()` carry the family in use and whether IPv4 goes
+/// through NAT64, and a change of either alone is reported with `listening` unchanged.
+#[test]
+fn listening_reports_the_family_in_use() {
+    use bingle_core::api::bingle_api::ListeningReport;
+    use bingle_core::engine::{
+        IpFamilyInUse as CoreFamily, NatType as CoreNat, NatTypeV6 as CoreV6,
+    };
+    use bingle_jsi::api::types::IpFamilyInUse;
+
+    let mock_api = mock_api(vec![], 0);
+    let jsi = BingleJsiApiImpl::init_for_tests(mock_api.clone(), None);
+    let families = Arc::new(Mutex::new(Vec::new()));
+    jsi.set_listening_callback(Box::new(RecordingListening {
+        events: Arc::new(Mutex::new(Vec::new())),
+        families: families.clone(),
+    }));
+    let report = |nat_type, nat_type_v6, ip_family_in_use, ipv4_via_nat64| ListeningReport {
+        listening: true,
+        nat_type,
+        nat_type_v6,
+        ip_family_in_use,
+        ipv4_via_nat64,
+    };
+
+    mock_api.notify_listening_report(&report(
+        CoreNat::Symmetric,
+        CoreV6::OpenFirewalled,
+        CoreFamily::V4,
+        true,
+    ));
+    let nat = jsi.get_nat_type().expect("get_nat_type");
+    assert_eq!(nat.ip_family_in_use, IpFamilyInUse::V4);
+    assert!(nat.ipv4_via_nat64);
+
+    // Only the family changes: registered over IPv6 now (#551).
+    mock_api.notify_listening_report(&report(
+        CoreNat::Symmetric,
+        CoreV6::OpenFirewalled,
+        CoreFamily::V6,
+        false,
+    ));
+    let nat = jsi.get_nat_type().expect("get_nat_type");
+    assert_eq!(nat.ip_family_in_use, IpFamilyInUse::V6);
+    assert!(!nat.ipv4_via_nat64);
+
+    mock_api.notify_listening_report(&report(
+        CoreNat::FullCone,
+        CoreV6::Open,
+        CoreFamily::Both,
+        false,
+    ));
+    assert_eq!(
+        jsi.get_nat_type().expect("get_nat_type").ip_family_in_use,
+        IpFamilyInUse::Both
+    );
+
+    assert_eq!(
+        families.lock().expect("families").clone(),
+        vec![
+            ("V4".to_string(), true),
+            ("V6".to_string(), false),
+            ("Both".to_string(), false),
+        ]
+    );
+}
+
 #[test]
 fn listening_tells_the_host_only_when_what_it_sees_changes() {
     use bingle_core::engine::{NatType as CoreNat, NatTypeV6 as CoreV6};
@@ -617,6 +725,7 @@ fn listening_tells_the_host_only_when_what_it_sees_changes() {
     let events = Arc::new(Mutex::new(Vec::new()));
     jsi.set_listening_callback(Box::new(RecordingListening {
         events: events.clone(),
+        families: Arc::new(Mutex::new(Vec::new())),
     }));
 
     // Before the first registration, IPv6 changes are masked, so only the first event is raised.

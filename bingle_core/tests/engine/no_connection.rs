@@ -38,13 +38,16 @@ fn test_stun_blocked_calls_on_listening_false() {
     let flag_true = called_with_true.clone();
 
     let eng = Engine::new(&options, crate::util::mock_bingle_api::mock_api_weak());
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat, _nat6| {
-        if listening {
-            flag_true.store(true, Ordering::SeqCst);
-        } else {
-            flag_false.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if listening {
+                flag_true.store(true, Ordering::SeqCst);
+            } else {
+                flag_false.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     eng.test_force_stun_blocked();
 
@@ -94,13 +97,16 @@ fn test_no_relay_target_calls_on_listening_false() {
     let flag_true = called_with_true.clone();
 
     let eng = Engine::new(&options, crate::util::mock_bingle_api::mock_api_weak());
-    eng.set_on_listening_handler(Some(Arc::new(move |listening, _nat, _nat6| {
-        if listening {
-            flag_true.store(true, Ordering::SeqCst);
-        } else {
-            flag_false.store(true, Ordering::SeqCst);
-        }
-    })));
+    eng.set_on_listening_handler(Some(Arc::new(
+        move |r: &bingle_core::api::bingle_api::ListeningReport| {
+            let listening = r.listening;
+            if listening {
+                flag_true.store(true, Ordering::SeqCst);
+            } else {
+                flag_false.store(true, Ordering::SeqCst);
+            }
+        },
+    )));
 
     eng.test_stun_consistent_process_no_addr();
 

@@ -131,7 +131,13 @@ impl RelayKeepAliveSender {
                 };
                 let msg = Message::Relay(RelayMessage::KeepAlive(RelayKeepAlive { app: None }));
                 let nsk = NetworkEndpoint::new_direct(relay_addr);
-                match api.send_message_to_network(&nsk, &relay_id, to_json_value(&msg), None) {
+                let sent = api.send_message_to_network(&nsk, &relay_id, to_json_value(&msg), None);
+                // The family in use follows each exchange with the home relay (issue #601).
+                let ok = sent.is_ok();
+                api.with_engine(&mut |e| {
+                    e.note_relay_exchange(crate::stun::AddrFamily::of(&relay_addr), ok)
+                });
+                match sent {
                     Ok(_) => {
                         consecutive_failures = 0;
                         send_count.fetch_add(1, Ordering::SeqCst);

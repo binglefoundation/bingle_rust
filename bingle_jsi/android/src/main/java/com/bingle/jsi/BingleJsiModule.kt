@@ -265,6 +265,8 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
                 val map = Arguments.createMap()
                 map.putString("nat_type", natTypeToString(resp.natType))
                 map.putString("nat_type_v6", natTypeV6ToString(resp.natTypeV6))
+                map.putString("ip_family_in_use", ipFamilyInUseToString(resp.ipFamilyInUse))
+                map.putBoolean("ipv4_via_nat64", resp.ipv4ViaNat64)
                 promise.resolve(map)
             } catch (e: Exception) {
                 rejectBingle(promise, e)
@@ -1396,6 +1398,14 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
         NatTypeV6.OPEN -> "Open"
     }
 
+    // The IP families the node can be reached over now (bingle_rust #601).
+    private fun ipFamilyInUseToString(family: IpFamilyInUse): String = when (family) {
+        IpFamilyInUse.NONE -> "None"
+        IpFamilyInUse.V4 -> "V4"
+        IpFamilyInUse.V6 -> "V6"
+        IpFamilyInUse.BOTH -> "Both"
+    }
+
     // The map keypairStatus and inspectPassphrase resolve with (KeypairStatusResponse in
     // ts/NativeBingleJsi.ts).
     private fun keypairStatusToMap(status: KeypairStatusResponse): WritableMap {
@@ -1483,15 +1493,24 @@ class MessageCallbackBridge(private val reactContext: ReactApplicationContext) :
  * Bridges uniffi's ListeningCallback to React Native event emitter events.
  *
  * Each [onListening] invocation sends an "onListening" event with listening
- * state, the IPv4 NAT type and the IPv6 reachability (bingle_rust #498) to the
+ * state, the IPv4 NAT type, the IPv6 reachability (bingle_rust #498), the IP
+ * families in use and whether IPv4 goes through NAT64 (bingle_rust #601) to the
  * JS layer via React Native's event emitter infrastructure.
  */
 class ListeningCallbackBridge(private val reactContext: ReactApplicationContext) : ListeningCallback {
-    override fun onListening(listening: Boolean, natType: String, natTypeV6: String) {
+    override fun onListening(
+        listening: Boolean,
+        natType: String,
+        natTypeV6: String,
+        ipFamilyInUse: String,
+        ipv4ViaNat64: Boolean,
+    ) {
         val body = Arguments.createMap()
         body.putBoolean("listening", listening)
         body.putString("nat_type", natType)
         body.putString("nat_type_v6", natTypeV6)
+        body.putString("ip_family_in_use", ipFamilyInUse)
+        body.putBoolean("ipv4_via_nat64", ipv4ViaNat64)
 
         reactContext
             .getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
