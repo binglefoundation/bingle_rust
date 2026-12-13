@@ -176,8 +176,9 @@ impl Engine {
     /// IPv4 stopped answering while IPv6 answers: register over IPv6 without telling the app it
     /// stopped listening. The IPv4 state is cleared as a reset would, so an IPv4 answer later
     /// re-identifies as usual. Tries the home relay at its IPv6 endpoint first, then any relay
-    /// with one. If none accepts, the engine resets, and a scheduled check retries. Returns
-    /// whether it registered.
+    /// with one. If none accepts, the engine and the STUN finder reset, and a scheduled check or
+    /// the next STUN answers retry. Returns whether it registered. Runs off the STUN callback
+    /// path.
     pub fn move_registration_to_ipv6(&self) -> bool {
         tracing::info!(
             "[Engine] no IPv4 STUN answers but IPv6 answers; moving registration to IPv6"
@@ -217,6 +218,11 @@ impl Engine {
         }
         tracing::warn!("[Engine] no relay accepted the registration over IPv6; resetting");
         self.reset_to_stun_identify();
+        // The finder may still hold settled states from before the outage (it gives up on its
+        // servers only after its silence timeout). Reset it too, so the next answers, even ones
+        // matching those states, reach the engine and start registration again (issue #657).
+        // This runs off the STUN callback path, so the finder isn't locked here.
+        self.reset_stun_finder();
         self.maybe_schedule_ipv6_registration();
         false
     }

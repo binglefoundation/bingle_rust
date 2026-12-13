@@ -2955,13 +2955,7 @@ impl Engine {
                 self.set_nat_type(NatType::NoConnection);
                 self.set_state_field(EngineState::StunIdentify);
                 self.notify_listening(false);
-                // Reset the STUN finder state to None so that future STUN responses can
-                // re-trigger the state change handler and retry relay discovery.
-                if let Some(stun_arc) = self.stun.lock().unwrap().clone()
-                    && let Ok(mut stun_finder) = stun_arc.lock()
-                {
-                    stun_finder.reset_state();
-                }
+                self.reset_stun_finder();
                 return;
             }
             *self.relay_finder.lock().unwrap() = Some(finder);
@@ -3014,13 +3008,23 @@ impl Engine {
             self.set_nat_type(NatType::NoConnection);
             self.set_state_field(EngineState::StunIdentify);
             self.notify_listening(false);
-            // Reset the STUN finder state to None so that future STUN responses can
-            // re-trigger the state change handler and retry relay discovery.
-            if let Some(stun_arc) = self.stun.lock().unwrap().clone()
-                && let Ok(mut finder) = stun_arc.lock()
-            {
-                finder.reset_state();
-            }
+            self.reset_stun_finder();
+        }
+    }
+
+    /// Reset the STUN finder's state to None, so its next answers are reported as state changes
+    /// and the engine, back in StunIdentify, identifies and registers again. Without it, answers
+    /// that match what the finder already holds change nothing, and the engine waits for ever
+    /// (issue #657).
+    ///
+    /// Never call it from the finder's state-change handler: the finder is locked while the
+    /// handler runs.
+    pub(crate) fn reset_stun_finder(&self) {
+        let finder = self.stun.lock().ok().and_then(|g| g.clone());
+        if let Some(stun_arc) = finder
+            && let Ok(mut finder) = stun_arc.lock()
+        {
+            finder.reset_state();
         }
     }
 
