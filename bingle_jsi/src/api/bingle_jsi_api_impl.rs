@@ -793,8 +793,8 @@ impl BingleJsiApiImpl {
         if guard.is_some() {
             return true;
         }
-        // The transport can deliver only when listening with a route over either family: the same
-        // gate as the legacy loop and network_available() (issue #656).
+        // The transport can deliver only when listening with a family in use (#601): the same gate
+        // as the legacy loop and network_available() (issue #656).
         let gate = self.transport_gate();
         let ready = Arc::new(move || gate.is_open());
         let delivery: Arc<dyn MessageDelivery> = Arc::new(self.api.clone());
@@ -1182,13 +1182,10 @@ fn bingle_error_to_jsi(e: BingleError) -> BingleJsiError {
 }
 
 impl BingleJsiApiImpl {
-    /// The send gate over this JSI's listening mirrors (issue #656).
+    /// The send gate over this JSI's listening mirrors (issue #656): open while listening with a
+    /// family in use (issue #601).
     fn transport_gate(&self) -> TransportGate {
-        TransportGate::new(
-            self.listening.clone(),
-            self.nat_type.clone(),
-            self.nat_type_v6.clone(),
-        )
+        TransportGate::new(self.listening.clone(), self.ip_family_in_use.clone())
     }
 
     /// Save the state now and report a failure, unlike [`save_if_configured`]: for a change the
@@ -1661,8 +1658,8 @@ impl BingleJsiApiImpl {
             return;
         };
 
-        // The transport can deliver only when we are listening with a route over either family
-        // (issue #656).
+        // The transport can deliver only when we are listening with a family in use (issues #656,
+        // #601).
         let transport_up = || gate.is_open();
 
         // Scheduler -> worker: the pending message to send. Worker -> scheduler: the outcome
@@ -2918,8 +2915,8 @@ impl BingleJsiApi for BingleJsiApiImpl {
         // (issue #31). Message delivery uses the STUN-discovered endpoint and DTLS relays; handle
         // lookups are served from cache. So a node outage must not mark the network unavailable for
         // messaging — that would wrongly stop queue draining while messages can still be delivered.
-        // We are available when listening with a route over either family, the same gate the
-        // senders use (issue #656).
+        // We are available when listening with a family in use (#601), the same gate the senders
+        // use (issue #656).
         Ok(self.transport_gate().is_open())
     }
 

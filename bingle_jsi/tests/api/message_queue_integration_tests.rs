@@ -567,6 +567,46 @@ fn shared_sender_waits_while_neither_family_has_a_route() {
 }
 
 #[test]
+fn shared_sender_waits_while_the_home_relay_is_not_answering() {
+    // Issue #601: listening, and STUN still says Restricted, but the last exchange with the home
+    // relay failed, so no family is in use. The sender waits, then delivers once it answers.
+    use bingle_core::api::bingle_api::ListeningReport;
+    use bingle_core::engine::{IpFamilyInUse, NatType, NatTypeV6};
+    use bingle_jsi::api::bingle_jsi_api::BingleJsiApi;
+    let local = BingleApiLocalImpl::new(LocalApiConfig::default());
+    let api = mock_api(vec![], 0);
+    let jsi = BingleJsiApiImpl::init_for_tests_with_pending_sender(api.clone(), local.clone());
+    let timestamp = 7007i64;
+    queue_pending(&local, timestamp);
+    let report = |ip_family_in_use| ListeningReport {
+        listening: true,
+        nat_type: NatType::Restricted,
+        nat_type_v6: NatTypeV6::OpenFirewalled,
+        ip_family_in_use,
+        ipv4_via_nat64: false,
+    };
+
+    jsi.start().unwrap();
+    api.notify_listening_report(&report(IpFamilyInUse::None));
+    assert!(!jsi.network_available(false).unwrap());
+    assert!(
+        !wait_for(&local, timestamp, Duration::from_millis(600), |m| m
+            .progress
+            == Some(1.0)),
+        "nothing is sent while the home relay isn't answering"
+    );
+
+    api.notify_listening_report(&report(IpFamilyInUse::V4));
+    assert!(jsi.network_available(false).unwrap());
+    assert!(
+        wait_for(&local, timestamp, Duration::from_secs(5), |m| m.progress
+            == Some(1.0)),
+        "delivered once the home relay answers"
+    );
+    jsi.stop().unwrap();
+}
+
+#[test]
 fn shared_sender_keeps_a_failed_message_pending_then_delivers_it() {
     // First attempt fails transiently: pending with the human-readable reason and typed kind; the
     // retry after RETRY_BACKOFF delivers it and clears both (parity with the legacy loop, #43/#99).
