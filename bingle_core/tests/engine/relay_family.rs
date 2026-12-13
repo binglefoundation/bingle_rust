@@ -64,6 +64,13 @@ impl Network {
             .collect()
     }
 
+    /// Report `addr` as relay `id`'s endpoint in status responses, wherever they are asked for.
+    /// Without it, a relay reports the address it was asked at, so a status asked over IPv6
+    /// would list its IPv6 address, which a real relay never does.
+    pub fn report_relay_v4(&self, id: &str, addr: SocketAddr) {
+        self.relays_v4.lock().unwrap().push((id.to_string(), addr));
+    }
+
     /// Write IPv4 relay messages through `socket` from now on.
     pub fn send_ipv4_through(&self, socket: Arc<bingle_core::dtls::UdpNetworkMux>) {
         if self.ipv4_socket.set(socket).is_err() {
