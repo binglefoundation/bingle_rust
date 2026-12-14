@@ -22,6 +22,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 ///  --reject-legacy-advert-dates
 ///  --ipv6-triangle-test      (the default; kept so existing command lines work)
 ///  --no-ipv6-triangle-test   (turn the IPv6 triangle test off)
+///  --best-ip-family          (register with the relay over the best-ranked IP family, #601)
 ///  --node-file <file>
 ///  --auto-migrate
 /// ```
@@ -54,6 +55,7 @@ where
     let mut ip_family = crate::api::bingle_api::IpFamily::Auto;
     let mut reject_legacy_advert_dates = false;
     let mut ipv6_triangle_test = true;
+    let mut best_ip_family = false;
     let dangerous_debug = false;
 
     while let Some(arg) = it.next() {
@@ -180,6 +182,9 @@ where
             "--no-ipv6-triangle-test" => {
                 ipv6_triangle_test = false;
             }
+            "--best-ip-family" => {
+                best_ip_family = true;
+            }
             "--debug" => {
                 // Accept a --debug flag. The binary may use this to enable verbose output.
                 // Intentionally no-op here to keep StartOptions stable for existing tests.
@@ -249,6 +254,7 @@ where
         nat64_prefix,
         reject_legacy_advert_dates,
         ipv6_triangle_test,
+        best_ip_family,
     })
 }
 

@@ -70,6 +70,7 @@ pub fn engine_basic_bingle_dtls_layer() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -92,6 +93,7 @@ pub fn engine_basic_bingle_dtls_layer() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
 
     // Start both nodes (bound to OS-assigned loopback ports).

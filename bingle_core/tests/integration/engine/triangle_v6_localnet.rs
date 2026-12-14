@@ -371,6 +371,7 @@ fn start_client(cluster: &Cluster, stun_servers: Vec<SocketAddr>) -> Arc<BingleA
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: true,
+        best_ip_family: false,
     };
     let client = BingleApiImpl::new(&opts);
     client

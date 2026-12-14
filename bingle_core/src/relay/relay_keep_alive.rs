@@ -8,11 +8,36 @@ use crate::api::bingle_api::{BingleApiBothType, NetworkEndpoint};
 use crate::messages::marshal::to_json_value;
 use crate::messages::types::{Message, RelayKeepAlive, RelayMessage};
 
-/// How often a NAT-restricted client refreshes its NAT mapping towards its
-/// registered relay. NAT UDP timeouts are commonly 30s-5min for unused
-/// mappings but relays see traffic on the same 5-tuple, so 10 minutes keeps
-/// the mapping alive without meaningful load.
+/// How often a client refreshes its path to its registered relay when nothing on that path
+/// expires idle flows: the registration family is reachable unsolicited (IPv4 full cone, IPv6
+/// open), so the keep-alive only shows the relay the client is still there.
 pub const RELAY_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(600);
+
+/// How often a client refreshes its path to its registered relay when a NAT or a stateful
+/// firewall on it forgets idle flows: IPv4 behind a NAT (cone or symmetric) or through NAT64, and
+/// IPv6 behind a firewall that drops unsolicited inbound traffic. Home and carrier NATs and
+/// firewalls drop idle UDP flows within 30 seconds to a few minutes, after which the relay's
+/// forwards to the client are lost (issues #601, #658). 20 seconds stays inside the common
+/// 30-second timeout. The keep-alive pauses while the app is in the background.
+pub const RELAY_KEEP_ALIVE_STATEFUL_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Whether the path to a relay reached over `family` goes through a NAT or firewall that forgets
+/// idle flows, given the node's IPv4 NAT type, whether IPv4 goes through NAT64, and its IPv6
+/// reachability. Only an unsolicited-reachable family (IPv4 `FullCone` not through NAT64, IPv6
+/// `Open`) keeps no state that can expire.
+pub fn path_expires_idle_flows(
+    family: crate::stun::AddrFamily,
+    nat_type: crate::engine::NatType,
+    ipv4_via_nat64: bool,
+    nat_type_v6: crate::engine::NatTypeV6,
+) -> bool {
+    match family {
+        crate::stun::AddrFamily::V4 => {
+            ipv4_via_nat64 || nat_type != crate::engine::NatType::FullCone
+        }
+        crate::stun::AddrFamily::V6 => nat_type_v6 != crate::engine::NatTypeV6::Open,
+    }
+}
 
 /// Base delay before retrying after a *failed* keep-alive send. On failure the loop no longer waits
 /// a full interval (which left inbound dark for up to ~10 minutes after a background/idle resume —
@@ -73,6 +98,11 @@ impl RelayKeepAliveSender {
 
     pub fn relay_addr(&self) -> SocketAddr {
         self.relay_addr
+    }
+
+    /// The time between keep-alives after a successful one.
+    pub fn interval(&self) -> Duration {
+        self.interval
     }
 
     /// Number of keep-alives sent so far (successful sends only).

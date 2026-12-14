@@ -629,6 +629,14 @@ pub struct StartOptions {
     /// test fails or the mapping changes). On by default (#587); relays never run it.
     #[serde(default = "default_ipv6_triangle_test")]
     pub ipv6_triangle_test: bool,
+    /// Register with the relay over the IP family with the best connectivity (issue #601): IPv4
+    /// full cone or IPv6 open first, then native IPv6 behind a firewall, then IPv4 behind a cone
+    /// NAT, then IPv4 behind a symmetric NAT or through NAT64, IPv6 on a tie. The registration
+    /// moves when the ranking changes. `ip_family` `v4` or `v6` pins the family. Off by default
+    /// until it has been verified on TestNet; off, a client registers over IPv4 unless IPv4 never
+    /// answers (#551). Relays and nodes with a static address never rank.
+    #[serde(default)]
+    pub best_ip_family: bool,
 }
 
 /// `StartOptions::ipv6_triangle_test` is on unless turned off (#587).
@@ -660,6 +668,7 @@ impl StartOptions {
             nat64_prefix: None,
             reject_legacy_advert_dates: false,
             ipv6_triangle_test: default_ipv6_triangle_test(),
+            best_ip_family: false,
         }
     }
 }
@@ -670,7 +679,7 @@ impl std::fmt::Display for StartOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {}, ipv6_triangle_test: {} }}",
+            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {}, ipv6_triangle_test: {}, best_ip_family: {} }}",
             self.handle,
             if self.algo_passphrase.is_some() {
                 "<set>"
@@ -695,6 +704,7 @@ impl std::fmt::Display for StartOptions {
             self.nat64_prefix,
             self.reject_legacy_advert_dates,
             self.ipv6_triangle_test,
+            self.best_ip_family,
         )
     }
 }

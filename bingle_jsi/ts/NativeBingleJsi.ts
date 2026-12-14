@@ -296,6 +296,10 @@ export interface BingleJsiConfig {
    * endpoint6 if so. null/omitted defaults to true (#587); false turns the test off.
    * Optional. */
   ipv6_triangle_test?: boolean | null;
+  /** Register with the relay over the IP family with the best connectivity (bingle_rust #601),
+   * and move the registration when the ranking changes. ip_family "v4" or "v6" pins the family.
+   * null/omitted defaults to false until it has been verified on TestNet. Optional. */
+  best_ip_family?: boolean | null;
 }
 
 /**

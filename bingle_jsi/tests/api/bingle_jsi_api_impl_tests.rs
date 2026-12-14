@@ -95,6 +95,7 @@ fn config_with_handle(handle: &str) -> BingleJsiConfig {
         enable_global_block: None,
         ip_family: None,
         ipv6_triangle_test: None,
+        best_ip_family: None,
     }
 }
 
@@ -126,6 +127,7 @@ fn config_with_local(path: &str) -> BingleJsiConfig {
         enable_global_block: None,
         ip_family: None,
         ipv6_triangle_test: None,
+        best_ip_family: None,
     }
 }
 
@@ -157,6 +159,7 @@ fn empty_config() -> BingleJsiConfig {
         enable_global_block: None,
         ip_family: None,
         ipv6_triangle_test: None,
+        best_ip_family: None,
     }
 }
 
@@ -380,6 +383,21 @@ fn ipv6_triangle_test_is_on_unless_the_config_turns_it_off() {
         !api.start_options_for_tests().ipv6_triangle_test,
         "the config key turns the test off"
     );
+}
+
+/// Issue #601: ranking the IP families is off unless the config turns it on.
+#[test]
+fn best_ip_family_is_off_unless_the_config_turns_it_on() {
+    let api = BingleJsiApiImpl::init(config_with_handle("alice")).expect("init");
+    assert!(
+        !api.start_options_for_tests().best_ip_family,
+        "null leaves ranking off"
+    );
+
+    let mut config = config_with_handle("alice");
+    config.best_ip_family = Some(true);
+    let api = BingleJsiApiImpl::init(config).expect("init");
+    assert!(api.start_options_for_tests().best_ip_family);
 }
 
 // ── version test ─────────────────────────────────────────────────────
@@ -961,6 +979,7 @@ fn init_with_optional_fields() {
         enable_global_block: None,
         ip_family: None,
         ipv6_triangle_test: None,
+        best_ip_family: None,
     };
     let api = BingleJsiApiImpl::init(config);
     assert!(

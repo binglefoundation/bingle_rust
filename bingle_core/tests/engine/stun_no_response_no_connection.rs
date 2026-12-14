@@ -351,6 +351,7 @@ pub fn no_stun_responses_sets_no_connection_and_calls_on_listening_false() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
     let null_api = NullApi::new();
     let engine_slot = null_api.engine.clone();

@@ -298,6 +298,7 @@ pub fn start_with_addr_notifies_listening_true() {
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
+        best_ip_family: false,
     };
 
     // Build Engine unbound and inject DTLS + Router with MockApi

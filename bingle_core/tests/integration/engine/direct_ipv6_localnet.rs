@@ -119,6 +119,7 @@ fn start_client(
         nat64_prefix: None,
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: true,
+        best_ip_family: false,
     };
     let api = BingleApiImpl::new(&opts);
     // A `::1` endpoint6 may be published, and a peer's connected to.

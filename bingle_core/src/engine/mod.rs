@@ -18,6 +18,8 @@ use crate::messages::{DefaultPrintingHandler, from_json_str};
 use algo_ops::{AlgoChainConfig, AlgoOps};
 
 mod advert_lifecycle;
+/// Registering with the relay over the family with the best connectivity (issue #601).
+pub mod best_family;
 /// IPv6 reachability classification, beside the IPv4 `NatType` (issue #498).
 pub mod direct_ipv6;
 /// Publishing and withdrawing `endpoint6` in the client's advert (issue #499).
@@ -357,6 +359,8 @@ pub struct Engine {
     listening: std::sync::atomic::AtomicBool,
     // The family of the last successful relay exchange, and what was last reported (issue #601).
     family_in_use_state: family_in_use::FamilyInUseState,
+    // Re-ranking the families for the relay registration (issue #601).
+    best_family_state: best_family::BestFamilyState,
     // Per-connection state tracked at the Engine level (keyed by NetworkEndpointKey)
     connections: Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, ConnectionEntry>>>,
     // Pending responses map and issuer state moved from BingleApiImpl
@@ -405,6 +409,9 @@ pub struct Engine {
     // (Mutex so it can be started/stopped through &self from the API wrappers)
     relay_keep_alive: Mutex<Option<crate::relay::relay_keep_alive::RelayKeepAliveSender>>,
     relay_keep_alive_interval: Mutex<std::time::Duration>,
+    // The keep-alive interval when a NAT or firewall on the path to the relay forgets idle flows
+    // (issues #601, #658).
+    relay_keep_alive_stateful_interval: Mutex<std::time::Duration>,
     // Refusals received from peers that could not authenticate us, latest per peer (issue #313).
     // Shared with the DTLS handler closure, which records them as they arrive.
     peer_refusals: Arc<Mutex<Vec<crate::api::bingle_api::PeerRefusal>>>,
@@ -846,6 +853,7 @@ impl Engine {
             local_addrs: Mutex::new(Arc::new(crate::util::local_addrs::SystemLocalAddrs)),
             listening: std::sync::atomic::AtomicBool::new(false),
             family_in_use_state: family_in_use::FamilyInUseState::default(),
+            best_family_state: best_family::BestFamilyState::default(),
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_responses: Arc::new(Mutex::new(HashMap::new())),
             issuer: std::sync::OnceLock::new(),
@@ -886,6 +894,9 @@ impl Engine {
             relay_keep_alive: Mutex::new(None),
             relay_keep_alive_interval: Mutex::new(
                 crate::relay::relay_keep_alive::RELAY_KEEP_ALIVE_INTERVAL,
+            ),
+            relay_keep_alive_stateful_interval: Mutex::new(
+                crate::relay::relay_keep_alive::RELAY_KEEP_ALIVE_STATEFUL_INTERVAL,
             ),
             peer_refusals: Arc::new(Mutex::new(Vec::new())),
             relay_origin: Arc::new(Self::new_relay_origin(api.clone())),
@@ -3075,7 +3086,13 @@ impl Engine {
     ///
     /// `relay_info_override`: when Some, skips relay discovery and uses the provided relay directly
     /// (used by test helpers to avoid real network relay checks).
-    pub(crate) fn register_with_relay(&self, relay_info_override: Option<RelayInfo>) -> bool {
+    ///
+    /// Registers over the current relay family; [`Engine::register_with_relay`] chooses the
+    /// family first when ranking is on (issue #601).
+    pub(crate) fn register_with_relay_in_family(
+        &self,
+        relay_info_override: Option<RelayInfo>,
+    ) -> bool {
         use crate::relay::relay_finder::RelayInfo;
 
         // Resolve my_id from issuer (strip suffix) or options handle.
@@ -3171,11 +3188,15 @@ impl Engine {
                 relay_info.id()
             );
             api.set_state(EngineState::Registered);
-            // Registered over IPv6 means IPv4 never answered (issue #551). Over IPv4, a symmetric
-            // NAT stays Symmetric through re-registration (issue #600); anything else reached
-            // through a relay is Restricted.
+            // Registered over IPv6 because IPv4 never answered (issue #551), the IPv4 type is
+            // NoConnection; registered over IPv6 because it ranks better (issue #601), IPv4 keeps
+            // its own type. Over IPv4, a symmetric NAT stays Symmetric through re-registration
+            // (issue #600); anything else reached through a relay is Restricted.
             let nat = match self.relay_family() {
-                crate::stun::AddrFamily::V6 => NatType::NoConnection,
+                crate::stun::AddrFamily::V6 => match self.nat_type() {
+                    kept @ (NatType::Restricted | NatType::Symmetric) => kept,
+                    _ => NatType::NoConnection,
+                },
                 crate::stun::AddrFamily::V4 if self.nat_type() == NatType::Symmetric => {
                     NatType::Symmetric
                 }
@@ -3400,11 +3421,18 @@ impl Engine {
         if let Some(mut old) = guard.take() {
             old.stop();
         }
+        let interval = self.relay_keep_alive_interval_for(relay_addr);
+        tracing::info!(
+            "[Engine::start_relay_keep_alive] keep-alive to relay {} ({}) every {:?}",
+            relay_id,
+            relay_addr,
+            interval
+        );
         let mut sender = crate::relay::relay_keep_alive::RelayKeepAliveSender::new(
             self.bingle_api.clone(),
             relay_id,
             relay_addr,
-            *self.relay_keep_alive_interval.lock().unwrap(),
+            interval,
         );
         sender.start();
         *guard = Some(sender);
@@ -4158,10 +4186,50 @@ impl Engine {
         *self.last_registered_relay.lock().unwrap() = Some(relay);
     }
 
-    /// Test helper: override the relay keep-alive interval (short for sender tests,
-    /// long to keep sends from firing during engine lifecycle tests).
+    /// Test helper: override the relay keep-alive interval, for every path (short for sender
+    /// tests, long to keep sends from firing during engine lifecycle tests).
     pub fn test_set_relay_keep_alive_interval(&self, interval: std::time::Duration) {
         *self.relay_keep_alive_interval.lock().unwrap() = interval;
+        *self.relay_keep_alive_stateful_interval.lock().unwrap() = interval;
+    }
+
+    /// Test helper: override the two keep-alive intervals separately: `open` for a path with
+    /// nothing that expires idle flows, `stateful` for one through a NAT or firewall.
+    pub fn test_set_relay_keep_alive_intervals(
+        &self,
+        open: std::time::Duration,
+        stateful: std::time::Duration,
+    ) {
+        *self.relay_keep_alive_interval.lock().unwrap() = open;
+        *self.relay_keep_alive_stateful_interval.lock().unwrap() = stateful;
+    }
+
+    /// The running keep-alive's interval, if one is running.
+    pub fn relay_keep_alive_interval_for_tests(&self) -> Option<std::time::Duration> {
+        self.relay_keep_alive
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.interval()))
+    }
+
+    /// The keep-alive interval for the relay at `relay_addr`: the short one when a NAT or a
+    /// stateful firewall on the path forgets idle flows, on either family (issues #601, #658).
+    fn relay_keep_alive_interval_for(&self, relay_addr: SocketAddr) -> std::time::Duration {
+        let stateful = crate::relay::relay_keep_alive::path_expires_idle_flows(
+            crate::stun::AddrFamily::of(&relay_addr),
+            self.nat_type(),
+            self.nat64().no_ipv4_route(),
+            self.nat_type_v6(),
+        );
+        let interval = if stateful {
+            &self.relay_keep_alive_stateful_interval
+        } else {
+            &self.relay_keep_alive_interval
+        };
+        interval
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(crate::relay::relay_keep_alive::RELAY_KEEP_ALIVE_STATEFUL_INTERVAL)
     }
 
     /// Test helper: override the relay permission refresh interval (#120).
@@ -4406,6 +4474,8 @@ impl Engine {
                 triangle
             );
             self.notify_listening(self.listening.load(Ordering::SeqCst));
+            // The best family for the relay registration may have changed (issue #601).
+            self.maybe_schedule_rerank();
         }
         // Publish or withdraw endpoint6 when the address reachable unsolicited changed (#499; a
         // no-op unless the option is on).
