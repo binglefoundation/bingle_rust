@@ -53,7 +53,8 @@ pub enum ProbeFailure {
     BadStatus,
     /// The engine's send backoff refused the probe here, so the relay was never tried.
     LocalBackoff,
-    /// The probe couldn't start here (no API, or no probe thread), so the relay was never tried.
+    /// The probe couldn't start here (no API, or no probe thread, or no local route to the relay's
+    /// address: issue #659), so the relay was never tried.
     NotAttempted,
 }
 
@@ -80,6 +81,11 @@ impl ProbeFailure {
                 kind: SendFailureKind::SendBackoff,
                 ..
             } => ProbeFailure::LocalBackoff,
+            // This device couldn't send at all (no local route to the relay): not the relay's fault.
+            BingleError::Send {
+                kind: SendFailureKind::NotReady,
+                ..
+            } => ProbeFailure::NotAttempted,
             _ => ProbeFailure::SendFailed,
         }
     }

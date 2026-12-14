@@ -165,3 +165,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - step 1 logs `best IP family for the relay registration is V6`, the Listen goes to the relay's IPv6 address, `on_listening` reports `ip_family_in_use=V6` and the IPv4 NAT type it found (not `NoConnection`), and `keep-alive to relay … every 20s`;
   - in step 2, the message arrives at once, with no lost first message;
   - step 3 registers over IPv4 as before, with `keep-alive … every 20s` (a cone NAT).
+
+### #659 with no IPv4 route, the engine stops trying IPv4 and doesn't blame relays for it
+
+- **Merged in:** #659's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2).
+- **Needs:** a TestNet Debug build of the app on an iPhone, attached from Xcode (Xcode can't install without IPv4); the dual-stack Wi-Fi with Configure IP set to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty), as in #551's check; `bingle_cli chat` on the Mac.
+- **Steps:**
+  1. With IPv4 on Manual, start the app from the home screen.
+  2. Watch the log until it registers, then send a message each way.
+- **Passes when:**
+  - the log shows `no IPv4 route and no NAT64; registering over IPv6 without waiting`, and `registered over IPv6` within about 5 seconds of the first IPv6 STUN answer, instead of after the 30-second wait;
+  - the IPv6 triangle test goes to the relay's IPv6 address (`IPv6 triangle: TriangleTest1 … sent to relay [<IPv6>]`), with no `os error 51`;
+  - no relay is put on backoff or reported for a local failure: any `no local route to …; not counted against it` line is followed by no `unreachable (LocalBackoff)` or failure report for that relay;
+  - both messages arrive.
