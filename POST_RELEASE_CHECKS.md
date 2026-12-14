@@ -190,3 +190,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - the log shows `keep-alive to relay … every 20s`, and `sent KeepAlive to relay` about every 20 seconds while idle;
   - the echo arrives within a few seconds, without sending a second message.
+
+### #585 relays refuse legacy-dated adverts
+
+- **Merged in:** #585's PR; takes effect at the next relay roll, TestNet then MainNet. Before it, a day of relay logs (to 14 Dec) showed no legacy-dated advert on any relay: the App Store app is 0.4.0 (build 1026), and every earlier build has expired.
+- **Needs:** the roll of each network; the relays' CloudWatch logs (`/bingle/relay/<stack>`); a current app or `bingle_cli chat` on that network.
+- **Steps:**
+  1. After the roll, check each relay's start line in its log has `--reject-legacy-advert-dates`.
+  2. Send a message each way between the app and `bingle_cli chat`.
+  3. A day later, search each relay's log for `rejecting advert` and `accepting legacy advert date`.
+- **Passes when:**
+  - the messages arrive;
+  - no relay logs `accepting legacy advert date`, and any `rejecting advert … legacy date no longer accepted` line is from a node no supported app runs.
+- **If a supported node is rejected:** add `ACCEPT_LEGACY_ADVERT_DATES=1` to the environment of each relay's task definition (a new revision, then a new deployment of the service). No new image is needed, but the stack templates don't set it, so the next roll removes it again.

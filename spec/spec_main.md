@@ -518,8 +518,8 @@ A relay applies these rules to every upsert, direct or rippled, after checking t
 - **Static endpoints:** a static endpoint record read from the chain is used only if its signature verifies and its date is RFC 3339. Its age doesn't matter. One dated more than the skew ahead is logged but still used, since a node whose clock is behind would otherwise find no relay.
 
 Records made before these rules carry the legacy date `1970-01-01T00:00:00Z`.
-A relay accepts them by default, logs each one, and expires them by receipt time only, without ordering or tombstones.
-Once the minimum supported client version dates its adverts, relays are started with `--reject-legacy-advert-dates` (`StartOptions::reject_legacy_advert_dates`) and reject them.
+`bingle_cli run` accepts them by default, logs each one, and expires them by receipt time only, without ordering or tombstones.
+Every supported app now dates its adverts, so the deployed relays reject them: `scripts/docker_start.sh` starts a relay with `--reject-legacy-advert-dates` (`StartOptions::reject_legacy_advert_dates`), unless `ACCEPT_LEGACY_ADVERT_DATES=1` is set (#585).
 
 ## Relay Coordination (Distributed Mutex)
 
