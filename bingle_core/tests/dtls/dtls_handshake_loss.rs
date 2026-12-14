@@ -17,12 +17,27 @@ use std::time::{Duration, Instant};
 const RECOVERED_WITHIN: Duration = Duration::from_secs(5);
 
 const HANDSHAKE_RECORD: u8 = 22;
+const CHANGE_CIPHER_SPEC_RECORD: u8 = 20;
 const CLIENT_HELLO: u8 = 1;
 const SERVER_HELLO: u8 = 2;
 
 /// The handshake message type of a plaintext DTLS handshake record, if `datagram` starts with one.
 fn handshake_type(datagram: &[u8]) -> Option<u8> {
     (datagram.len() > 13 && datagram[0] == HANDSHAKE_RECORD).then(|| datagram[13])
+}
+
+/// Whether any DTLS record in `datagram` is a ChangeCipherSpec. A datagram can carry several
+/// records, each with a 13-byte header whose last two bytes are the record's length.
+fn has_change_cipher_spec(datagram: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 13 <= datagram.len() {
+        if datagram[at] == CHANGE_CIPHER_SPEC_RECORD {
+            return true;
+        }
+        let len = usize::from(u16::from_be_bytes([datagram[at + 11], datagram[at + 12]]));
+        at += 13 + len;
+    }
+    false
 }
 
 /// A drop rule that loses the first datagram `matches` picks, and nothing else.
@@ -145,5 +160,19 @@ pub fn a_lost_client_second_flight_is_sent_again() {
     // and key exchange).
     let (rule, lost) = lose_first(|d| handshake_type(d).is_some_and(|t| t != CLIENT_HELLO));
     p.client_mux.set_drop_for_tests(Some(rule));
+    send_recovers(&p, &lost);
+}
+
+#[ntest::timeout(30_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_lost_server_final_flight_is_sent_again() {
+    let p = pair();
+    // The server's handshake is complete once it has sent its final flight (its session ticket,
+    // ChangeCipherSpec and Finished, in one datagram), so the accept side is already reading
+    // application data when it is lost. The client's timer resends the client's final flight,
+    // and reading it makes the server send its own again.
+    let (rule, lost) = lose_first(has_change_cipher_spec);
+    p.server_mux.set_drop_for_tests(Some(rule));
     send_recovers(&p, &lost);
 }
