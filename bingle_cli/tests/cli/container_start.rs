@@ -246,6 +246,50 @@ pub fn relay_start_needs_a_static_ip_to_pass_static_ip6() {
 }
 
 #[test]
+pub fn relay_start_rejects_legacy_advert_dates() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[("RELAY", "1"), ("EXTERNAL_IP", "192.0.2.1")],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    let args = h.args();
+    assert!(
+        args.iter().any(|a| a == "--reject-legacy-advert-dates"),
+        "{args:?}"
+    );
+}
+
+#[test]
+pub fn relay_start_can_accept_legacy_advert_dates_again() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("RELAY", "1"),
+            ("EXTERNAL_IP", "192.0.2.1"),
+            ("ACCEPT_LEGACY_ADVERT_DATES", "1"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    let args = h.args();
+    assert!(
+        !args.iter().any(|a| a == "--reject-legacy-advert-dates"),
+        "{args:?}"
+    );
+}
+
+#[test]
+pub fn non_relay_start_does_not_reject_legacy_advert_dates() {
+    let h = Harness::new();
+    let out = h.run("docker_start.sh", "BINGLE_CLI", &[]);
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    assert!(!h.args().iter().any(|a| a == "--reject-legacy-advert-dates"));
+}
+
+#[test]
 pub fn non_relay_start_does_not_pass_static_ip6() {
     let h = Harness::new();
     let out = h.run(

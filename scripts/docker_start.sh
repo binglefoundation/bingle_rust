@@ -13,6 +13,8 @@ set -euo pipefail
 #   EXTERNAL_IP6 - the relay's global IPv6 address; if blank, auto-detected (only used when RELAY is
 #                  set). Passed as --static-ip6, on the --static-ip port, when it is a global unicast
 #                  address and a --static-ip is passed.
+#   ACCEPT_LEGACY_ADVERT_DATES - set to 1 to leave out --reject-legacy-advert-dates, which a relay
+#                  otherwise gets (only used when RELAY is set)
 #   EXTRA_ARGS  - any extra args to pass to the CLI
 #   STUN_FILE   - path to STUN servers file (default /app/stunservers.txt)
 #   NODE_FILE   - path to node configuration JSON (default /app/nodely_staging_testnet_node.json)
@@ -188,6 +190,11 @@ if [[ -n "${RELAY:-}" ]]; then
     fi
   else
     CMD+=("--relay" "--echo")
+  fi
+  # Every supported app dates its adverts, so a relay refuses the legacy date (issue #585).
+  # ACCEPT_LEGACY_ADVERT_DATES=1 takes it back without a new image.
+  if [[ "${ACCEPT_LEGACY_ADVERT_DATES:-0}" != "1" ]]; then
+    CMD+=("--reject-legacy-advert-dates")
   fi
 fi
 
