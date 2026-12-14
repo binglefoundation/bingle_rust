@@ -20,28 +20,20 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
-### #587 the IPv6 triangle test runs without being turned on
-
-- **Merged in:** the PR for the default; first ships in `react-native-bingle-jsi` 0.4.1.
-- **Needs:** a Debug build of the app on an iPhone, run from Xcode, from a flavour that doesn't set `ipv6_triangle_test` (the TestNet Bingler flavour sets it, so use the generic flavour); a network with native IPv6.
-- **Steps:**
-  1. Start the app signed in and watch the log for about two minutes, filtering on `IPv6 triangle`.
-- **Passes when:** the log shows `IPv6 triangle: TriangleTest1 for [<its IPv6 address>]:<port> sent`, then an `IPv6 triangle result:` line (`Succeeded` or `Failed`, depending on the router's firewall), with no `no corner node available` line.
-
 ### #551 a client registers over IPv6 when IPv4 is missing or lost
 
-- **Merged in:** #597, #599 and #607, first shipped in `react-native-bingle-jsi` 0.4.0. The 0.4.0 device check failed on IPv4 loss (#624) and on IPv4 coming back (#625), so run this check on 0.4.1, which has both fixes.
+- **Merged in:** #597, #599 and #607, first shipped in `react-native-bingle-jsi` 0.4.0. The 0.4.0 device check failed on IPv4 loss (#624) and on IPv4 coming back (#625), so run this check on 0.4.1, which has both fixes. On 0.4.1, steps 3 and 4 passed; step 2 registered over IPv6 but the phone's sends stayed pending (#656), so run it again on 0.4.2.
 - **Needs:**
-  - a TestNet Debug build of the app (Bingler) with 0.4.1 on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log;
+  - a TestNet Debug build of the app with 0.4.2 on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log;
   - a dual-stack Wi-Fi network whose router does no NAT64 or DNS64 and advertises an IPv6 DNS server;
   - a second account on another device;
   - at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
 - **Before starting:** check that the Algorand indexer and node hosts in the node file have IPv6 (AAAA) addresses: `dig AAAA testnet-idx.4160.nodely.dev`. Without them, relay discovery fails before registration runs once IPv4 is gone.
-- **Steps:** run these together with the #624 and #625 checks below, in one session on the same build.
+- **Steps:** run these together with the #624 check below, in one session on the same build.
   1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
   2. IPv4 lost: in the iPhone's Wi-Fi settings, set IPv4 to a manual address with no router, and save. This is the #624 check. Within a minute, send a message each way.
   3. IPv4 never there: with IPv4 still manual, force-quit the app and start it again. With no IPv4 route and no NAT64, the phone is IPv6-only for the engine. Wait about a minute (the engine waits 30 seconds for IPv4 first), then send a message each way.
-  4. IPv4 back: set IPv4 back to automatic (DHCP), keeping the app in the foreground. This is the #625 check. After two minutes, send a message each way.
+  4. IPv4 back: set IPv4 back to automatic (DHCP), keeping the app in the foreground (#625's check, which passed on 0.4.1). After two minutes, send a message each way.
 - **Passes when:**
   - step 2 logs `moving registration to IPv6`, then `registration moved to IPv6`, and the indicator never shows no connection;
   - step 3 logs `IPv4 STUN never settled; registering through a relay over IPv6`, then `registered over IPv6`;
@@ -50,7 +42,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #624 a client that loses IPv4 with a network change registers over IPv6
 
-- **Merged in:** #633; first ships in the next `react-native-bingle-jsi` release (0.4.1).
+- **Merged in:** #633; first shipped in `react-native-bingle-jsi` 0.4.1. On 0.4.1 the registration moved to IPv6, but the phone's sends stayed pending (#656, fixed in 0.4.2), so run it again on 0.4.2.
 - **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log; a dual-stack Wi-Fi network; a second account on another device; at least one TestNet relay publishing an IPv6 endpoint (`bingle_cli checkrelays` shows `ipv6=`).
 - **Steps:** this is check a5 in the 0.4.0 rollout.
   1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
@@ -61,49 +53,9 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - no `no available relay` is logged after step 2;
   - both messages in step 3 are delivered.
 
-### #625 IPv4 coming back is noticed without a network change
-
-- **Merged in:** #634; first ships in the next `react-native-bingle-jsi` release (0.4.1).
-- **Needs:** the same build, phone and network as the #624 entry above. Run it straight after that check, or after step 3 of the #551 check, which leaves the app registered over IPv6.
-- **Steps:** this is the restore half of check a5 in the 0.4.0 rollout.
-  1. With the app registered over IPv6 after the #624 check (or #551 step 3), keep the app in the foreground the whole time.
-  2. Set IPv4 back to automatic (DHCP) in the iPhone's Wi-Fi settings.
-  3. After two minutes, send a message to the other account, then one back.
-- **Passes when:**
-  - within two minutes of step 2, without the app going to the background, the log shows `[STUN] state change: V4 Consistent`, then `reaching relays over IPv4 again and re-registering`;
-  - both messages in step 3 are delivered.
-
-### #626 leaving a NAT64 network drops its prefix and synthesised STUN servers
-
-- **Merged in:** #637; first ships in the next `react-native-bingle-jsi` release (0.4.1).
-- **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode (the engine's `info` lines appear only in a Debug build's log); a dual-stack Wi-Fi network (Starlink was used in the 0.4.0 check); a Mac sharing a NAT64 network (Internet Sharing with "Create NAT64 Network"); a second account on another device.
-- **Steps:** this is the network-switch check from the 0.4.0 rollout.
-  1. Start the app signed in on the dual-stack Wi-Fi and wait until it shows it is connected.
-  2. Join the Mac's NAT64 share, wait a minute, and send a message each way.
-  3. Rejoin the dual-stack Wi-Fi, wait a minute, and send a message each way.
-- **Passes when:**
-  - within a minute of step 3, the log shows `[nat64] prefixes changed: [...] -> []` (from the first discovery, the re-check about 10 seconds later, or `dropping it as stale`), followed by `refreshing STUN servers (NAT64 prefixes changed)`;
-  - after that, no `via NAT64` send fails, and the polled STUN servers include plain IPv4 addresses;
-  - the NAT type indicator shows the dual-stack network's type (not Symmetric);
-  - every message in steps 2 and 3 is delivered.
-
-### #628 relays, the gateway and webservers get the account phrase from a file, not their arguments
-
-- **Merged in:** the PR for #628; first ships in the relay, gateway and webserver images of the next roll.
-- **Needs:** the next `scripts/roll_relays.sh` roll of a network (TestNet first); an EC2-mode relay instance reachable with `aws ssm send-command`; a gateway first start (a new gateway, or one redeployed with `--passphrase-secret`) if one is planned; any deployed webserver.
-- **Steps:**
-  1. After the roll, on an EC2-mode relay instance, list the relay's arguments: `aws ssm send-command --instance-ids <instance> --document-name AWS-RunShellScript --parameters 'commands=["ps -eo args | grep [b]ingle_cli"]' --region <region>`, then read the output with `aws ssm get-command-invocation --command-id <command id> --instance-id <instance> --region <region>`.
-  2. In the relay's log, find the `Starting:` line.
-  3. Check the relay registered and relays messages as before: `bingle_cli checkrelays --passphrase-file tmp/phrase --node-file nodely_staging_testnet_node.json --once` lists it as reachable.
-  4. For a gateway first start, read its log for `docker_gateway_start: importing the account for <handle> (first start)` and then `logclient: receiving as '<handle>'`. For a webserver, find its `Starting webserver:` log line and check it serves its account.
-- **Passes when:**
-  - step 1 shows `--passphrase-file /dev/shm/bingle-passphrase.<suffix> --remove-passphrase-file` and no `--passphrase` argument or phrase;
-  - the `Starting:` and `Starting webserver:` lines show `--passphrase-file` and no phrase;
-  - every relay passes step 3, and the gateway (both lines in step 4) and any webserver start with their account.
-
 ### #526 the app's networkChange reaches the engine on iOS
 
-- **Merged in:** #526's bridge shipped in `react-native-bingle-jsi` 0.4.0, and the app calls `networkChange()` from its connectivity listener (bingle_ux_device #18). The iOS check passed on 0.4.0 for Wi-Fi to Wi-Fi switches; Wi-Fi to cellular wasn't tried, as the phone had no mobile data. Run it again on 0.4.1. Android isn't supported, so it has no hand check: the Android Detox test `bingle_jsi/example/e2e/network_change.test.ts` covers the bridge into the engine in CI.
+- **Merged in:** #526's bridge shipped in `react-native-bingle-jsi` 0.4.0, and the app calls `networkChange()` from its connectivity listener (bingle_ux_device #18). The iOS check passed on 0.4.0 for Wi-Fi to Wi-Fi switches; Wi-Fi to cellular wasn't tried, as the phone had no mobile data. On 0.4.1 the call reached the engine, but the engine didn't reconnect after Wi-Fi came back (#657, fixed in 0.4.2), so run it again on 0.4.2, with the #657 check. Android isn't supported, so it has no hand check: the Android Detox test `bingle_jsi/example/e2e/network_change.test.ts` covers the bridge into the engine in CI.
 - **Needs:** a TestNet Debug build of the app (Bingler) on an iPhone, run from Xcode, since the engine's `info` lines appear only in a Debug build's log; a second account on another device. For Wi-Fi to cellular, a SIM with mobile data; without one, turning Wi-Fi off and on still checks the call.
 - **Steps:**
   1. Start the app signed in, so the engine runs, and wait until it shows it is connected.
