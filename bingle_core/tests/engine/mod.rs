@@ -134,6 +134,9 @@ pub mod best_family;
 #[path = "no_route.rs"]
 pub mod no_route;
 
+#[path = "nat_idle_keep_alive.rs"]
+pub mod nat_idle_keep_alive;
+
 #[path = "reregister_after_reset.rs"]
 pub mod reregister_after_reset;
 

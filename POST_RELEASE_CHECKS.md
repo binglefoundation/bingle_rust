@@ -178,3 +178,15 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - the IPv6 triangle test goes to the relay's IPv6 address (`IPv6 triangle: TriangleTest1 … sent to relay [<IPv6>]`), with no `os error 51`;
   - no relay is put on backoff or reported for a local failure: any `no local route to …; not counted against it` line is followed by no `unreachable (LocalBackoff)` or failure report for that relay;
   - both messages arrive.
+
+### #658 behind a Symmetric NAT, a relayed message after a long idle still arrives
+
+- **Merged in:** the short keep-alive in #664 and its simulated-NAT test in #658's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.1 the echo of the first message after about 3 minutes idle was lost (`sender returned false when sending RelayCalled` at the relay).
+- **Needs:** a TestNet Debug build of the app on an iPhone, on the Mac's NAT64 Wi-Fi share (whose NAT is Symmetric); the TestNet echo peer `echo-testnet-1`.
+- **Steps:**
+  1. Start the app on the NAT64 share and wait until it shows it's connected.
+  2. Leave the app idle in the foreground for 3 minutes.
+  3. Send one message to `echo-testnet-1`.
+- **Passes when:**
+  - the log shows `keep-alive to relay … every 20s`, and `sent KeepAlive to relay` about every 20 seconds while idle;
+  - the echo arrives within a few seconds, without sending a second message.
