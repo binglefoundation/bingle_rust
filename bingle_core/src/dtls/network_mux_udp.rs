@@ -318,10 +318,11 @@ impl UdpNetworkMux {
         };
         match sent {
             Ok(_) => {
-                if let Some(n) = nat64
-                    && to.is_ipv4()
-                {
-                    n.note_ipv4_reached();
+                if let Some(n) = nat64 {
+                    n.note_route_to(to);
+                    if to.is_ipv4() {
+                        n.note_ipv4_reached();
+                    }
                 }
                 Ok(())
             }
@@ -337,6 +338,12 @@ impl UdpNetworkMux {
                         n.note_ipv4_unreachable();
                     }
                 }
+                // A local "no route", to either family, isn't the peer's fault (issue #659).
+                if let Some(n) = nat64
+                    && crate::util::nat64::is_no_route_error(&e)
+                {
+                    n.note_no_route_to(to);
+                }
                 Err(format!("udp send_to {to} failed: {e}"))
             }
         }
@@ -351,6 +358,7 @@ impl UdpNetworkMux {
     ) -> Result<()> {
         let Some(dest) = nat64.synthesise(to) else {
             nat64.note_ipv4_unreachable();
+            nat64.note_no_route_to(to);
             return Err(format!("no IPv4 route and no NAT64 prefix to reach {to}"));
         };
         let sent = match self.test_no_route(dest) {
@@ -361,6 +369,7 @@ impl UdpNetworkMux {
             Ok(_) => {
                 nat64.note_nat64_send_ok();
                 nat64.note_ipv4_reached();
+                nat64.note_route_to(to);
                 Ok(())
             }
             Err(e) => {
@@ -371,6 +380,9 @@ impl UdpNetworkMux {
                     nat64.rediscover_in_background();
                 } else if crate::util::nat64::is_network_unreachable_error(&e) {
                     nat64.note_ipv4_unreachable();
+                }
+                if crate::util::nat64::is_no_route_error(&e) {
+                    nat64.note_no_route_to(to);
                 }
                 Err(format!("udp send_to {to} via NAT64 {dest} failed: {e}"))
             }

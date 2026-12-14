@@ -272,7 +272,14 @@ pub struct Nat64 {
     nat64_failures: AtomicU32,
     /// When the engine last reported a network change.
     network_changed_at: Mutex<Option<Instant>>,
+    /// Destinations a send failed to because this device had no route to them (either family),
+    /// with when, so the engine can tell a local "no route" from a peer that didn't answer (issue
+    /// #659). Entries older than [`NO_ROUTE_RECORD_TTL`] are dropped as new ones come in.
+    no_route_to: Mutex<std::collections::HashMap<SocketAddr, Instant>>,
 }
+
+/// How long a no-route failure to a destination is remembered.
+pub const NO_ROUTE_RECORD_TTL: Duration = Duration::from_secs(60);
 
 impl Nat64 {
     /// NAT64 state using `resolver` for discovery. A `configured` prefix (the `nat64_prefix` start
@@ -291,6 +298,7 @@ impl Nat64 {
             rediscovering: Arc::new(AtomicBool::new(false)),
             nat64_failures: AtomicU32::new(0),
             network_changed_at: Mutex::new(None),
+            no_route_to: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -547,6 +555,33 @@ impl Nat64 {
     /// Whether the latest send to an IPv4 peer failed for lack of any route to it.
     pub fn ipv4_unreachable(&self) -> bool {
         self.ipv4_unreachable.load(Ordering::SeqCst)
+    }
+
+    /// Note that a send to `to` failed because this device has no route to it (issue #659).
+    pub fn note_no_route_to(&self, to: SocketAddr) {
+        if let Ok(mut g) = self.no_route_to.lock() {
+            g.retain(|_, at| at.elapsed() < NO_ROUTE_RECORD_TTL);
+            g.insert(to, Instant::now());
+        }
+    }
+
+    /// Note that a send to `to` went out, so a no-route record for it no longer holds.
+    pub fn note_route_to(&self, to: SocketAddr) {
+        if let Ok(mut g) = self.no_route_to.lock()
+            && !g.is_empty()
+        {
+            g.remove(&to);
+        }
+    }
+
+    /// Whether a send to `to` failed for lack of a local route at or after `since`: the device,
+    /// not the peer, was the problem.
+    pub fn no_route_to_since(&self, to: SocketAddr, since: Instant) -> bool {
+        self.no_route_to
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&to).copied())
+            .is_some_and(|at| at >= since)
     }
 
     /// The synthesised IPv6 destination for IPv4 peer `to`, under the first prefix in use.

@@ -163,6 +163,15 @@ pub fn wait_for(what: &str, limit: Duration, done: impl Fn() -> bool) {
 /// at `intervals` (search, re-poll) when given. With `ipv4_up` false, IPv4 is gone from the start:
 /// DNS returns IPv6 addresses only, and native IPv4 sends fail.
 pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) -> Client {
+    started_client_with_grace(intervals, ipv4_up, SETTLE_GRACE)
+}
+
+/// As [`started_client`], waiting `grace` for IPv4 to settle before registering over IPv6.
+pub fn started_client_with_grace(
+    intervals: Option<(Duration, Duration)>,
+    ipv4_up: bool,
+    grace: Duration,
+) -> Client {
     let stun = StunServers::start();
     let ipv4_gone = Arc::new(AtomicBool::new(!ipv4_up));
     let options = StartOptions {
@@ -189,7 +198,7 @@ pub fn started_client(intervals: Option<(Duration, Duration)>, ipv4_up: bool) ->
     // and holds the check pending meanwhile. Short, so the check ends soon after IPv4 settles; not
     // so short that, under a full parallel test run, it registers over IPv6 before IPv4 has
     // answered (issue #635).
-    eng.test_set_ipv4_settle_grace(SETTLE_GRACE);
+    eng.test_set_ipv4_settle_grace(grace);
     // Search often, so a STUN reply lost under a full parallel test run (loopback drops datagrams
     // when a receive buffer fills) is asked for again quickly, well within the settle grace. The
     // re-poll stays at its default unless a test sets it (issue #635).

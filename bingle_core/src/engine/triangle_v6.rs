@@ -123,8 +123,9 @@ impl Engine {
             return false;
         };
         // Reached over the node's relay family: IPv4 on a dual-stack host, IPv6 when registration
-        // runs over IPv6 (issue #551).
-        let Some(relay_addr) = self.relay_addr(&relay) else {
+        // runs over IPv6 (issue #551). When this device is known to have no IPv4 route and no
+        // NAT64, over IPv6 whatever the relay family says, as an IPv4 send can't leave (#659).
+        let Some(relay_addr) = self.routable_relay_addr(&relay) else {
             tracing::debug!(
                 "[Engine] IPv6 triangle: relay {} has no {:?} address; not sent",
                 relay.id(),

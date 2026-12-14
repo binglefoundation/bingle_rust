@@ -65,6 +65,11 @@ pub enum SendToPeerError {
     /// connect, handshake or certificate check failed before the first write.
     #[error("{0}")]
     NotConnected(String),
+    /// This device had no route to the endpoint's address family or host (for example no IPv4
+    /// route, or no network at all), so nothing went out. The device, not the peer, is the
+    /// problem: the send doesn't count against the endpoint (issue #659).
+    #[error("{0}")]
+    NoRoute(String),
 }
 /// If relay registration is still pending (TrianglePing or NATRestricted) this long after the
 /// last attempt, a subsequent STUN-consistent event re-drives it (re-sends TriangleTest1, which
@@ -1729,13 +1734,27 @@ impl Engine {
         // Perform the packet transport send using the configured transport (avoid pre-locking connections to
         // prevent rare OS mutex EINVAL during early send paths). We update the connection map only
         // after a successful send.
+        let started = Instant::now();
+        // The address the datagrams go to: the peer's own, or its relay's.
+        let wire_addr = to.inet_socket_address().or_else(|| to.relay_address());
         let res = self.packet_transport.send(to, data).map_err(|e| {
-            if crate::packet_transport::was_not_sent(&e) {
+            if wire_addr.is_some_and(|addr| self.nat64().no_route_to_since(addr, started)) {
+                SendToPeerError::NoRoute(e)
+            } else if crate::packet_transport::was_not_sent(&e) {
                 SendToPeerError::NotConnected(e)
             } else {
                 SendToPeerError::Failed(e)
             }
         });
+        // A local "no route" says nothing about the endpoint, so it isn't put on backoff (#659).
+        if let Err(SendToPeerError::NoRoute(e)) = &res {
+            tracing::info!(
+                "[Engine::send_to_peer] no local route to {:?}; not counted against it: {}",
+                wire_addr,
+                e
+            );
+            return res;
+        }
         // Update send_status regardless of success or failure
         if let Some(key) = to.get_key() {
             match &res {
@@ -4356,6 +4375,20 @@ impl Engine {
     /// The address to reach `relay` at over this node's relay family, if it has one.
     pub(crate) fn relay_addr(&self, relay: &RelayInfo) -> Option<SocketAddr> {
         relay.address_for(self.relay_family())
+    }
+
+    /// As [`Engine::relay_addr`], but over IPv6 when this device is known to have no IPv4 route
+    /// and no NAT64 to carry IPv4 (an IPv4 send failed that way), so a send that can't leave the
+    /// device isn't tried (issue #659). Falls back to the relay-family address when the relay has
+    /// no IPv6 one.
+    pub fn routable_relay_addr(&self, relay: &RelayInfo) -> Option<SocketAddr> {
+        if self.relay_family() == crate::stun::AddrFamily::V4
+            && self.nat64().ipv4_unreachable()
+            && let Some(v6) = relay.address_for(crate::stun::AddrFamily::V6)
+        {
+            return Some(v6);
+        }
+        self.relay_addr(relay)
     }
 
     /// The address to reach the relay `relay_id` at over this node's relay family, from the relay

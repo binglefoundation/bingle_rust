@@ -48,6 +48,9 @@ use crate::stun::{AddrFamily, StunState};
 /// treated as unreachable everywhere else too.
 pub const IPV4_SETTLE_GRACE: Duration = Duration::from_secs(30);
 
+/// How often the wait for IPv4 checks whether a send has shown IPv4 can't be reached (#659).
+const IPV4_UNREACHABLE_POLL: Duration = Duration::from_millis(250);
+
 /// What to do when IPv4 STUN stops answering (`on_stun_none`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ipv4LossAction {
@@ -256,7 +259,25 @@ impl Engine {
         std::thread::spawn(move || {
             let _guard = span.enter();
             loop {
-                std::thread::sleep(grace);
+                // Wait for IPv4 to settle, but no longer once a send has shown there is no IPv4
+                // route and no NAT64: IPv4 can't come, so waiting only delays registration (#659).
+                let deadline = std::time::Instant::now() + grace;
+                while std::time::Instant::now() < deadline {
+                    let Some(api) = api_weak.upgrade() else {
+                        return;
+                    };
+                    let mut unreachable = false;
+                    api.with_engine(&mut |e| unreachable = e.nat64().ipv4_unreachable());
+                    drop(api);
+                    if unreachable {
+                        tracing::info!(
+                            "[Engine] no IPv4 route and no NAT64; registering over IPv6 without waiting"
+                        );
+                        break;
+                    }
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    std::thread::sleep(left.min(IPV4_UNREACHABLE_POLL));
+                }
                 let Some(api) = api_weak.upgrade() else {
                     return;
                 };

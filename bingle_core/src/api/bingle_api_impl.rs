@@ -600,6 +600,12 @@ impl BingleApiImpl {
                     detail,
                 })
             }
+            // This device had no route to the peer's address family or host: the device isn't
+            // ready to send there, not the peer's fault (issue #659). Transient, so retried.
+            SendToPeerError::NoRoute(detail) => Err(BingleError::Send {
+                kind: SendFailureKind::NotReady,
+                detail: format!("no local route: {detail}"),
+            }),
         }
     }
 
