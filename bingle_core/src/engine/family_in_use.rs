@@ -101,7 +101,8 @@ impl Engine {
 
     /// Note the outcome of an exchange with the home relay over `family`. A success makes it the
     /// family in use; a failure clears it. When the family in use changes while listening, the app
-    /// is told again.
+    /// is told again. Each exchange also checks the family ranking, which notices IPv4 starting
+    /// or stopping going through NAT64 (issue #601).
     pub fn note_relay_exchange(&self, family: AddrFamily, ok: bool) {
         if let Ok(mut g) = self.family_in_use_state.relay_exchange.lock() {
             if ok {
@@ -111,6 +112,7 @@ impl Engine {
             }
         }
         self.report_family_change();
+        self.maybe_schedule_rerank();
     }
 
     /// Forget the relay registration's family: it was dropped (a reset, or a move to the other

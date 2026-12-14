@@ -4309,7 +4309,11 @@ impl Engine {
 
     pub fn set_nat_type(&self, nat: NatType) {
         use std::sync::atomic::Ordering;
-        self.nat_type.store(nat as u8, Ordering::SeqCst);
+        let old = self.nat_type.swap(nat as u8, Ordering::SeqCst);
+        if old != nat as u8 {
+            // The best family for the relay registration may have changed (issue #601).
+            self.maybe_schedule_rerank();
+        }
     }
     pub fn nat_type(&self) -> NatType {
         use std::sync::atomic::Ordering;

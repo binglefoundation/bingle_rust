@@ -138,11 +138,17 @@ impl Engine {
         self.register_with_relay_in_family(relay_info_override)
     }
 
-    /// After a classification change, check the ranking again once it has lasted
-    /// [`RERANK_DEBOUNCE`], and move the registration if the best family changed. Safe to call on
-    /// every change, and from the STUN callback path: the check runs on its own thread.
+    /// After a change in either family's classification, check the ranking again once it has
+    /// lasted [`RERANK_DEBOUNCE`], and move the registration if the best family changed. Called on
+    /// an IPv6 reclassification, an IPv4 NAT type change, and every exchange with the home relay
+    /// (which notices IPv4 starting or stopping going through NAT64). Cheap when nothing changed:
+    /// it schedules only when the best family differs from the one in use. Safe from the STUN
+    /// callback path: the check runs on its own thread.
     pub(crate) fn maybe_schedule_rerank(&self) {
         if !self.best_ip_family_on() || self.state() != EngineState::Registered {
+            return;
+        }
+        if self.best_relay_family() == Some(self.relay_family()) {
             return;
         }
         if self.best_family_state.pending.swap(true, Ordering::SeqCst) {

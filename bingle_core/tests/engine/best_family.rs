@@ -165,10 +165,22 @@ impl Client {
 /// endpoint and, when `home_has_ipv6`, an IPv6 one. The keep-alive intervals are long and
 /// distinct, so none fires and the chosen one can be told apart.
 fn client(best_ip_family: bool, pin: IpFamily, nat_type: NatType, home_has_ipv6: bool) -> Client {
+    client_with(best_ip_family, pin, nat_type, home_has_ipv6, None)
+}
+
+/// As [`client`], with a configured NAT64 prefix when `nat64_prefix` is given.
+fn client_with(
+    best_ip_family: bool,
+    pin: IpFamily,
+    nat_type: NatType,
+    home_has_ipv6: bool,
+    nat64_prefix: Option<&str>,
+) -> Client {
     let mut options = StartOptions::new("best-family".into());
     options.best_ip_family = best_ip_family;
     options.ip_family = pin;
     options.ipv6_triangle_test = false;
+    options.nat64_prefix = nat64_prefix.map(str::to_string);
     let (network, api) = build_with(AddrFamily::V4, &options, |e| {
         e.set_local_addrs_for_tests(Arc::new(HostIpv6));
     });
@@ -392,6 +404,86 @@ pub fn ranking_off_never_moves_the_registration() {
     ipv6_firewalled(eng);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(eng.relay_family(), AddrFamily::V4);
+    assert_eq!(client.network.sent("Listen"), vec![v4(4000)]);
+    eng.stop();
+}
+
+/// Wait until the registration has moved to IPv6, with `listening` never reported false.
+fn wait_moved_to_ipv6(client: &Client) {
+    let eng = client.engine();
+    wait_for(
+        "the registration to move to IPv6",
+        Duration::from_secs(10),
+        || eng.relay_family() == AddrFamily::V6 && client.last_listen() == Some(v6(4000)),
+    );
+    assert!(
+        client
+            .network
+            .listening
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(l, _)| *l),
+        "listening is never reported false during the move"
+    );
+}
+
+#[ntest::timeout(20_000)]
+#[test]
+pub fn an_ipv4_nat_type_change_moves_the_registration() {
+    // A full cone ranks above firewalled IPv6, so the client registers over IPv4.
+    let client = client(true, IpFamily::Auto, NatType::FullCone, true);
+    let eng = client.engine();
+    eng.test_set_rerank_debounce(Duration::from_millis(50));
+    ipv6_firewalled(eng);
+    eng.test_register_with_relay_direct(client.home.clone());
+    assert_eq!(client.last_listen(), Some(v4(4000)));
+    client.network.listening.lock().unwrap().clear();
+
+    // The network's NAT turns symmetric: IPv6 now ranks better, with no IPv6 change at all.
+    eng.set_nat_type(NatType::Symmetric);
+    wait_moved_to_ipv6(&client);
+    eng.stop();
+}
+
+#[ntest::timeout(20_000)]
+#[test]
+pub fn ipv4_going_through_nat64_moves_the_registration_at_the_next_relay_exchange() {
+    let client = client_with(
+        true,
+        IpFamily::Auto,
+        NatType::FullCone,
+        true,
+        Some("64:ff9b::/96"),
+    );
+    let eng = client.engine();
+    eng.test_set_rerank_debounce(Duration::from_millis(50));
+    ipv6_firewalled(eng);
+    eng.test_register_with_relay_direct(client.home.clone());
+    assert_eq!(client.last_listen(), Some(v4(4000)));
+    client.network.listening.lock().unwrap().clear();
+
+    // A native IPv4 send finds no route, so IPv4 goes through NAT64 and ranks last. Nothing in
+    // the classification changes; the next keep-alive to the home relay notices.
+    assert!(eng.nat64().mark_no_ipv4_route());
+    eng.note_relay_exchange(AddrFamily::V4, true);
+    wait_moved_to_ipv6(&client);
+    eng.stop();
+}
+
+#[ntest::timeout(20_000)]
+#[test]
+pub fn a_relay_exchange_with_nothing_changed_schedules_no_move() {
+    let client = client(true, IpFamily::Auto, NatType::FullCone, true);
+    let eng = client.engine();
+    eng.test_set_rerank_debounce(Duration::from_millis(50));
+    ipv6_firewalled(eng);
+    eng.test_register_with_relay_direct(client.home.clone());
+
+    for _ in 0..5 {
+        eng.note_relay_exchange(AddrFamily::V4, true);
+    }
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(client.network.sent("Listen"), vec![v4(4000)]);
     eng.stop();
 }
