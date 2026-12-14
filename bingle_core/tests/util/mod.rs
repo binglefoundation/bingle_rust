@@ -73,6 +73,9 @@ pub mod passphrase_source;
 #[path = "stun_servers.rs"]
 pub mod stun_servers;
 
+#[path = "tmp_paths.rs"]
+pub mod tmp_paths;
+
 #[path = "local_addrs.rs"]
 pub mod local_addrs;
 
