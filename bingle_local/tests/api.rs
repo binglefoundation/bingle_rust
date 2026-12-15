@@ -63,6 +63,9 @@ mod send_retry_classify;
 #[path = "api/pending_sender.rs"]
 mod pending_sender;
 
+#[path = "api/pending_saves.rs"]
+mod pending_saves;
+
 #[path = "api/send_retry_offline_window.rs"]
 mod send_retry_offline_window;
 

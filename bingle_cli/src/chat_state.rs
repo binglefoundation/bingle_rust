@@ -182,7 +182,7 @@ impl ChatState {
     }
 
     /// A handle on this session's store for the shared pending-message sender (issue #283). It shares
-    /// the one local store, saving to the `--state_file` after each update, so the sender sends and
+    /// the one local store, saving to the `--state_file` when a message's outcome changes (#677), so the sender sends and
     /// records outcomes — including the store-and-forward post a failure triggers — without the
     /// session lock.
     pub fn outbound_store(&self) -> LocalOutboundStore {

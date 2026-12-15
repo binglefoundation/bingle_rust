@@ -89,3 +89,15 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - every echo comes back on the first try, with no retry or delay of about 10 seconds;
   - no relay sends a `RelayResponse` without a `responseTag`, and the echo peer logs no `relay Call failed: Send failed (NoResponse)`.
+
+### #677 a pending message doesn't rewrite the state file on every retry
+
+- **Merged in:** #677's PR; first ships in `react-native-bingle-jsi` 0.4.3.
+- **Needs:** a TestNet Debug build of the app with 0.4.3 on an iPhone, run from Xcode, since the engine's `info` lines (including `Saving state to`) appear only in a Debug build's log; a second account on another device that can be taken offline. This is check d7b in the device run.
+- **Steps:**
+  1. Take the other account offline (close its app, or turn off its network).
+  2. Send it a message from the iPhone and leave the message pending for a minute, watching the Xcode console for `[BingleLocalApi] Saving state to:`.
+  3. Bring the other account back online.
+- **Passes when:**
+  - during the minute the message is pending, the log has at most one or two `Saving state to` lines (the first failure, and any new failure reason or Mailbox hand-off), not a burst every retry;
+  - the message is delivered when the other account comes back, and that logs one more save.
