@@ -3807,9 +3807,9 @@ impl Engine {
     /// answering (issue #549).
     ///
     /// When IPv6 still answers, a client keeps its registration by moving it to IPv6 (issue #551,
-    /// see `register_v6`); already registered over IPv6, it stays as it is. Otherwise this is a
-    /// network outage or IP change: the engine resets to StunIdentify, so it re-identifies its NAT
-    /// type once servers answer again.
+    /// see `register_v6`); already registered over IPv6, it stays as it is and reports IPv4 as
+    /// having no connection (issue #673). Otherwise this is a network outage or IP change: the
+    /// engine resets to StunIdentify, so it re-identifies its NAT type once servers answer again.
     pub(crate) fn on_stun_none(&self) {
         use register_v6::Ipv4LossAction;
         match self.ipv4_loss_action() {
@@ -3817,6 +3817,7 @@ impl Engine {
                 tracing::info!(
                     "[Engine] on_stun_none: no IPv4 STUN answers; staying registered over IPv6"
                 );
+                self.report_ipv4_lost_while_on_ipv6();
             }
             Ipv4LossAction::MoveToIpv6 => self.spawn_move_registration_to_ipv6(),
             Ipv4LossAction::Reset => self.reset_to_stun_identify(),

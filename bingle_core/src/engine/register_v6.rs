@@ -137,6 +137,26 @@ impl Engine {
         Ipv4LossAction::Reset
     }
 
+    /// IPv4 STUN stopped answering while registered over IPv6 (`Ipv4LossAction::Stay`): the
+    /// registration stays, but IPv4 now has no connection. Set the IPv4 type to `NoConnection`,
+    /// as a move to IPv6 does, and report it to the app while listening, as an IPv6
+    /// reclassification is reported (issue #673). Only a change is reported, so repeated silent
+    /// rounds send one event. An IPv4 answer later re-identifies the type as usual.
+    pub(crate) fn report_ipv4_lost_while_on_ipv6(&self) {
+        let old = self.nat_type();
+        if old == NatType::NoConnection {
+            return;
+        }
+        tracing::info!(
+            "[Engine] IPv4 lost while registered over IPv6; nat_type {:?} -> NoConnection",
+            old
+        );
+        self.set_nat_type(NatType::NoConnection);
+        if self.listening.load(Ordering::SeqCst) {
+            self.notify_listening(true);
+        }
+    }
+
     /// Whether IPv4 is lost although the STUN finder hasn't said so: sends to IPv4 peers fail for
     /// lack of any route (as the UDP mux notes them) while IPv6 STUN answers, on a client
     /// registered over IPv4 that can move to IPv6 (issue #624).
