@@ -31,7 +31,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -77,19 +77,92 @@ pub trait OutboundStore: Send + Sync {
     fn display_failure_reason(&self, id: &str) -> Option<String>;
 }
 
-/// An [`OutboundStore`] over a [`BingleApiLocalImpl`] handle that also saves the state file after
-/// each status update, when one is configured.
+/// An [`OutboundStore`] over a [`BingleApiLocalImpl`] handle that also saves the state file, when
+/// one is configured, each time a message's outcome changes (issue #677).
+///
+/// A send reports its progress (preparing, connecting, sending, …) through
+/// [`update_message_status`](OutboundStore::update_message_status) with no failure reason and a
+/// progress below 1.0. That progress is kept in memory only, where the app reads it; it is not
+/// saved. An outcome (delivered, handed off to the Mailbox, or failed) is saved, unless what the
+/// state file holds for that message is already the same: a retry that fails for the same reason
+/// as the last one does not rewrite the file.
 #[derive(Clone)]
 pub struct LocalOutboundStore {
     local: BingleApiLocalImpl,
     state_file: Option<PathBuf>,
+    /// What this store last saved for each message it saved, shared between clones.
+    saved: Arc<Mutex<HashMap<String, SavedStatus>>>,
+    /// How many times this store (and its clones) tried to save the state file.
+    saves: Arc<AtomicU64>,
+}
+
+/// The parts of the state file that a status update can change for one message: the message
+/// itself, and which of its recipients it has been posted to the Mailbox for.
+#[derive(Clone, PartialEq)]
+struct SavedStatus {
+    message: Message,
+    forwarded: Vec<bool>,
 }
 
 impl LocalOutboundStore {
     /// Wrap a handle to the local store (see [`BingleApiLocalImpl`]'s `Clone`), saving to
-    /// `state_file` after each update when it is `Some`.
+    /// `state_file` when a message's outcome changes, when it is `Some`.
     pub fn new(local: BingleApiLocalImpl, state_file: Option<PathBuf>) -> Self {
-        Self { local, state_file }
+        Self {
+            local,
+            state_file,
+            saved: Arc::new(Mutex::new(HashMap::new())),
+            saves: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// How many times this store, and any clone of it, has tried to save the state file (each try
+    /// logs `Saving state to`).
+    pub fn state_saves(&self) -> u64 {
+        self.saves.load(Ordering::SeqCst)
+    }
+
+    /// What the state file would hold for message `id` now, or `None` when it is not found.
+    fn saved_status(&self, id: &str) -> Option<SavedStatus> {
+        let message = self
+            .local
+            .get_messages()
+            .ok()?
+            .into_iter()
+            .find(|m| m.id == id)?;
+        let forwarded = message
+            .recipient_handles
+            .iter()
+            .map(|handle| self.local.is_forwarded(id, handle))
+            .collect();
+        Some(SavedStatus { message, forwarded })
+    }
+
+    /// Save the state file after an outcome for message `id` was recorded, unless the file already
+    /// holds that outcome.
+    fn save_outcome(&self, id: &str, path: &std::path::Path) {
+        let status = self.saved_status(id);
+        let mut saved = match self.saved.lock() {
+            Ok(saved) => saved,
+            Err(e) => {
+                tracing::error!("[PendingSender] saved-status lock poisoned: {e}");
+                return;
+            }
+        };
+        if let Some(status) = &status
+            && saved.get(id) == Some(status)
+        {
+            return;
+        }
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        match self.local.save(path.to_string_lossy().as_ref()) {
+            Ok(()) => {
+                if let Some(status) = status {
+                    saved.insert(id.to_string(), status);
+                }
+            }
+            Err(e) => tracing::warn!("[PendingSender] could not save state: {e}"),
+        }
     }
 }
 
@@ -105,12 +178,12 @@ impl OutboundStore for LocalOutboundStore {
         failure_reason: Option<String>,
         failure_kind: Option<SendFailureKind>,
     ) -> Result<(), BingleError> {
+        // Progress with no failure and no completion is a send step, not an outcome: memory only.
+        let outcome = failure_reason.is_some() || progress >= 1.0;
         self.local
             .update_message_status_shared(id, progress, failure_reason, failure_kind)?;
-        if let Some(path) = &self.state_file
-            && let Err(e) = self.local.save(path.to_string_lossy().as_ref())
-        {
-            tracing::warn!("[PendingSender] could not save state: {e}");
+        if outcome && let Some(path) = &self.state_file {
+            self.save_outcome(id, path);
         }
         Ok(())
     }
@@ -345,32 +418,36 @@ impl PendingSender {
         let worker_store = Arc::clone(&store);
         let worker_events = event_tx.clone();
         let retries_enabled = options.retries_enabled;
+        let dispatch = caller_dispatch();
+        let worker_dispatch = dispatch.clone();
         let spawned_worker = std::thread::Builder::new()
             .name("bingle-pending-sender".to_string())
             .spawn(move || {
-                while let Ok(work) = work_rx.recv() {
-                    let report = match &work {
-                        Work::Send(msg) => send_one(
-                            &worker_store,
-                            &*delivery,
-                            &worker_offline,
-                            msg,
-                            retries_enabled,
-                        ),
-                        Work::Forward(msg) => forward_one(&*worker_store, msg),
-                    };
-                    let id = report.id.clone();
-                    // The outcome is recorded: the message is no longer in flight.
-                    let (lock, finished) = &*worker_in_flight;
-                    if let Ok(mut current) = lock.lock() {
-                        *current = None;
+                with_dispatch(worker_dispatch.as_ref(), || {
+                    while let Ok(work) = work_rx.recv() {
+                        let report = match &work {
+                            Work::Send(msg) => send_one(
+                                &worker_store,
+                                &*delivery,
+                                &worker_offline,
+                                msg,
+                                retries_enabled,
+                            ),
+                            Work::Forward(msg) => forward_one(&*worker_store, msg),
+                        };
+                        let id = report.id.clone();
+                        // The outcome is recorded: the message is no longer in flight.
+                        let (lock, finished) = &*worker_in_flight;
+                        if let Ok(mut current) = lock.lock() {
+                            *current = None;
+                        }
+                        finished.notify_all();
+                        if worker_events.send(Event::Done { id, report }).is_err() {
+                            break; // scheduler gone
+                        }
                     }
-                    finished.notify_all();
-                    if worker_events.send(Event::Done { id, report }).is_err() {
-                        break; // scheduler gone
-                    }
-                }
-                tracing::debug!("[PendingSender] worker stopped");
+                    tracing::debug!("[PendingSender] worker stopped");
+                })
             });
         if let Err(e) = spawned_worker {
             tracing::error!("[PendingSender] could not start the worker thread: {e}");
@@ -382,18 +459,20 @@ impl PendingSender {
         let scheduler = std::thread::Builder::new()
             .name("bingle-pending-scheduler".to_string())
             .spawn(move || {
-                run_scheduler(
-                    &*scheduler_store,
-                    &scheduler_in_flight,
-                    options,
-                    &*ready,
-                    &*on_outcome,
-                    SchedulerChannels {
-                        events: event_rx,
-                        work: work_tx,
-                    },
-                    &scheduler_running,
-                )
+                with_dispatch(dispatch.as_ref(), || {
+                    run_scheduler(
+                        &*scheduler_store,
+                        &scheduler_in_flight,
+                        options,
+                        &*ready,
+                        &*on_outcome,
+                        SchedulerChannels {
+                            events: event_rx,
+                            work: work_tx,
+                        },
+                        &scheduler_running,
+                    )
+                })
             });
         let scheduler = match scheduler {
             Ok(handle) => Some(handle),
@@ -529,6 +608,24 @@ impl PendingSender {
 impl Drop for PendingSender {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The tracing dispatcher in effect where the sender is started, for its threads to log to, so a
+/// subscriber the caller set for its own scope (a test capturing logs, say) also sees the
+/// sender's lines. `None` when no subscriber is set at all: the threads then use the global
+/// default when they log, including one set after the sender started.
+fn caller_dispatch() -> Option<tracing::Dispatch> {
+    tracing::dispatcher::get_default(|current| {
+        (!current.is::<tracing::subscriber::NoSubscriber>()).then(|| current.clone())
+    })
+}
+
+/// Run `f` with `dispatch` as the thread's default, when there is one.
+fn with_dispatch<T>(dispatch: Option<&tracing::Dispatch>, f: impl FnOnce() -> T) -> T {
+    match dispatch {
+        Some(dispatch) => tracing::dispatcher::with_default(dispatch, f),
+        None => f(),
     }
 }
 
@@ -821,12 +918,22 @@ fn send_one(
             }
             Some(failure) => {
                 if indicates_peer_offline(failure.kind) {
-                    tracing::info!(
-                        "[PendingSender] {recipient} is unreachable: {}",
-                        failure.reason
-                    );
-                    if let Ok(mut o) = offline.lock() {
-                        o.mark_offline(recipient, Instant::now());
+                    // Log at info only when the recipient goes from reachable to unreachable; a
+                    // retry that finds them still unreachable logs at debug (issue #677).
+                    let newly_offline = offline
+                        .lock()
+                        .map(|mut o| o.mark_offline(recipient, Instant::now()))
+                        .unwrap_or(true);
+                    if newly_offline {
+                        tracing::info!(
+                            "[PendingSender] {recipient} is unreachable: {}",
+                            failure.reason
+                        );
+                    } else {
+                        tracing::debug!(
+                            "[PendingSender] {recipient} is unreachable: {}",
+                            failure.reason
+                        );
                     }
                 }
                 let retryable = failure.kind.is_retryable();

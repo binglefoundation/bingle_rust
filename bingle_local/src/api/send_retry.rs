@@ -215,10 +215,13 @@ impl OfflineWindow {
     }
 
     /// Mark `recipient` offline from `now` for the configured window, dropping any lapsed entries
-    /// so the map stays bounded.
-    pub fn mark_offline(&mut self, recipient: &str, now: Instant) {
+    /// so the map stays bounded. Returns whether this is a change: `true` when `recipient` was not
+    /// already offline at `now` (issue #677), `false` when it extends an open window.
+    pub fn mark_offline(&mut self, recipient: &str, now: Instant) -> bool {
         self.until.retain(|_, deadline| *deadline > now);
-        self.until.insert(recipient.to_string(), now + self.window);
+        self.until
+            .insert(recipient.to_string(), now + self.window)
+            .is_none()
     }
 
     /// Whether `recipient`'s offline window is still open at `now`.

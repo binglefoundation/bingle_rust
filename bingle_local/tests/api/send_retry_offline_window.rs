@@ -85,3 +85,25 @@ fn re_marking_extends_the_window() {
     assert!(window.is_offline("bob", t0 + WINDOW));
     assert!(!window.is_offline("bob", t1 + WINDOW));
 }
+
+#[test]
+fn marking_reports_only_the_change_to_offline() {
+    // The pending sender logs "is unreachable" at info only when this is true (issue #677).
+    let mut window = OfflineWindow::new(WINDOW);
+    let t0 = Instant::now();
+    assert!(window.mark_offline("bob", t0), "first failure");
+    assert!(
+        !window.mark_offline("bob", t0 + Duration::from_secs(10)),
+        "a retry inside the window"
+    );
+    window.clear("bob");
+    assert!(
+        window.mark_offline("bob", t0 + Duration::from_secs(20)),
+        "after being heard from"
+    );
+    let lapsed = t0 + Duration::from_secs(20) + WINDOW;
+    assert!(
+        window.mark_offline("bob", lapsed),
+        "after the window lapsed"
+    );
+}
