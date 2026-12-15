@@ -54,7 +54,6 @@ pub struct Router {
     sender: Mutex<Option<SendViaBingle>>,
     api: Mutex<Option<crate::api::bingle_api::BingleApiBothType>>,
     last_from: Mutex<Option<SocketAddr>>,
-    last_response_tag: Mutex<Option<String>>,
     on_message: Mutex<Option<Arc<crate::api::bingle_api::OnMessageHandler>>>,
     // DDB/relay context
     am_relay: std::sync::atomic::AtomicBool,
@@ -511,7 +510,6 @@ impl Router {
             sender: Mutex::new(None),
             api: Mutex::new(Some(api)),
             last_from: Mutex::new(None),
-            last_response_tag: Mutex::new(None),
             on_message: Mutex::new(None),
             am_relay: std::sync::atomic::AtomicBool::new(false),
             ddb_backend: Mutex::new(None),
@@ -550,18 +548,6 @@ impl Router {
     pub fn get_last_from(&self) -> Option<SocketAddr> {
         match self.last_from.lock() {
             Ok(g) => *g,
-            Err(_) => None,
-        }
-    }
-
-    pub fn set_last_response_tag(&self, tag: Option<String>) {
-        if let Ok(mut g) = self.last_response_tag.lock() {
-            *g = tag;
-        }
-    }
-    pub fn get_last_response_tag(&self) -> Option<String> {
-        match self.last_response_tag.lock() {
-            Ok(g) => g.clone(),
             Err(_) => None,
         }
     }
@@ -719,7 +705,6 @@ impl Router {
         self.set_sender(None);
         self.set_bingle_api(None);
         self.set_last_from(None);
-        self.set_last_response_tag(None);
         self.set_on_message(None);
         self.set_am_relay(false);
         self.set_ddb_backend(None);

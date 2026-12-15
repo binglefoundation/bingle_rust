@@ -495,8 +495,8 @@ pub trait MessageHandler {
             serde_json::Value::String("response".to_string()),
         );
         json_obj.insert("verifiedId".to_string(), serde_json::Value::String(my_id));
-        // If responseTag was provided on request context, echo it
-        if let Some(tag) = from.router.get_last_response_tag() {
+        // Echo the ping's own tag as responseTag
+        if let Some(tag) = msg.tag.clone() {
             json_obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
         }
         let ack_text = format!("ACK: {}", msg.text.clone().unwrap_or_default());
@@ -613,7 +613,9 @@ pub trait MessageHandler {
             "channel".to_string(),
             serde_json::Value::Number(serde_json::Number::from(ch as u64)),
         );
-        if let Some(tag) = router.get_last_response_tag() {
+        // Echo the Call's own tag. It is read from the request, not from shared router state, so a
+        // message routed while RelayCalled was being sent can't replace or clear it (#675).
+        if let Some(tag) = msg.tag.clone() {
             obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
         }
         from.push_response(serde_json::Value::Object(obj));
@@ -660,7 +662,7 @@ pub trait MessageHandler {
             _msg.clone(),
         )));
     }
-    fn on_relay_listen(&self, api: Arc<dyn BingleApiBoth>, from: &FromStruct, _msg: &RelayListen) {
+    fn on_relay_listen(&self, api: Arc<dyn BingleApiBoth>, from: &FromStruct, msg: &RelayListen) {
         // Only process on relay nodes
         let router = &from.router;
         if !router.get_am_relay() {
@@ -688,14 +690,14 @@ pub trait MessageHandler {
             .trim_end_matches(crate::protocol::ISSUER_SUFFIX)
             .to_string();
         let _ok = api.turn_handle_listen(source_id, src);
-        // Build and stash a ListenResponse; include responseTag if present
+        // Build and stash a ListenResponse, echoing the Listen's own tag as responseTag
         let mut obj = serde_json::Map::new();
         obj.insert("app".to_string(), serde_json::Value::Null);
         obj.insert(
             "type".to_string(),
             serde_json::Value::String("ListenResponse".to_string()),
         );
-        if let Some(tag) = router.get_last_response_tag() {
+        if let Some(tag) = msg.tag.clone() {
             obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
         }
         from.push_response(serde_json::Value::Object(obj));
@@ -706,12 +708,12 @@ pub trait MessageHandler {
         let sender_opt = router_opt.as_ref().and_then(|r| r.get_sender());
         if sender_opt.is_none() {
             warn!("[handlers::on_relay_check] No sender available");
-            if let Some(router) = router_opt {
+            if router_opt.is_some() {
                 // Use typed Fail message per OpenAPI instead of building a raw map
                 let fail = Fail {
                     app: None,
                     typ: "fail".to_string(),
-                    response_tag: router.get_last_response_tag(),
+                    response_tag: msg.tag.clone(),
                     reason: "no sender available".to_string(),
                 };
                 let json = serde_json::to_value(fail).unwrap_or(serde_json::Value::Null);
@@ -966,7 +968,7 @@ impl MessageHandler for DefaultPrintingHandler {
             let mut obj = serde_json::Map::new();
             obj.insert("app".to_string(), serde_json::Value::String("ddb".into()));
             obj.insert("type".to_string(), serde_json::Value::String("fail".into()));
-            if let Some(tag) = router.get_last_response_tag() {
+            if let Some(tag) = msg_tag {
                 obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
             }
             obj.insert(
@@ -1024,7 +1026,7 @@ impl MessageHandler for DefaultPrintingHandler {
                 let mut obj = serde_json::Map::new();
                 obj.insert("app".to_string(), serde_json::Value::String("ddb".into()));
                 obj.insert("type".to_string(), serde_json::Value::String("fail".into()));
-                if let Some(tag) = router.get_last_response_tag() {
+                if let Some(tag) = msg_tag {
                     obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
                 }
                 obj.insert(
@@ -1037,7 +1039,7 @@ impl MessageHandler for DefaultPrintingHandler {
             let mut obj = serde_json::Map::new();
             obj.insert("app".to_string(), serde_json::Value::String("ddb".into()));
             obj.insert("type".to_string(), serde_json::Value::String("fail".into()));
-            if let Some(tag) = router.get_last_response_tag() {
+            if let Some(tag) = msg_tag {
                 obj.insert("responseTag".to_string(), serde_json::Value::String(tag));
             }
             obj.insert(
