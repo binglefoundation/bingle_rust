@@ -1978,7 +1978,7 @@ impl Engine {
                         }
                         tracing::info!("[Engine::route_incoming] routing message {:?}", msg);
                         if let Some(h) = custom_handler {
-                            router.route(h.as_ref(), &msg, issuer);
+                            router.route(h.as_ref(), &msg, issuer, from);
                         } else {
                             router.route_with_network(DefaultPrintingHandler, &msg, issuer, from);
                         }
@@ -2123,12 +2123,10 @@ impl Engine {
                     router_arc.set_ddb_backend(Some(ddb_backend.clone()));
 
                     // 4) Engine routing logic (inline to avoid &self)
-                    // Record last sender for reply helpers
-                    router_arc.set_last_from(from.inet_socket_address());
-
                     // Try JSON parse to extract the response tag and fulfill waiters. A request's
                     // own `tag` travels with the parsed message into its handler, which echoes it
-                    // back as `responseTag` (#675); nothing about it is kept on the router.
+                    // back as `responseTag` (#675), and its handler gets the sender's endpoint in
+                    // `FromStruct::network_source_key` (#682); neither is kept on the router.
                     if let Ok(s) = std::str::from_utf8(data)
                         && let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
                             tracing::info!(

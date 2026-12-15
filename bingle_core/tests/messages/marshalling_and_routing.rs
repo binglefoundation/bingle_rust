@@ -1,3 +1,4 @@
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::MockApiBoth;
 use crate::util::test_util::init_test_logging;
 use bingle_core::messages::*;
@@ -142,6 +143,6 @@ pub fn integration_unimplemented_handler_prints_without_panic() {
         crate::util::reusable_mock_api::to_weak(MockApiBoth::new()),
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 }

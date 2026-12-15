@@ -5,6 +5,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth};
 use bingle_core::engine::EngineState;
 use bingle_core::messages::types::RelayTriangleTest3;
@@ -69,7 +70,7 @@ pub fn triangle_test3_triggers_ddb_register_and_sets_registered() {
         app: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     // Assert: registration was initiated and state eventually set to Registered
@@ -137,7 +138,7 @@ pub fn triangle_test3_triggers_relay_registration_sequence() {
         app: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     let start = Instant::now();

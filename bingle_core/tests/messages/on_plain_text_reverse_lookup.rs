@@ -6,6 +6,7 @@ use std::sync::{
 use bingle_core::messages::handlers::MessageHandler;
 use bingle_core::messages::types::{Message, PlainTextMessage};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api;
 
 struct DefaultHandler;
@@ -68,7 +69,7 @@ fn on_plain_text_uses_reverse_lookup_success() {
     let msg = Message::PlainText(pt);
     let handler = DefaultHandler;
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "ID123");
+        router.route(&handler, &msg, "ID123", &unknown_endpoint());
     });
 
     assert!(CALLED.load(Ordering::SeqCst), "on_message was not called");
@@ -109,7 +110,7 @@ fn on_plain_text_reverse_lookup_not_found_logs_and_skips_callback() {
     let msg = Message::PlainText(pt);
     let handler = DefaultHandler;
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "UNKNOWN_ID");
+        router.route(&handler, &msg, "UNKNOWN_ID", &unknown_endpoint());
     });
 
     assert!(

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::{InnerBingleApi, InnerBingleApiInternal, MockApiBoth};
 use bingle_core::messages::handlers::DefaultPrintingHandler;
 use bingle_core::messages::router::Router;
@@ -90,7 +91,7 @@ pub fn report_failed_ripple_ignored_when_not_relay() {
     let handler = DefaultPrintingHandler;
     let msg = make_report_failed_ripple(FAILED_RELAY);
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, RELAY_SENDER_ISSUER);
+        router.route(&handler, &msg, RELAY_SENDER_ISSUER, &unknown_endpoint());
     });
     // reaching here without panic verifies relay_mark_suspect was not called
 }
@@ -112,7 +113,7 @@ pub fn report_failed_ripple_ignored_when_sender_not_relay() {
     let handler = DefaultPrintingHandler;
     let msg = make_report_failed_ripple(FAILED_RELAY);
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, RELAY_SENDER_ISSUER);
+        router.route(&handler, &msg, RELAY_SENDER_ISSUER, &unknown_endpoint());
     });
 
     assert!(
@@ -137,7 +138,7 @@ pub fn report_failed_ripple_marks_failed_when_sender_is_relay() {
     let handler = DefaultPrintingHandler;
     let msg = make_report_failed_ripple(FAILED_RELAY);
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, RELAY_SENDER_ISSUER);
+        router.route(&handler, &msg, RELAY_SENDER_ISSUER, &unknown_endpoint());
     });
 
     assert_eq!(

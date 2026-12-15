@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::{InnerBingleApi, InnerBingleApiInternal, MockApiBoth};
 use crate::util::test_util::signed_root_relay;
 use bingle_core::engine::RelayState;
@@ -144,7 +145,7 @@ pub fn relay_report_failed_ignored_when_not_relay() {
     let handler = DefaultPrintingHandler;
     let msg = make_relay_report_failed("RELAY_A");
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDER.");
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint());
     });
     // reaching here without panic verifies ripple was not called
 }
@@ -171,7 +172,7 @@ pub fn relay_report_failed_ripples_on_send_failure() {
     let handler = DefaultPrintingHandler;
     let msg = make_relay_report_failed("RELAY_B");
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDER.");
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint());
     });
 
     let called = ripple_called.lock().expect("lock ripple_called");
@@ -215,7 +216,7 @@ pub fn relay_report_failed_ripples_on_non_available_response() {
     let handler = DefaultPrintingHandler;
     let msg = make_relay_report_failed("RELAY_C");
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDER.");
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint());
     });
 
     let called = ripple_called.lock().expect("lock ripple_called");
@@ -281,7 +282,7 @@ pub fn relay_report_failed_no_ripple_when_available() {
     let handler = DefaultPrintingHandler;
     let msg = make_relay_report_failed("RELAY_D");
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDER.");
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint());
     });
     // reaching here without panic verifies ripple was not called
 }
@@ -307,7 +308,7 @@ pub fn relay_report_failed_no_ripple_when_already_suspect() {
     let handler = DefaultPrintingHandler;
     let msg = make_relay_report_failed("RELAY_E");
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDER.");
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint());
     });
 
     assert_eq!(*suspected.lock().expect("lock suspected"), vec!["RELAY_E"]);

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::MockApiBoth;
 use bingle_core::api::bingle_api::BingleApiBoth;
 use bingle_core::messages::handlers::MessageHandler;
@@ -48,7 +49,7 @@ pub fn route_passes_from_id_into_handler() {
         tag: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "ALGOADDR123");
+        router.route(&handler, &msg, "ALGOADDR123", &unknown_endpoint());
     });
     let got = store.lock().unwrap().clone();
     assert_eq!(got.as_deref(), Some("ALGOADDR123"));

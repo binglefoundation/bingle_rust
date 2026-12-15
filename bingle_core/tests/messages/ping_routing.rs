@@ -1,3 +1,4 @@
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::messages::Router;
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +57,7 @@ pub fn route_invokes_on_ping_ping() {
         data: None,
     };
     let msg = Message::Ping(PingMessage::Ping(ping));
-    router.route(&handler, &msg, "SOMEISSUER.");
+    router.route(&handler, &msg, "SOMEISSUER.", &unknown_endpoint());
 
     let got = *flag.lock().unwrap();
     assert!(got, "on_ping_ping was not called");

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::MockApiBoth;
 use bingle_core::api::bingle_api::{
     BingleApi, BingleApiInternal, Handle, NetworkEndpoint, OnConnectHandler, OnMessageHandler,
@@ -210,8 +211,9 @@ pub fn ddb_get_relays_status_returns_response_when_relay_available() {
     let msg = Message::Ddb(DdbMessage::GetRelaysStatus(get));
 
     let handler = DefaultPrintingHandler;
-    let responses =
-        Router::with_current_router(router.clone(), || router.route(&handler, &msg, "SENDER."));
+    let responses = Router::with_current_router(router.clone(), || {
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint())
+    });
 
     // Assert: outbound response exists and is relays status response
     let out = responses.into_iter().next().expect("expected response");
@@ -271,8 +273,9 @@ pub fn ddb_get_relays_status_returns_fail_when_not_allowed() {
         data: None,
     };
     let msg = Message::Ddb(DdbMessage::GetRelaysStatus(get));
-    let responses1 =
-        Router::with_current_router(router.clone(), || router.route(&handler, &msg, "SENDER."));
+    let responses1 = Router::with_current_router(router.clone(), || {
+        router.route(&handler, &msg, "SENDER.", &unknown_endpoint())
+    });
     let out1 = responses1.into_iter().next().expect("response");
     assert_eq!(
         out1.get("type")
@@ -286,8 +289,9 @@ pub fn ddb_get_relays_status_returns_fail_when_not_allowed() {
     router2.set_bingle_api(Some(crate::util::mock_bingle_api::to_weak(
         MockApiBoth::new_with_internal_override(Arc::new(InternalStarting)),
     )));
-    let responses2 =
-        Router::with_current_router(router2.clone(), || router2.route(&handler, &msg, "SENDER."));
+    let responses2 = Router::with_current_router(router2.clone(), || {
+        router2.route(&handler, &msg, "SENDER.", &unknown_endpoint())
+    });
     let out2 = responses2.into_iter().next().expect("response");
     assert_eq!(
         out2.get("type")

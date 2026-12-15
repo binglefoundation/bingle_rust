@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth};
+use bingle_core::api::bingle_api::NetworkEndpoint;
 use bingle_core::messages::handlers::DefaultPrintingHandler;
 use bingle_core::messages::router::Router;
 use bingle_core::messages::types::RelayCalled;
@@ -44,13 +45,17 @@ fn route_relay_called(
     let router = Arc::new(Router::new(
         crate::util::reusable_mock_api::to_weak_api_both(api.clone()),
     ));
-    router.set_last_from(Some(relay_addr));
     let msg = Message::Relay(RelayMessage::RelayCalled(RelayCalled {
         app: None,
         channel,
     }));
     Router::with_current_router(router.clone(), || {
-        router.route(&DefaultPrintingHandler, &msg, "CALLERID");
+        router.route(
+            &DefaultPrintingHandler,
+            &msg,
+            "CALLERID",
+            &NetworkEndpoint::new_direct(relay_addr),
+        );
     });
     called.lock().unwrap().clone()
 }

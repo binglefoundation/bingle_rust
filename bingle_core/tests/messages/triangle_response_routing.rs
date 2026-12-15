@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::MockApiBoth;
 use bingle_core::api::bingle_api::BingleApiBoth;
 use bingle_core::messages::handlers::MessageHandler;
@@ -45,7 +46,7 @@ pub fn router_dispatches_triangle_test1_response() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "SENDERID");
+        router.route(&handler, &msg, "SENDERID", &unknown_endpoint());
     });
 
     assert!(*hit.lock().unwrap());

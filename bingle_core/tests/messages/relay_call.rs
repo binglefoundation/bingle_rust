@@ -62,9 +62,6 @@ pub fn relay_call_allocates_channel_and_maps_pair() {
     assert!(turn.handle_listen("CALLERID", &caller));
     assert!(turn.handle_listen("CALLEEID", &callee));
 
-    // Source of message is caller
-    router.set_last_from(Some(caller));
-
     // Install a sender to capture RelayCalled sent to callee
     let captured: Arc<Mutex<Option<(NetworkEndpoint, String, serde_json::Value)>>> =
         Arc::new(Mutex::new(None));
@@ -85,7 +82,13 @@ pub fn relay_call_allocates_channel_and_maps_pair() {
     }));
     let responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &call, "CALLERID")
+            // The source of the message is the caller
+            router.route(
+                &handler,
+                &call,
+                "CALLERID",
+                &NetworkEndpoint::new_direct(caller),
+            )
         });
 
     // Assert: RelayResponse with channel

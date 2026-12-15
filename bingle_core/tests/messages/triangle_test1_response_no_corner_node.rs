@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::engine::EngineState;
 use bingle_core::messages::marshal::{from_json_str, to_json_value};
 use bingle_core::messages::types::{
@@ -141,7 +142,7 @@ pub fn no_corner_node_sets_nat_restricted_immediately() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     // The no_corner_node path spawns a thread (without the 10s delay) that sets the state.
@@ -198,7 +199,7 @@ pub fn no_corner_node_reclassifies_when_registered_but_nat_unknown() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     let start = std::time::Instant::now();
@@ -243,7 +244,7 @@ pub fn no_corner_node_does_not_downgrade_registered_with_concrete_nat() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     // Give the spawned handler thread time to run (and confirm it does not change state).
@@ -271,7 +272,7 @@ pub fn no_corner_node_does_not_override_endpoint_available() {
         app: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &t3, "FROMID");
+        router.route(&handler, &t3, "FROMID", &unknown_endpoint());
     });
     assert_eq!(mock_internal.get_state(), EngineState::EndpointAvailable);
 
@@ -284,7 +285,7 @@ pub fn no_corner_node_does_not_override_endpoint_available() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     let st = mock_internal.get_state();

@@ -221,14 +221,18 @@ pub fn bingle_api_send_via_relay() {
 
     // 3) B sends RelayListen to the relay to register its id -> address mapping
     tracing::info!("B sending RelayListen");
-    router.set_last_from(Some(b_addr));
     let listen_msg = Message::Relay(RelayMessage::Listen(RelayListen {
         app: None,
         tag: None,
     }));
     let listen_responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &listen_msg, b_id)
+            router.route(
+                &handler,
+                &listen_msg,
+                b_id,
+                &NetworkEndpoint::new_direct(b_addr),
+            )
         });
     assert_eq!(turn.lookup_addr_by_id(b_id), Some(b_addr));
     let listen_out = listen_responses
@@ -289,7 +293,6 @@ pub fn bingle_api_send_via_relay() {
     let a_addr = api
         .access_unsafe_for_tests(|a: &mut BingleApiImpl| a.engine_local_bind_addr_for_tests())
         .expect("api local bind addr");
-    router.set_last_from(Some(a_addr));
     api.engine_for_tests()
         .set_last_public_addr4(Some(crate::util::test_util::ipv4(a_addr)));
     let call_msg = Message::Relay(RelayMessage::Call(RelayCall {
@@ -299,7 +302,12 @@ pub fn bingle_api_send_via_relay() {
     }));
     let call_responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &call_msg, "AID")
+            router.route(
+                &handler,
+                &call_msg,
+                "AID",
+                &NetworkEndpoint::new_direct(a_addr),
+            )
         });
     let out = call_responses
         .into_iter()
