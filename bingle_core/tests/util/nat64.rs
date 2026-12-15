@@ -376,3 +376,98 @@ pub fn addresses_under_a_retired_prefix_are_recognised() {
     assert!(!n.is_retired_synthesis(&plain6));
     assert!(!n.is_retired_synthesis(&"192.0.2.10:3478".parse().unwrap()));
 }
+
+// ── STUN name lookups as evidence of no IPv4 route (issue #674) ─────────────
+
+fn without_nat64() -> Nat64 {
+    Nat64::new(
+        Box::new(FakeResolver {
+            aaaa: vec![],
+            synthesised_prefix: None,
+        }),
+        None,
+    )
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv6_only_lookup_with_no_nat64_marks_ipv4_unreachable() {
+    let n = without_nat64();
+    assert!(n.rediscover().is_empty());
+    n.note_stun_lookup(false, true);
+    assert!(n.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_lookup_that_returns_nothing_leaves_ipv4_alone() {
+    let n = without_nat64();
+    n.rediscover();
+    n.note_stun_lookup(false, false);
+    assert!(!n.ipv4_unreachable());
+
+    // Nor does it undo an earlier finding.
+    n.note_stun_lookup(false, true);
+    n.note_stun_lookup(false, false);
+    assert!(n.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_lookup_with_ipv4_clears_the_finding() {
+    let n = without_nat64();
+    n.rediscover();
+    n.note_stun_lookup(false, true);
+    assert!(n.ipv4_unreachable());
+    n.note_stun_lookup(true, true);
+    assert!(!n.ipv4_unreachable());
+
+    // A failed send's finding too: the resolver returning A records means there is a route.
+    n.note_ipv4_unreachable();
+    n.note_stun_lookup(true, false);
+    assert!(!n.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_lookup_before_discovery_waits_for_it() {
+    let n = without_nat64();
+    n.note_stun_lookup(false, true);
+    assert!(
+        !n.ipv4_unreachable(),
+        "with no discovery yet, no prefix doesn't mean no NAT64"
+    );
+    n.rediscover();
+    assert!(n.ipv4_unreachable(), "discovery found no NAT64");
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv6_only_lookup_on_a_nat64_network_is_not_evidence() {
+    // DNS64 answers A-only names with synthesised AAAA records, and IPv4 goes through NAT64.
+    let p: Nat64Prefix = "64:ff9b::/96".parse().unwrap();
+    let n = Nat64::new(
+        Box::new(FakeResolver {
+            aaaa: vec![p.embed(Ipv4Addr::new(192, 0, 0, 170))],
+            synthesised_prefix: None,
+        }),
+        None,
+    );
+    n.note_stun_lookup(false, true);
+    assert_eq!(n.rediscover(), vec![p]);
+    n.note_stun_lookup(false, true);
+    assert!(!n.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_network_change_forgets_the_old_lookup() {
+    let n = without_nat64();
+    n.note_stun_lookup(false, true);
+    n.note_network_change();
+    n.rediscover();
+    assert!(
+        !n.ipv4_unreachable(),
+        "the old network's lookup says nothing about the new one"
+    );
+}

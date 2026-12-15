@@ -279,8 +279,9 @@ impl Engine {
         std::thread::spawn(move || {
             let _guard = span.enter();
             loop {
-                // Wait for IPv4 to settle, but no longer once a send has shown there is no IPv4
-                // route and no NAT64: IPv4 can't come, so waiting only delays registration (#659).
+                // Wait for IPv4 to settle, but no longer once a send (#659) or the STUN name
+                // lookup (#674) has shown there is no IPv4 route and no NAT64: IPv4 can't come, so
+                // waiting only delays registration.
                 let deadline = std::time::Instant::now() + grace;
                 while std::time::Instant::now() < deadline {
                     let Some(api) = api_weak.upgrade() else {

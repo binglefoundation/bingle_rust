@@ -257,9 +257,19 @@ pub struct Nat64 {
     no_ipv4_route_since: Mutex<Option<Instant>>,
     hold: Duration,
     /// Whether IPv4 peers can't be reached at all: the latest send to one failed because the
-    /// network has no IPv4 route, with no NAT64 prefix to carry it (issue #624). Cleared by a send
-    /// to an IPv4 peer that goes out, and on a network change.
+    /// network has no IPv4 route, with no NAT64 prefix to carry it (issue #624), or the STUN names
+    /// resolved to IPv6 addresses only on a network discovery found no NAT64 on (issue #674).
+    /// Cleared by a send to an IPv4 peer that goes out, by a lookup that returns IPv4 addresses,
+    /// and on a network change.
     ipv4_unreachable: AtomicBool,
+    /// Whether the latest STUN name lookup returned IPv6 addresses but no IPv4 one: with no IPv4
+    /// route, the system resolver returns no A records (issue #674). Kept apart from
+    /// `ipv4_unreachable` because the lookup can finish before NAT64 discovery does, and
+    /// discovery clears that flag.
+    stun_lookup_lacks_ipv4: AtomicBool,
+    /// Whether discovery has finished since the last network change, so that no prefix means
+    /// this network has no NAT64 rather than that it isn't known yet.
+    discovered: AtomicBool,
     /// Prefixes no longer in use, newest last, so STUN addresses synthesised under them can be
     /// dropped and a prefix found unreachable isn't taken back at once (issue #626).
     retired: Mutex<Vec<Retired>>,
@@ -292,6 +302,8 @@ impl Nat64 {
             no_ipv4_route_since: Mutex::new(None),
             hold: NO_IPV4_ROUTE_HOLD,
             ipv4_unreachable: AtomicBool::new(false),
+            stun_lookup_lacks_ipv4: AtomicBool::new(false),
+            discovered: AtomicBool::new(false),
             retired: Mutex::new(Vec::new()),
             stale_hold: STALE_PREFIX_HOLD,
             on_change: Mutex::new(None),
@@ -303,11 +315,14 @@ impl Nat64 {
     }
 
     /// Note that the device's network changed: for [`NETWORK_CHANGE_WINDOW`], a single no-route
-    /// failure through NAT64 means the prefix is the old network's.
+    /// failure through NAT64 means the prefix is the old network's. What the STUN names resolved
+    /// to, and whether discovery has run, were the old network's too.
     pub fn note_network_change(&self) {
         if let Ok(mut g) = self.network_changed_at.lock() {
             *g = Some(Instant::now());
         }
+        self.stun_lookup_lacks_ipv4.store(false, Ordering::SeqCst);
+        self.discovered.store(false, Ordering::SeqCst);
     }
 
     fn just_changed_network(&self) -> bool {
@@ -456,6 +471,8 @@ impl Nat64 {
     /// a network change. Returns the prefixes now in use.
     pub fn rediscover(&self) -> Vec<Nat64Prefix> {
         self.clear_no_ipv4_route();
+        // A STUN lookup that finishes meanwhile is held until the prefixes are known.
+        self.discovered.store(false, Ordering::SeqCst);
         self.ipv4_unreachable.store(false, Ordering::SeqCst);
         self.nat64_failures.store(0, Ordering::SeqCst);
         let found = if let Some(p) = self.configured {
@@ -486,7 +503,41 @@ impl Nat64 {
         }
         tracing::info!("[nat64] prefixes: {:?}", found);
         self.replace_prefixes(found.clone(), None);
+        self.discovered.store(true, Ordering::SeqCst);
+        // A STUN lookup that finished before discovery found no IPv4 addresses (issue #674).
+        self.apply_stun_lookup();
         found
+    }
+
+    /// Note which address families a lookup of the STUN names returned (issue #674). IPv6
+    /// addresses with no IPv4 one, on a network with no NAT64 prefix, is the same evidence as a
+    /// failed IPv4 send: there is no IPv4 route, so IPv4 peers can't be reached. A lookup with
+    /// IPv4 addresses clears that, however it was found; a lookup that returned nothing (no
+    /// network, or DNS down) says nothing about IPv4 in particular and changes nothing. Until
+    /// discovery has run on this network, an IPv6-only lookup is held, and applied when discovery
+    /// finds no prefix.
+    pub fn note_stun_lookup(&self, has_ipv4: bool, has_ipv6: bool) {
+        if has_ipv4 {
+            self.stun_lookup_lacks_ipv4.store(false, Ordering::SeqCst);
+            if self.ipv4_unreachable.swap(false, Ordering::SeqCst) {
+                tracing::info!("[nat64] STUN names resolve to IPv4 again; trying IPv4 peers");
+            }
+        } else if has_ipv6 {
+            self.stun_lookup_lacks_ipv4.store(true, Ordering::SeqCst);
+            self.apply_stun_lookup();
+        }
+    }
+
+    /// Mark IPv4 peers unreachable if the latest STUN lookup found no IPv4 address and discovery
+    /// has found no NAT64 prefix on this network.
+    fn apply_stun_lookup(&self) {
+        if self.stun_lookup_lacks_ipv4.load(Ordering::SeqCst)
+            && self.discovered.load(Ordering::SeqCst)
+            && self.prefixes().is_empty()
+        {
+            tracing::debug!("[nat64] the STUN names resolve to IPv6 addresses only");
+            self.note_ipv4_unreachable();
+        }
     }
 
     /// The prefixes in use (configured or last discovered).

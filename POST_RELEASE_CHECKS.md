@@ -36,13 +36,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #659 with no IPv4 route, the engine stops trying IPv4 and doesn't blame relays for it
 
-- **Merged in:** #659's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.2 no relay was blamed and the triangle test used IPv6, but a cold start still waited 30 seconds before registering over IPv6 (#674), so run it again once #674 ships.
+- **Merged in:** #659's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.2 no relay was blamed and the triangle test used IPv6, but a cold start still waited 30 seconds before registering over IPv6 (#674). Run it again on 0.4.3, which ships #674's fix: a STUN name lookup that returns IPv6 addresses only, with no NAT64, now marks IPv4 unreachable, so the cold start takes the fast path. Part of #674 too: post the result on both issues.
 - **Needs:** a TestNet Debug build of the app on an iPhone, attached from Xcode (Xcode can't install without IPv4); the dual-stack Wi-Fi with Configure IP set to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty); `bingle_cli chat` on the Mac.
 - **Steps:**
   1. With IPv4 on Manual, start the app from the home screen.
   2. Watch the log until it registers, then send a message each way.
 - **Passes when:**
-  - the log shows `no IPv4 route and no NAT64; registering over IPv6 without waiting`, and `registered over IPv6` within about 5 seconds of the first IPv6 STUN answer, instead of after the 30-second wait;
+  - the log shows `[nat64] IPv4 peers unreachable` soon after `[nat64] prefixes: []`, then `no IPv4 route and no NAT64; registering over IPv6 without waiting`, and `registered over IPv6` within about 5 seconds of the first IPv6 STUN answer, instead of after the 30-second wait;
+  - the connection indicator shows IPv6 within a few seconds, not a question mark for 30;
   - the IPv6 triangle test goes to the relay's IPv6 address (`IPv6 triangle: TriangleTest1 … sent to relay [<IPv6>]`), with no `os error 51`;
   - no relay is put on backoff or reported for a local failure: any `no local route to …; not counted against it` line is followed by no `unreachable (LocalBackoff)` or failure report for that relay;
   - both messages arrive.
