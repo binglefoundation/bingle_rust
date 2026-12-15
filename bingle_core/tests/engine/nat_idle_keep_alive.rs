@@ -165,9 +165,13 @@ impl SimRelay {
                     let Ok(msg) = serde_json::from_slice::<Message>(&buf[..n]) else {
                         continue;
                     };
-                    router.set_last_from(Some(from));
                     Router::with_current_router(router.clone(), || {
-                        router.route(&DefaultPrintingHandler, &msg, CLIENT_ID)
+                        router.route(
+                            &DefaultPrintingHandler,
+                            &msg,
+                            CLIENT_ID,
+                            &NetworkEndpoint::new_direct(from),
+                        )
                     });
                 }
             })

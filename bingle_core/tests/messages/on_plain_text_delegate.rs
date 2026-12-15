@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::MockApiBoth;
 use bingle_core::api::bingle_api::BingleApiBoth;
 use bingle_core::messages::handlers::MessageHandler;
@@ -55,7 +56,7 @@ pub fn on_plain_text_calls_handler_implementation() {
         sink: received.clone(),
     };
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "from-handle");
+        router.route(&handler, &msg, "from-handle", &unknown_endpoint());
     });
 
     assert!(

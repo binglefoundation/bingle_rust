@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::engine::EngineState;
 use bingle_core::messages::types::{RelayTriangleTest1Response, RelayTriangleTest3};
 use bingle_core::messages::{Message, RelayMessage};
@@ -59,7 +60,7 @@ pub fn triangle_test1_response_sets_nat_restricted_when_not_available() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
 
     // Poll for up to 20 seconds for the spawned thread to set NATRestricted
@@ -98,7 +99,7 @@ pub fn triangle_test1_response_does_not_override_endpoint_available() {
         app: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &t3, "FROMID");
+        router.route(&handler, &t3, "FROMID", &unknown_endpoint());
     });
 
     // Verify EndpointAvailable
@@ -114,7 +115,7 @@ pub fn triangle_test1_response_does_not_override_endpoint_available() {
         },
     ));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-        router.route(&handler, &t1r, "FROMID");
+        router.route(&handler, &t1r, "FROMID", &unknown_endpoint());
     });
 
     // Assert: still EndpointAvailable

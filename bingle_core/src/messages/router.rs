@@ -53,7 +53,6 @@ pub fn origin_allowed(msg: &Message, sender_id: &str, is_relay: impl FnOnce(&str
 pub struct Router {
     sender: Mutex<Option<SendViaBingle>>,
     api: Mutex<Option<crate::api::bingle_api::BingleApiBothType>>,
-    last_from: Mutex<Option<SocketAddr>>,
     on_message: Mutex<Option<Arc<crate::api::bingle_api::OnMessageHandler>>>,
     // DDB/relay context
     am_relay: std::sync::atomic::AtomicBool,
@@ -509,7 +508,6 @@ impl Router {
         Self {
             sender: Mutex::new(None),
             api: Mutex::new(Some(api)),
-            last_from: Mutex::new(None),
             on_message: Mutex::new(None),
             am_relay: std::sync::atomic::AtomicBool::new(false),
             ddb_backend: Mutex::new(None),
@@ -536,18 +534,6 @@ impl Router {
     pub fn get_bingle_api(&self) -> Option<Arc<dyn BingleApiBoth>> {
         match self.api.lock() {
             Ok(g) => g.as_ref().and_then(|w| w.upgrade()),
-            Err(_) => None,
-        }
-    }
-
-    pub fn set_last_from(&self, addr: Option<SocketAddr>) {
-        if let Ok(mut g) = self.last_from.lock() {
-            *g = addr;
-        }
-    }
-    pub fn get_last_from(&self) -> Option<SocketAddr> {
-        match self.last_from.lock() {
-            Ok(g) => *g,
             Err(_) => None,
         }
     }
@@ -674,17 +660,16 @@ impl Router {
         );
     }
 
+    /// Route `msg` on the calling thread and return the responses its handler stashed.
+    /// `from_ep` is the endpoint the message came from: handlers that need the sender's address
+    /// read it from there, so it must be this message's own endpoint (#682).
     pub fn route<H: MessageHandler + ?Sized>(
         self: &Arc<Self>,
         handler: &H,
         msg: &Message,
         from_id: &str,
+        from_ep: &NetworkEndpoint,
     ) -> Vec<serde_json::Value> {
-        let nsk = if let Some(addr) = self.get_last_from() {
-            NetworkEndpoint::new_direct(addr)
-        } else {
-            NetworkEndpoint::new_direct("0.0.0.0:0".parse().unwrap())
-        };
         let Some(api_base) = self.get_bingle_api() else {
             tracing::warn!("[router::route] No BingleApi available to pass to handler");
             return Vec::new();
@@ -694,7 +679,7 @@ impl Router {
         });
         let from = FromStruct {
             id: from_id.to_string(),
-            network_source_key: nsk,
+            network_source_key: from_ep.clone(),
             router: self.clone(),
             responses: Arc::new(Mutex::new(Vec::new())),
         };
@@ -704,7 +689,6 @@ impl Router {
     pub fn clear_for_tests(&self) {
         self.set_sender(None);
         self.set_bingle_api(None);
-        self.set_last_from(None);
         self.set_on_message(None);
         self.set_am_relay(false);
         self.set_ddb_backend(None);

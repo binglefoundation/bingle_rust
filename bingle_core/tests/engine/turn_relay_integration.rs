@@ -124,14 +124,18 @@ pub fn end_to_end_turn_relay_forwards_payload() {
     let handler = DefaultPrintingHandler;
 
     // 1) Simulate B sending RelayListen to the relay
-    router.set_last_from(Some(b_addr));
     let listen_msg = Message::Relay(RelayMessage::Listen(RelayListen {
         app: None,
         tag: None,
     }));
     let listen_responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &listen_msg, "BID")
+            router.route(
+                &handler,
+                &listen_msg,
+                "BID",
+                &NetworkEndpoint::new_direct(b_addr),
+            )
         });
     // Validate id->addr registration
     assert_eq!(turn.lookup_addr_by_id("BID"), Some(b_addr));
@@ -147,7 +151,6 @@ pub fn end_to_end_turn_relay_forwards_payload() {
     );
 
     // 2) Simulate A sending RelayCall(calledId=BID) to the relay
-    router.set_last_from(Some(a_addr));
     let call_msg = Message::Relay(RelayMessage::Call(RelayCall {
         app: None,
         called_id: "BID".to_string(),
@@ -155,7 +158,12 @@ pub fn end_to_end_turn_relay_forwards_payload() {
     }));
     let call_responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &call_msg, "AID")
+            router.route(
+                &handler,
+                &call_msg,
+                "AID",
+                &NetworkEndpoint::new_direct(a_addr),
+            )
         });
     // Extract channel from outbound response
     let out = call_responses

@@ -73,8 +73,12 @@ fn relay_router() -> (Arc<Router>, Arc<TurnHandlerImpl>) {
     router.set_am_relay(true);
     assert!(turn.handle_listen("CALLERID", &addr(9201)));
     assert!(turn.handle_listen("CALLEEID", &addr(9202)));
-    router.set_last_from(Some(addr(9201)));
     (router, turn)
+}
+
+/// The endpoint the caller's messages arrive from.
+fn caller_endpoint() -> NetworkEndpoint {
+    NetworkEndpoint::new_direct(addr(9201))
 }
 
 /// Install a sender that records everything the handlers send.
@@ -102,7 +106,7 @@ fn call(tag: Option<&str>) -> Message {
 #[cfg(not(target_os = "ios"))]
 pub fn call_reply_keeps_its_tag_when_messages_arrive_during_relay_called() {
     let (router, _turn) = relay_router();
-    let endpoint = NetworkEndpoint::new_direct(addr(9201));
+    let endpoint = caller_endpoint();
 
     // The sender stands in for the network. While the relay sends RelayCalled to the callee (in
     // production it then waits for the callee's ACK), other messages arrive and are routed on
@@ -180,12 +184,22 @@ pub fn call_reply_keeps_its_tag_when_messages_arrive_during_relay_called() {
 pub fn call_reply_echoes_the_call_tag() {
     let (router, _turn) = relay_router();
     let _sent = capture_sent(&router);
-    let responses = router.route(&DefaultPrintingHandler, &call(Some("call-tag")), "CALLERID");
+    let responses = router.route(
+        &DefaultPrintingHandler,
+        &call(Some("call-tag")),
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let reply = responses.first().expect("RelayResponse");
     assert_eq!(message_type(reply), Some("RelayResponse"));
     assert_eq!(response_tag(reply), Some("call-tag"));
 
-    let untagged = router.route(&DefaultPrintingHandler, &call(None), "CALLERID");
+    let untagged = router.route(
+        &DefaultPrintingHandler,
+        &call(None),
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let reply = untagged.first().expect("RelayResponse");
     assert_eq!(response_tag(reply), None);
 }
@@ -198,7 +212,12 @@ pub fn listen_reply_echoes_the_listen_tag() {
         app: None,
         tag: Some("listen-tag".to_string()),
     }));
-    let responses = router.route(&DefaultPrintingHandler, &listen, "CALLERID");
+    let responses = router.route(
+        &DefaultPrintingHandler,
+        &listen,
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let reply = responses.first().expect("ListenResponse");
     assert_eq!(message_type(reply), Some("ListenResponse"));
     assert_eq!(response_tag(reply), Some("listen-tag"));
@@ -215,7 +234,12 @@ pub fn check_reply_echoes_the_check_tag() {
     // With a sender, the CheckResponse goes out through it.
     let (router, _turn) = relay_router();
     let sent = capture_sent(&router);
-    router.route(&DefaultPrintingHandler, &check, "CALLERID");
+    router.route(
+        &DefaultPrintingHandler,
+        &check,
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let sent = sent.lock().unwrap();
     let reply = sent.first().expect("CheckResponse");
     assert_eq!(message_type(reply), Some("CheckResponse"));
@@ -223,7 +247,12 @@ pub fn check_reply_echoes_the_check_tag() {
 
     // With no sender, the handler replies with a fail carrying the same tag.
     let (router, _turn) = relay_router();
-    let responses = router.route(&DefaultPrintingHandler, &check, "CALLERID");
+    let responses = router.route(
+        &DefaultPrintingHandler,
+        &check,
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let reply = responses.first().expect("fail");
     assert_eq!(message_type(reply), Some("fail"));
     assert_eq!(response_tag(reply), Some("check-tag"));
@@ -241,7 +270,12 @@ pub fn ping_reply_echoes_the_ping_tag() {
         text: Some("hello".to_string()),
         data: None,
     }));
-    router.route(&DefaultPrintingHandler, &ping, "CALLERID");
+    router.route(
+        &DefaultPrintingHandler,
+        &ping,
+        "CALLERID",
+        &caller_endpoint(),
+    );
     let sent = sent.lock().unwrap();
     let reply = sent.first().expect("ping response");
     assert_eq!(message_type(reply), Some("response"));
@@ -262,14 +296,14 @@ pub fn get_relays_status_fails_echo_the_request_tag() {
     // Not a relay.
     let (router, _turn) = relay_router();
     router.set_am_relay(false);
-    let responses = router.route(&DefaultPrintingHandler, &get, "SENDER.");
+    let responses = router.route(&DefaultPrintingHandler, &get, "SENDER.", &caller_endpoint());
     let reply = responses.first().expect("fail");
     assert_eq!(message_type(reply), Some("fail"));
     assert_eq!(response_tag(reply), Some("status-tag"));
 
     // A relay in the Available state, but with no DDB backend.
     let (router, _turn) = relay_router();
-    let responses = router.route(&DefaultPrintingHandler, &get, "SENDER.");
+    let responses = router.route(&DefaultPrintingHandler, &get, "SENDER.", &caller_endpoint());
     let reply = responses.first().expect("fail");
     assert_eq!(message_type(reply), Some("fail"));
     assert_eq!(

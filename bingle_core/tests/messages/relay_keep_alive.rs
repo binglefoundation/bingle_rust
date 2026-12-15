@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth, to_weak_api_both};
+use bingle_core::api::bingle_api::NetworkEndpoint;
 use bingle_core::messages::handlers::DefaultPrintingHandler;
 use bingle_core::messages::types::RelayKeepAlive;
 use bingle_core::messages::{Message, RelayMessage};
@@ -38,14 +39,18 @@ pub fn relay_keep_alive_refreshes_mapping_without_response() {
     router.set_am_relay(true);
     // Simulate a NAT rebind: the keep-alive arrives from a new source port
     let source = addr(9101);
-    router.set_last_from(Some(source));
 
     // Act: route a Relay::KeepAlive message via DefaultPrintingHandler
     let handler = DefaultPrintingHandler;
     let msg = Message::Relay(RelayMessage::KeepAlive(RelayKeepAlive { app: None }));
     let responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &msg, "ALGOADDR123")
+            router.route(
+                &handler,
+                &msg,
+                "ALGOADDR123",
+                &NetworkEndpoint::new_direct(source),
+            )
         });
 
     // Assert: fire-and-forget (no response) and the mapping now points at the source
@@ -67,13 +72,17 @@ pub fn relay_keep_alive_ignored_when_not_a_relay() {
     ));
     router.set_am_relay(false);
     let source = addr(9102);
-    router.set_last_from(Some(source));
 
     let handler = DefaultPrintingHandler;
     let msg = Message::Relay(RelayMessage::KeepAlive(RelayKeepAlive { app: None }));
     let responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            router.route(&handler, &msg, "ALGOADDR123")
+            router.route(
+                &handler,
+                &msg,
+                "ALGOADDR123",
+                &NetworkEndpoint::new_direct(source),
+            )
         });
 
     assert!(responses.is_empty());

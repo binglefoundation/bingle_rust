@@ -13,6 +13,7 @@
 // registration it starts. What is faked: the relays, which refuse every Listen during the outage
 // and answer each TriangleTest1 at once with no corner node.
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::engine::{EngineState, NatType};
 use bingle_core::messages::handlers::DefaultPrintingHandler;
 use bingle_core::messages::marshal::from_json_value;
@@ -77,7 +78,12 @@ fn relays_answer_the_triangle_test(client: &Client) {
             let router = router.clone();
             std::thread::spawn(move || {
                 Router::with_current_router(router.clone(), || {
-                    router.route(&DefaultPrintingHandler, &response, "relay");
+                    router.route(
+                        &DefaultPrintingHandler,
+                        &response,
+                        "relay",
+                        &unknown_endpoint(),
+                    );
                 });
             });
             true

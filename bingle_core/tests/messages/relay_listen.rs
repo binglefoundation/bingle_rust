@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth, to_weak_api_both};
+use bingle_core::api::bingle_api::NetworkEndpoint;
 use bingle_core::messages::handlers::DefaultPrintingHandler;
 use bingle_core::messages::types::RelayListen;
 use bingle_core::messages::{Message, RelayMessage};
@@ -53,7 +54,6 @@ pub fn relay_listen_registers_and_responds() {
     ));
     router.set_am_relay(true);
     let source = addr(9001);
-    router.set_last_from(Some(source));
 
     // Act: route a Relay::Listen message via DefaultPrintingHandler
     let handler = DefaultPrintingHandler;
@@ -63,8 +63,12 @@ pub fn relay_listen_registers_and_responds() {
     }));
     let responses =
         bingle_core::messages::router::Router::with_current_router(router.clone(), || {
-            // from_id not used in this path
-            router.route(&handler, &msg, "ALGOADDR123")
+            router.route(
+                &handler,
+                &msg,
+                "ALGOADDR123",
+                &NetworkEndpoint::new_direct(source),
+            )
         });
 
     // Assert response was produced and source IP registered

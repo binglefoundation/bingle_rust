@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::api::bingle_api::{
     BingleApi, Handle, NetworkEndpoint, OnConnectHandler, OnMessageHandler, ProgressCallback,
     StartOptions, UserId,
@@ -181,7 +182,7 @@ pub fn ddb_init_resolve_triggers_snapshot_and_dump() {
 
     let handler = DefaultPrintingHandler;
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "NEWPEER.");
+        router.route(&handler, &msg, "NEWPEER.", &unknown_endpoint());
     });
 
     // Verify captured messages

@@ -1,6 +1,7 @@
 //! Log formatting leaves out what the user wrote (issue #558).
 use std::sync::{Arc, Mutex};
 
+use crate::util::message_mocks::unknown_endpoint;
 use crate::util::reusable_mock_api::{MockApiBoth, to_weak_api_both};
 use bingle_core::messages::handlers::{DefaultPrintingHandler, MessageHandler};
 use bingle_core::messages::marshal::{from_json_value, to_json_value};
@@ -123,7 +124,12 @@ pub fn routing_a_message_logs_no_user_content() {
         let router = Arc::new(Router::new(to_weak_api_both(MockApiBoth::new())));
         let output = logged(|| {
             Router::with_current_router(router.clone(), || {
-                router.route(&DefaultPrintingHandler, &msg, "from-handle");
+                router.route(
+                    &DefaultPrintingHandler,
+                    &msg,
+                    "from-handle",
+                    &unknown_endpoint(),
+                );
             });
             DefaultPrintingHandler.on_unimplemented(&msg);
         });

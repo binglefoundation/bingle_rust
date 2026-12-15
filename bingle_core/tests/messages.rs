@@ -66,6 +66,9 @@ pub mod relay_call;
 #[path = "messages/response_tag_per_request.rs"]
 pub mod response_tag_per_request;
 
+#[path = "messages/source_address_per_message.rs"]
+pub mod source_address_per_message;
+
 #[path = "messages/relay_called_handler.rs"]
 pub mod relay_called_handler;
 

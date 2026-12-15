@@ -5,6 +5,7 @@
 //
 // A minimal DTLS stub and a FakeListenApi that counts Listen sends mirror relay_keep_alive_engine.rs.
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::api::bingle_api::{BingleError, NetworkEndpoint, StartOptions};
 use bingle_core::ddb::{AdvertRegistration, DdbClient};
 use bingle_core::dtls::network_mux_udp::UdpNetworkMux;
@@ -529,7 +530,7 @@ fn register_via_triangle(client: &RelayedClient, router: &Arc<Router>, relay_add
     ));
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
     Router::with_current_router(router.clone(), || {
-        router.route(&handler, &msg, "FROMID");
+        router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
     assert!(
         wait_for(|| eng.relay_keep_alive_target_for_tests().is_some()),

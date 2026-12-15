@@ -1,6 +1,7 @@
 // Sample messages for every variant of the Message enum.
 // Used in tests to ensure all message types are covered in routing and filtering scenarios.
 
+use bingle_core::api::bingle_api::NetworkEndpoint;
 use bingle_core::ddb::{AdvertRecord, InetSocketAddress};
 use bingle_core::engine::RelayState;
 use bingle_core::messages::types::{
@@ -13,6 +14,12 @@ use bingle_core::messages::types::{
     RelayTriangleTest1, RelayTriangleTest1Response, RelayTriangleTest2, RelayTriangleTest3,
     ReportFailMessage, ReportFailedComplete, ReportFailedRipple, ReportFailedRippleResponse,
 };
+
+/// The endpoint to route a message from when the test doesn't care where it came from: an
+/// unspecified direct address, the one `Router::route` used when it had no sender address.
+pub fn unknown_endpoint() -> NetworkEndpoint {
+    NetworkEndpoint::new_direct(std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
+}
 
 fn sample_advert_record() -> AdvertRecord {
     AdvertRecord::new_unsigned(

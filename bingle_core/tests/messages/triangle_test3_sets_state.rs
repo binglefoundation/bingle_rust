@@ -3,6 +3,7 @@ use bingle_core::engine::BingleAccessUnsafeForTests;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::util::message_mocks::unknown_endpoint;
 use bingle_core::api::bingle_api::{BingleApi, NetworkEndpoint, StartOptions};
 use bingle_core::api::bingle_api_impl::BingleApiImpl;
 use bingle_core::dtls::{Dtls, HandleMessage, HandlePeerCertificate, Result, UdpNetworkMux};
@@ -250,7 +251,7 @@ pub fn no_corner_node_reclassifies_stale_registered_via_real_engine() {
         },
     ));
     Router::with_current_router(router.clone(), || {
-        router.route(&DefaultPrintingHandler, &msg, "FROMID");
+        router.route(&DefaultPrintingHandler, &msg, "FROMID", &unknown_endpoint());
     });
 
     // The fallback runs on a spawned thread; poll for re-classification to a concrete NAT type.

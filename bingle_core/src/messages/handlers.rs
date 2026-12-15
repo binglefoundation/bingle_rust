@@ -554,7 +554,9 @@ pub trait MessageHandler {
             warn!("[handlers::on_relay_call] Not a relay: ignoring Call");
             return;
         }
-        let src = match router.get_last_from() {
+        // The caller's address is the source of this Call, not of whichever message arrived last
+        // (#682).
+        let src = match from.network_source_key.inet_socket_address() {
             Some(a) => a,
             None => {
                 warn!("[handlers::on_relay_call] No source address available");
@@ -677,8 +679,8 @@ pub trait MessageHandler {
             );
             return;
         }
-        // Source address must be known from DTLS/mux layer
-        let src = match router.get_last_from() {
+        // The source address of this Listen, from the DTLS/mux layer (#682)
+        let src = match from.network_source_key.inet_socket_address() {
             Some(a) => a,
             None => {
                 warn!("[handlers::on_relay_listen] No source address available");
@@ -776,7 +778,7 @@ pub trait MessageHandler {
             warn!("[handlers::on_relay_keep_alive] Not a relay: ignoring KeepAlive");
             return;
         }
-        let src = match router.get_last_from() {
+        let src = match from.network_source_key.inet_socket_address() {
             Some(a) => a,
             None => {
                 warn!("[handlers::on_relay_keep_alive] No source address available");
@@ -793,11 +795,11 @@ pub trait MessageHandler {
 
     // New: RelayCalled handler (client-side) – register TURN mapping via internal API
     fn on_relay_called(&self, api: Arc<dyn BingleApiBoth>, from: &FromStruct, msg: &RelayCalled) {
-        // The UDP sender of this message should be the relay address
-        let relay_addr = match from.router.get_last_from() {
+        // The UDP sender of this message should be the relay address (#682)
+        let relay_addr = match from.network_source_key.inet_socket_address() {
             Some(a) => a,
             None => {
-                warn!("[handlers::on_relay_called] No relay address (last_from) available");
+                warn!("[handlers::on_relay_called] No relay address available");
                 return;
             }
         };
