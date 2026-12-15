@@ -92,7 +92,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #677 a pending message doesn't rewrite the state file on every retry
 
-- **Merged in:** #677's PR; first ships in `react-native-bingle-jsi` 0.4.3.
+- **Merged in:** #680; first ships in `react-native-bingle-jsi` 0.4.3.
 - **Needs:** a TestNet Debug build of the app with 0.4.3 on an iPhone, run from Xcode, since the engine's `info` lines (including `Saving state to`) appear only in a Debug build's log; a second account on another device that can be taken offline. This is check d7b in the device run.
 - **Steps:**
   1. Take the other account offline (close its app, or turn off its network).
