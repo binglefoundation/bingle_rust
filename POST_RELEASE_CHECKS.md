@@ -20,34 +20,6 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
-### #601 the app is told which IP family carries its traffic
-
-- **Merged in:** #601's reporting PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). Only the reporting: which family registers is unchanged until #601's second PR. On 0.4.2, steps 1 and 2 passed; on the Mac's NAT64 share `ipv4_via_nat64` stayed false and IPv6 stayed `Unknown` (#676). Run step 3 again on 0.4.3, which ships #676's fix: the engine reads the device's IPv4 address, and the iPhone's own IPv4 translator address (`192.0.0.0/29`, `192.0.0.2` on iOS) means IPv4 goes through NAT64; a STUN round that closes with no IPv6 answer settles IPv6 as `NoConnection`. Part of #676 too: post the result on both issues.
-- **Needs:** a TestNet Debug build of the app on an iPhone, run from Xcode, with `best_ip_family` on; the dual-stack Wi-Fi with no NAT64; the Mac's NAT64 share (Internet Sharing with "Create NAT64 Network"); IPv4 taken away (Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty); `bingle_cli chat` on the Mac (or a second device).
-- **Steps:**
-  1. On the dual-stack Wi-Fi, start the app and wait until it's connected.
-  2. Set IPv4 to Manual with no router, and wait until the registration moves to IPv6.
-  3. Set Configure IP back to Automatic, then join the Mac's NAT64 share. Wait about a minute, open the popover, then send a message each way.
-- **Passes when:**
-  - step 1 logs `on_listening: listening=true … ip_family_in_use=V4 ipv4_via_nat64=false` (or `Both` when IPv6 is `Open`);
-  - step 2 logs `ip_family_in_use=V6` with `listening=true` throughout;
-  - step 3, within about a minute of joining the share: the popover reads IPv4 Through NAT64 and IPv6 No connection (the app's label for `NoConnection`), "In use" reads IPv4, and the badge is 4; the log has `[nat64] local IPv4 Some(192.0.0.2): the device's own translator`, `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4 ipv4_via_nat64=true`, and no `[nat64] IPv4 peers unreachable`; both messages arrive;
-  - `getNatType()` returns the same values as the last `onListening` event.
-
-### #659 with no IPv4 route, the engine stops trying IPv4 and doesn't blame relays for it
-
-- **Merged in:** #659's PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). On 0.4.2 no relay was blamed and the triangle test used IPv6, but a cold start still waited 30 seconds before registering over IPv6 (#674). Run it again on 0.4.3, which ships #674's fix: a STUN name lookup that returns IPv6 addresses only, with no NAT64, now marks IPv4 unreachable, so the cold start takes the fast path. Part of #674 too: post the result on both issues.
-- **Needs:** a TestNet Debug build of the app on an iPhone, attached from Xcode (Xcode can't install without IPv4); the dual-stack Wi-Fi with Configure IP set to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty); `bingle_cli chat` on the Mac.
-- **Steps:**
-  1. With IPv4 on Manual, start the app from the home screen.
-  2. Watch the log until it registers, then send a message each way.
-- **Passes when:**
-  - the log shows `[nat64] IPv4 peers unreachable` soon after `[nat64] prefixes: []`, then `no IPv4 route and no NAT64; registering over IPv6 without waiting`, and `registered over IPv6` within about 5 seconds of the first IPv6 STUN answer, instead of after the 30-second wait;
-  - the connection indicator shows IPv6 within a few seconds, not a question mark for 30;
-  - the IPv6 triangle test goes to the relay's IPv6 address (`IPv6 triangle: TriangleTest1 … sent to relay [<IPv6>]`), with no `os error 51`;
-  - no relay is put on backoff or reported for a local failure: any `no local route to …; not counted against it` line is followed by no `unreachable (LocalBackoff)` or failure report for that relay;
-  - both messages arrive.
-
 ### #672 the MainNet email gateway runs in the relay-prod-1 task
 
 - **Merged in:** the #672 PR; first in the release after 0.4.1. The next MainNet roll refuses the gateway until this is done, so do it **before** that roll.
@@ -68,7 +40,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #585 relays refuse legacy-dated adverts
 
-- **Merged in:** #585's PR; takes effect at the next relay roll, TestNet then MainNet. Before it, a day of relay logs (to 14 Dec) showed no legacy-dated advert on any relay: the App Store app is 0.4.0 (build 1026), and every earlier build has expired.
+- **Merged in:** #585's PR; takes effect at the next relay roll, TestNet then MainNet. Before it, a day of relay logs (to 14 Dec) showed no legacy-dated advert on any relay: the App Store app is 0.4.0 (build 1026), and every earlier build has expired. Passed on TestNet after the 0.4.3 roll; MainNet waits for the next MainNet roll (0.4.3 skipped one).
 - **Needs:** the roll of each network; the relays' CloudWatch logs (`/bingle/relay/<stack>`); a current app or `bingle_cli chat` on that network.
 - **Steps:**
   1. After the roll, check each relay's start line in its log has `--reject-legacy-advert-dates`.
@@ -81,7 +53,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #675 a relay's reply always carries the request's tag
 
-- **Merged in:** #675's PR; takes effect at the next relay roll (TestNet first), which runs the fixed relay code. The app needs no update.
+- **Merged in:** #675's PR; takes effect at the next relay roll (TestNet first), which runs the fixed relay code. The app needs no update. Passed on TestNet after the 0.4.3 roll; MainNet's relays get it at the next MainNet roll (0.4.3 skipped one), so run it there then.
 - **Needs:** the TestNet relay roll that ships the fix; a TestNet build of the app on a phone registered through a relay (for example on mobile data, or Wi-Fi with a NAT that needs one); the echo peer `echo-testnet-1`; the relays' CloudWatch logs (`/bingle/relay/<stack>`).
 - **Steps:**
   1. After the roll, check the phone has registered through a relay.
@@ -93,7 +65,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #677 a pending message doesn't rewrite the state file on every retry
 
-- **Merged in:** #680; first ships in `react-native-bingle-jsi` 0.4.3.
+- **Merged in:** #680; first ships in `react-native-bingle-jsi` 0.4.3. On 0.4.3 the `is unreachable` line and delivery passed, but each retry still saved twice: a failure reported through the send's progress callback and the one recorded when the send returns alternate, so each differs from the last save (#677). Run it again on the release that fixes that.
 - **Needs:** a TestNet Debug build of the app with 0.4.3 on an iPhone, run from Xcode, since the engine's `info` lines (including `Saving state to`) appear only in a Debug build's log; a second account on another device that can be taken offline. This is check d7b in the device run.
 - **Steps:**
   1. Take the other account offline (close its app, or turn off its network).
@@ -104,22 +76,9 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - `is unreachable` is logged once for the other account, or at most about once a minute with store-and-forward on (each time the 60 s offline window lapses), not on every retry (about every 10 s);
   - the message is delivered when the other account comes back, and that logs one more save.
 
-### #673 losing IPv4 while registered over IPv6 shows IPv4 as no connection
-
-- **Merged in:** #673's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3).
-- **Needs:** a TestNet build of the app with 0.4.3 on an iPhone, with `best_ip_family` on; the dual-stack Wi-Fi with no NAT64; `bingle_cli chat` on the Mac (or a second device). The popover shows the result, so a Release build will do. This is check d3 in the device run.
-- **Steps:**
-  1. On the dual-stack Wi-Fi, start the app and wait until the popover shows it registered over IPv6 (the "In use" row reads IPv6), with IPv4 classified (for example Restricted cone).
-  2. Set the iPhone's IPv4 to Manual: Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty. Don't restart the app.
-  3. Wait about a minute, then open the popover.
-  4. Send a message each way.
-- **Passes when:**
-  - the popover's IPv4 row reads "No connection" within about a minute of step 2, with no restart, and the app still shows it is connected;
-  - both messages arrive.
-
 ### #689 losing IPv6 while registered over it moves the registration to IPv4
 
-- **Merged in:** #689's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3).
+- **Merged in:** #689's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3). Not run on 0.4.3: the test network had no way to turn IPv6 off on its own.
 - **Needs:** a TestNet build of the app with 0.4.3 on an iPhone, with `best_ip_family` on; a dual-stack network whose IPv6 can be turned off without touching IPv4 (IPv6 off on the router, or on the Mac's Internet Sharing upstream); `bingle_cli chat` on the Mac (or a second device). The popover shows the result, so a Release build will do; a Debug build run from Xcode also shows the log lines below.
 - **Steps:**
   1. On the dual-stack network, start the app and wait until the popover shows it registered over IPv6 (the "In use" row reads IPv6), with IPv4 classified (for example Restricted cone).
