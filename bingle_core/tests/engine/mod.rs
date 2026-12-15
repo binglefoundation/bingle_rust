@@ -139,6 +139,12 @@ pub mod no_route;
 #[path = "stun_lookup_ipv4.rs"]
 pub mod stun_lookup_ipv4;
 
+#[path = "ipv4_translator.rs"]
+pub mod ipv4_translator;
+
+#[path = "ipv6_settle.rs"]
+pub mod ipv6_settle;
+
 #[path = "nat_idle_keep_alive.rs"]
 pub mod nat_idle_keep_alive;
 

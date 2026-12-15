@@ -22,16 +22,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #601 the app is told which IP family carries its traffic
 
-- **Merged in:** #601's reporting PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). Only the reporting: which family registers is unchanged until #601's second PR. On 0.4.2, steps 1 and 2 passed; on the Mac's NAT64 share `ipv4_via_nat64` stayed false and IPv6 stayed `Unknown` (#676), so run step 3 again once #676 ships.
-- **Needs:** a TestNet Debug build of the app on an iPhone, run from Xcode; the dual-stack Wi-Fi with no NAT64; the Mac's NAT64 share; IPv4 taken away (Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty).
+- **Merged in:** #601's reporting PR, first shipped in bingle_rust 0.4.2 (`react-native-bingle-jsi` 0.4.2). Only the reporting: which family registers is unchanged until #601's second PR. On 0.4.2, steps 1 and 2 passed; on the Mac's NAT64 share `ipv4_via_nat64` stayed false and IPv6 stayed `Unknown` (#676). Run step 3 again on 0.4.3, which ships #676's fix: the engine reads the device's IPv4 address, and the iPhone's own IPv4 translator address (`192.0.0.0/29`, `192.0.0.2` on iOS) means IPv4 goes through NAT64; a STUN round that closes with no IPv6 answer settles IPv6 as `NoConnection`. Part of #676 too: post the result on both issues.
+- **Needs:** a TestNet Debug build of the app on an iPhone, run from Xcode, with `best_ip_family` on; the dual-stack Wi-Fi with no NAT64; the Mac's NAT64 share (Internet Sharing with "Create NAT64 Network"); IPv4 taken away (Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty); `bingle_cli chat` on the Mac (or a second device).
 - **Steps:**
   1. On the dual-stack Wi-Fi, start the app and wait until it's connected.
   2. Set IPv4 to Manual with no router, and wait until the registration moves to IPv6.
-  3. Set Configure IP back to Automatic, then join the Mac's NAT64 share, and wait until it's connected.
+  3. Set Configure IP back to Automatic, then join the Mac's NAT64 share. Wait about a minute, open the popover, then send a message each way.
 - **Passes when:**
   - step 1 logs `on_listening: listening=true … ip_family_in_use=V4 ipv4_via_nat64=false` (or `Both` when IPv6 is `Open`);
   - step 2 logs `ip_family_in_use=V6` with `listening=true` throughout;
-  - step 3 logs `ip_family_in_use=V4 ipv4_via_nat64=true` (on an iPhone, through its own IPv4 translator at `192.0.0.2`), and the IPv6 NAT type settles at `NoConnection` when the share's IPv6 has no route out;
+  - step 3, within about a minute of joining the share: the popover reads IPv4 Through NAT64 and IPv6 No IPv6, "In use" reads IPv4, and the badge is 4; the log has `[nat64] local IPv4 Some(192.0.0.2): the device's own translator`, `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4 ipv4_via_nat64=true`, and no `[nat64] IPv4 peers unreachable`; both messages arrive;
   - `getNatType()` returns the same values as the last `onListening` event.
 
 ### #659 with no IPv4 route, the engine stops trying IPv4 and doesn't blame relays for it

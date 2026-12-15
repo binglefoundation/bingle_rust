@@ -24,6 +24,9 @@ impl LocalAddrSource for FixedLocal {
     fn local_ipv6(&self) -> LocalIpv6 {
         self.0.clone()
     }
+    fn local_ipv4(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 }
 
 /// The messages the engine sent through `send_via_bingle`, with the user id they went to.

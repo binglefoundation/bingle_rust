@@ -36,5 +36,8 @@ pub mod repoll_round;
 #[path = "restart_round.rs"]
 pub mod restart_round;
 
+#[path = "ipv6_unanswered.rs"]
+pub mod ipv6_unanswered;
+
 #[path = "server_list.rs"]
 pub mod server_list;

@@ -1,7 +1,9 @@
 //! The host's own IPv6 addresses (issue #498), used to tell whether a STUN-mapped IPv6 address is
 //! translated (a NAT66 or prefix translator in the path) or is the host's own address (no NAT).
+//! Also its IPv4 address on the active interface, which shows whether the device translates IPv4
+//! to IPv6 itself (issue #676).
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 /// A global IPv6 destination used only to ask the kernel which source address and route it would
 /// pick; connecting a UDP socket sends nothing. Google Public DNS, an operator already in the
@@ -10,6 +12,10 @@ pub const IPV6_ROUTE_PROBE: SocketAddr = SocketAddr::new(
     IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888)),
     53,
 );
+
+/// A global IPv4 destination used, as [`IPV6_ROUTE_PROBE`] is, only to ask the kernel which
+/// source address it would pick: Google Public DNS.
+pub const IPV4_ROUTE_PROBE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53);
 
 /// What the host knows about its own IPv6 addressing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,10 +37,13 @@ impl LocalIpv6 {
     }
 }
 
-/// Source of the host's IPv6 addresses, injectable for tests.
+/// Source of the host's own addresses, injectable for tests.
 pub trait LocalAddrSource: Send + Sync {
     /// The host's IPv6 addresses and whether it has a global IPv6 route, read now.
     fn local_ipv6(&self) -> LocalIpv6;
+    /// The host's IPv4 address on the interface its IPv4 traffic leaves by, read now; `None` when
+    /// it has no IPv4 route.
+    fn local_ipv4(&self) -> Option<Ipv4Addr>;
 }
 
 /// The operating system's view: `getifaddrs` on Unix, plus the source address of a UDP socket
@@ -53,6 +62,18 @@ impl LocalAddrSource for SystemLocalAddrs {
         LocalIpv6 {
             addrs,
             route: source.is_some_and(|s| is_global_unicast(&s)),
+        }
+    }
+
+    /// The source address of a UDP socket connected towards [`IPV4_ROUTE_PROBE`]: the address
+    /// of the interface the default IPv4 route leaves by, which is the translator's own
+    /// (`192.0.0.2` on iOS) behind a device IPv4-to-IPv6 translator.
+    fn local_ipv4(&self) -> Option<Ipv4Addr> {
+        let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        sock.connect(IPV4_ROUTE_PROBE).ok()?;
+        match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(v4) if !v4.is_unspecified() => Some(v4),
+            _ => None,
         }
     }
 }

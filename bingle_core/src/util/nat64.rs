@@ -37,6 +37,15 @@ pub const STALE_PREFIX_FAILURES: u32 = 3;
 /// made mid-switch can return the network just left's cached answer (issue #626).
 pub const NETWORK_CHANGE_WINDOW: Duration = Duration::from_secs(60);
 
+/// Whether `ip` is in `192.0.0.0/29`, the range RFC 7335 reserves for a host's own IPv4-to-IPv6
+/// translator (CLAT, the client side of 464XLAT, RFC 6877). iOS gives its translator `192.0.0.2`
+/// on an IPv6-only network: the app's IPv4 packets leave as IPv6 and cross the network's NAT64
+/// (issue #676).
+pub fn is_ipv4_translator_addr(ip: Ipv4Addr) -> bool {
+    let [a, b, c, d] = ip.octets();
+    a == 192 && b == 0 && c == 0 && d < 8
+}
+
 /// How many retired prefixes are remembered, to recognise addresses synthesised under them.
 const RETIRED_PREFIXES_KEPT: usize = 8;
 
@@ -270,6 +279,11 @@ pub struct Nat64 {
     /// Whether discovery has finished since the last network change, so that no prefix means
     /// this network has no NAT64 rather than that it isn't known yet.
     discovered: AtomicBool,
+    /// Whether the device's own IPv4 address is its IPv4-to-IPv6 translator's (`192.0.0.0/29`,
+    /// see [`is_ipv4_translator_addr`]): every IPv4 send goes out through the network's NAT64,
+    /// although the engine sends to plain IPv4 addresses (issue #676). Set by the engine from the
+    /// device's addresses, at start and on each network change.
+    ipv4_translator: AtomicBool,
     /// Prefixes no longer in use, newest last, so STUN addresses synthesised under them can be
     /// dropped and a prefix found unreachable isn't taken back at once (issue #626).
     retired: Mutex<Vec<Retired>>,
@@ -304,6 +318,7 @@ impl Nat64 {
             ipv4_unreachable: AtomicBool::new(false),
             stun_lookup_lacks_ipv4: AtomicBool::new(false),
             discovered: AtomicBool::new(false),
+            ipv4_translator: AtomicBool::new(false),
             retired: Mutex::new(Vec::new()),
             stale_hold: STALE_PREFIX_HOLD,
             on_change: Mutex::new(None),
@@ -529,11 +544,14 @@ impl Nat64 {
     }
 
     /// Mark IPv4 peers unreachable if the latest STUN lookup found no IPv4 address and discovery
-    /// has found no NAT64 prefix on this network.
+    /// has found no NAT64 prefix on this network. Not behind the device's own IPv4 translator
+    /// (issue #676): it carries IPv4 sockets through the network's NAT64 even when DNS answers
+    /// only AAAA records.
     fn apply_stun_lookup(&self) {
         if self.stun_lookup_lacks_ipv4.load(Ordering::SeqCst)
             && self.discovered.load(Ordering::SeqCst)
             && self.prefixes().is_empty()
+            && !self.ipv4_translator()
         {
             tracing::debug!("[nat64] the STUN names resolve to IPv6 addresses only");
             self.note_ipv4_unreachable();
@@ -584,6 +602,43 @@ impl Nat64 {
             .and_then(|since| *since)
             .is_some_and(|at| at.elapsed() < self.hold);
         recent && !self.prefixes().is_empty()
+    }
+
+    /// Note the device's IPv4 address on its active interface (`None` when it has no IPv4 route),
+    /// and so whether it is behind its own IPv4-to-IPv6 translator (issue #676). The translator
+    /// carries IPv4, so finding it clears an earlier "IPv4 peers unreachable". Returns whether
+    /// that changed.
+    pub fn note_local_ipv4(&self, local: Option<Ipv4Addr>) -> bool {
+        let translator = local.is_some_and(is_ipv4_translator_addr);
+        let changed = self.ipv4_translator.swap(translator, Ordering::SeqCst) != translator;
+        if changed {
+            tracing::info!(
+                "[nat64] local IPv4 {:?}: {}",
+                local,
+                if translator {
+                    "the device's own translator; IPv4 goes through NAT64"
+                } else {
+                    "no device translator"
+                }
+            );
+        }
+        if translator && self.ipv4_unreachable.swap(false, Ordering::SeqCst) {
+            tracing::info!("[nat64] IPv4 peers reachable through the device's translator");
+        }
+        changed
+    }
+
+    /// Whether the device's own IPv4 address is its IPv4-to-IPv6 translator's (issue #676).
+    pub fn ipv4_translator(&self) -> bool {
+        self.ipv4_translator.load(Ordering::SeqCst)
+    }
+
+    /// Whether IPv4 traffic goes through NAT64 now: the engine sends IPv4 through a NAT64 prefix
+    /// (a "no IPv4 route" finding), or the device's own translator does (issue #676). This is
+    /// what the app is told and what the family ranking uses; the UDP mux decides whether to
+    /// synthesise from [`no_ipv4_route`](Self::no_ipv4_route) alone.
+    pub fn ipv4_through_nat64(&self) -> bool {
+        self.no_ipv4_route() || self.ipv4_translator()
     }
 
     /// Note that a send to an IPv4 peer failed because this network has no IPv4 route and no NAT64

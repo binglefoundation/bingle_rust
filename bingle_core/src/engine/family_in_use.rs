@@ -60,7 +60,8 @@ pub fn family_in_use(
 }
 
 /// Whether IPv4 traffic to the home relay goes through NAT64: the last relay exchange went over
-/// IPv4 while IPv4 sends are being sent through the NAT64 prefix.
+/// IPv4 while IPv4 sends go through NAT64, by the engine's own synthesis or by the device's
+/// IPv4-to-IPv6 translator (issue #676).
 pub fn ipv4_via_nat64(relay_exchange: Option<AddrFamily>, ipv4_through_nat64: bool) -> bool {
     relay_exchange == Some(AddrFamily::V4) && ipv4_through_nat64
 }
@@ -88,7 +89,25 @@ impl Engine {
 
     /// Whether IPv4 traffic to the home relay is going through NAT64 (issue #601).
     pub fn ipv4_via_nat64(&self) -> bool {
-        ipv4_via_nat64(self.relay_exchange_family(), self.nat64().no_ipv4_route())
+        ipv4_via_nat64(
+            self.relay_exchange_family(),
+            self.nat64().ipv4_through_nat64(),
+        )
+    }
+
+    /// Read the device's IPv4 address on its active interface and note whether it is the
+    /// device's own IPv4-to-IPv6 translator's (`192.0.0.0/29`, issue #676), whose IPv4 traffic
+    /// crosses the network's NAT64. Run at start and on each network change. When that changes
+    /// while listening, the app is told again, and the family ranking is checked.
+    pub fn check_ipv4_translator(&self) {
+        let Ok(source) = self.local_addrs.lock().map(|g| g.clone()) else {
+            tracing::error!("[Engine] local_addrs lock poisoned; IPv4 translator not checked");
+            return;
+        };
+        if self.nat64.note_local_ipv4(source.local_ipv4()) {
+            self.report_family_change();
+            self.maybe_schedule_rerank();
+        }
     }
 
     fn relay_exchange_family(&self) -> Option<AddrFamily> {

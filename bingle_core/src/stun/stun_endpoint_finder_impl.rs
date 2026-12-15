@@ -167,6 +167,9 @@ struct Inner {
     last_poll_tick: Option<u64>,
     // The confirmation round after a restart, while it holds a family's state (issue #624).
     confirm: Option<Confirm>,
+    // Whether the handler has been told IPv6 is None since it last had an answer, or since the
+    // last reset (issue #676).
+    v6_none_told: bool,
 }
 
 impl Inner {
@@ -299,6 +302,7 @@ impl Inner {
                                 self.state = StunState::Blocked;
                                 self.v4 = FamilyState::BLOCKED;
                                 self.v6 = FamilyState::BLOCKED;
+                                self.v6_none_told = false;
                                 self.confirm = None;
                                 if let Some(cb) = &self.state_change {
                                     cb(AddrFamily::V4, StunState::Blocked, None);
@@ -346,8 +350,19 @@ impl Inner {
     /// With `Round::InProgress` during a re-poll, a settled family with fewer than two answers so
     /// far keeps its state: otherwise the first reply of a round, from the other family, would
     /// report this family as None (issue #549).
+    ///
+    /// A closed round also reports IPv6 as None when it was None already but the handler hasn't
+    /// been told so, and an IPv6 server was polled: IPv6 that never answered (no route out over
+    /// IPv6, though the host has IPv6 addresses) would otherwise never be reported at all, and
+    /// the handler couldn't tell "not answered yet" from "doesn't answer" (issue #676). IPv4 has
+    /// no such report: an IPv4 None means STUN went silent to the engine, and IPv4 that never
+    /// answers is handled by the wait for IPv4 to settle (#551).
     fn recompute_state_and_notify(&mut self, round: Round) {
         let repolling = matches!(self.state, StunState::Consistent | StunState::Inconsistent);
+        let v6_polled = self
+            .servers
+            .iter()
+            .any(|s| s.addr.is_ipv6() && s.last_polled_tick.is_some());
         let mut changed = Vec::new();
         for family in [AddrFamily::V4, AddrFamily::V6] {
             let endpoints: Vec<SocketAddr> = self
@@ -375,6 +390,18 @@ impl Inner {
             if *slot != new {
                 *slot = new;
                 changed.push((family, new));
+            } else if family == AddrFamily::V6
+                && round == Round::Complete
+                && new.state == StunState::None
+                && v6_polled
+                && !self.v6_none_told
+            {
+                changed.push((family, new));
+            }
+        }
+        for (family, new) in &changed {
+            if *family == AddrFamily::V6 {
+                self.v6_none_told = new.state == StunState::None;
             }
         }
         if self.confirm.is_some_and(|c| !c.held_v4 && !c.held_v6) {
@@ -445,6 +472,7 @@ impl StunEndpointFinderImpl {
             current_tick: 0,
             last_poll_tick: None,
             confirm: None,
+            v6_none_told: false,
         };
         Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -546,6 +574,7 @@ impl StunEndpointFinderImpl {
         inner.last_request_tick = None;
         inner.current_tick = 0;
         inner.last_poll_tick = None;
+        inner.v6_none_told = false;
         if let Some(t) = self.no_response_timeout_override {
             inner.no_response_ticks = (t.as_millis() as u64 / TICK_MS).max(1);
         } else {
@@ -802,6 +831,7 @@ impl StunEndpointFinder for StunEndpointFinderImpl {
         inner.v4 = FamilyState::NONE;
         inner.v6 = FamilyState::NONE;
         inner.confirm = None;
+        inner.v6_none_told = false;
         // Reset interval counter and error flag so the polling loop does not immediately
         // re-enter Blocked state (which would happen if intervals_without_two was still >= 3).
         inner.intervals_without_two = 0;

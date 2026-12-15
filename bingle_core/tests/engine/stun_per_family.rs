@@ -20,6 +20,9 @@ impl LocalAddrSource for FixedLocal {
     fn local_ipv6(&self) -> LocalIpv6 {
         self.0.clone()
     }
+    fn local_ipv4(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 }
 
 type ListenLog = Arc<Mutex<Vec<(bool, NatType, NatTypeV6)>>>;
