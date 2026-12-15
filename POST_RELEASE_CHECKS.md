@@ -102,3 +102,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - during the minute the message is pending, the log has at most one or two `Saving state to` lines (the first failure, and any new failure reason or Mailbox hand-off), not a burst every retry;
   - `is unreachable` is logged once for the other account, or at most about once a minute with store-and-forward on (each time the 60 s offline window lapses), not on every retry (about every 10 s);
   - the message is delivered when the other account comes back, and that logs one more save.
+
+### #673 losing IPv4 while registered over IPv6 shows IPv4 as no connection
+
+- **Merged in:** #673's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3).
+- **Needs:** a TestNet build of the app with 0.4.3 on an iPhone, with `best_ip_family` on; the dual-stack Wi-Fi with no NAT64; `bingle_cli chat` on the Mac (or a second device). The popover shows the result, so a Release build will do. This is check d3 in the device run.
+- **Steps:**
+  1. On the dual-stack Wi-Fi, start the app and wait until the popover shows it registered over IPv6 (the "In use" row reads IPv6), with IPv4 classified (for example Restricted cone).
+  2. Set the iPhone's IPv4 to Manual: Configure IP Manual `10.99.99.99`, mask `255.255.255.0`, Router empty. Don't restart the app.
+  3. Wait about a minute, then open the popover.
+  4. Send a message each way.
+- **Passes when:**
+  - the popover's IPv4 row reads "No connection" within about a minute of step 2, with no restart, and the app still shows it is connected;
+  - both messages arrive.
