@@ -107,12 +107,13 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   dual-stack where the host has IPv6).
 - `--nat64-prefix <addr/len>` — NAT64 prefix to use instead of discovering one, e.g. `64:ff9b::/96`,
   for test networks without DNS64.
-- `--ipv6-triangle-test` — run the IPv6 triangle test (#499), which a node must pass before its IPv6
-  reachability counts as `Open`, and publish its IPv6 address as `endpoint6` in its advert once the
-  test passes (withdrawn when a later test fails or the IPv6 mapping changes; global unicast
-  addresses only). Off by default, so no `endpoint6` is published; it is sent only to a relay that
-  advertises an IPv6 endpoint. Enabling it by default is tracked in #587. The app turns it on
-  with the `ipv6_triangle_test` key in its `react-native-bingle-jsi` configuration.
+- `--no-ipv6-triangle-test` — don't run the IPv6 triangle test (#499). The test is on by default
+  (#587): a node must pass it before its IPv6 reachability counts as `Open`, and it publishes its
+  IPv6 address as `endpoint6` in its advert once the test passes (withdrawn when a later test fails
+  or the IPv6 mapping changes; global unicast addresses only). It is sent only to a relay that
+  advertises an IPv6 endpoint. With it off, no `endpoint6` is published. `--ipv6-triangle-test` is
+  still accepted. The app turns it off with `"ipv6_triangle_test": false` in its
+  `react-native-bingle-jsi` configuration.
 - `--store-forward <both|send|receive|none>` — enable store-and-forward via the Sidewinder Mailbox
   (default `none`). `send` posts a message to the recipient's Mailbox when direct delivery gives up;
   `receive` polls your own Mailbox for messages left while you were offline; `both` does both. See
