@@ -9,7 +9,7 @@ use std::time::Duration;
 use bingle_core::api::bingle_api::{BingleError, ProgressCallback, SendFailureKind};
 use bingle_local::api::pending_sender::{
     LocalOutboundStore, MessageDelivery, OutboundStore, PendingSender, PendingSenderOptions,
-    SendOutcome,
+    SendOutcome, SendReport,
 };
 use bingle_local::api::{BingleApiLocalImpl, BingleLocalApi, LocalApiConfig, Message};
 use bingle_test::temp_file_helpers::project_tmp_file_path;
@@ -206,26 +206,74 @@ impl MessageDelivery for ProgressThenOffline {
     }
 }
 
+/// Captures what is logged at info and above while its subscriber is the default.
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogCapture {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+
+    /// The captured lines that contain every one of `parts`.
+    fn lines_with(&self, parts: &[&str]) -> usize {
+        let bytes = self.0.lock().expect("log buffer").clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| parts.iter().all(|part| line.contains(part)))
+            .count()
+    }
+}
+
+/// Start a sender over `store` with `delivery`, logging to `logs`, with a receiver of its reports.
+fn start_sender(
+    store: &LocalOutboundStore,
+    delivery: Arc<dyn MessageDelivery>,
+    logs: &LogCapture,
+) -> (PendingSender, mpsc::Receiver<SendReport>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let ready = Arc::new(AtomicBool::new(true));
+    // The sender's threads log to the subscriber in effect where it is started.
+    let sender = tracing::subscriber::with_default(logs.subscriber(), || {
+        PendingSender::start(
+            Arc::new(store.clone()),
+            delivery,
+            PendingSenderOptions {
+                tick: Duration::from_millis(20),
+                ..PendingSenderOptions::new()
+            },
+            Arc::new(move || ready.load(std::sync::atomic::Ordering::SeqCst)),
+            Arc::new(move |report| {
+                let _ = tx.lock().expect("report tx").send(report);
+            }),
+        )
+    });
+    (sender, rx)
+}
+
 #[test]
 fn a_failed_send_with_progress_steps_saves_once() {
     let (local, id) = store_with_pending_message();
     let path = state_file("pending-saves-sender");
-    let store = LocalOutboundStore::new(local.clone(), Some(path));
-    let (tx, rx) = mpsc::channel();
-    let tx = Mutex::new(tx);
-    let ready = Arc::new(AtomicBool::new(true));
-    let sender = PendingSender::start(
-        Arc::new(store.clone()),
-        Arc::new(ProgressThenOffline),
-        PendingSenderOptions {
-            tick: Duration::from_millis(20),
-            ..PendingSenderOptions::new()
-        },
-        Arc::new(move || ready.load(std::sync::atomic::Ordering::SeqCst)),
-        Arc::new(move |report| {
-            let _ = tx.lock().expect("report tx").send(report);
-        }),
-    );
+    let store = LocalOutboundStore::new(local.clone(), Some(path.clone()));
+    let logs = LogCapture::default();
+    let (sender, rx) = start_sender(&store, Arc::new(ProgressThenOffline), &logs);
     sender.wake();
 
     let report = rx.recv_timeout(Duration::from_secs(5)).expect("report");
@@ -233,4 +281,70 @@ fn a_failed_send_with_progress_steps_saves_once() {
     assert_eq!(report.id, id);
     assert!(matches!(report.outcome, SendOutcome::Retrying(_)));
     assert_eq!(store.state_saves(), 1);
+    let path = path.to_string_lossy();
+    assert_eq!(logs.lines_with(&["Saving state to", &path]), 1);
+    assert_eq!(logs.lines_with(&["bob is unreachable"]), 1);
+}
+
+#[test]
+fn five_retries_failing_for_the_same_reason_log_one_save() {
+    // The sender waits a fixed 10 s (`RETRY_BACKOFF`) before retrying a message, which its options
+    // can't shorten, so the retries of one message are the store calls the sender makes for each.
+    let (local, id) = store_with_pending_message();
+    let path = state_file("pending-saves-log");
+    let store = LocalOutboundStore::new(local.clone(), Some(path.clone()));
+    let logs = LogCapture::default();
+    tracing::subscriber::with_default(logs.subscriber(), || {
+        for _ in 0..5 {
+            failing_attempt(&store, &id);
+        }
+    });
+    let path = path.to_string_lossy();
+    assert_eq!(logs.lines_with(&["Saving state to", &path]), 1);
+}
+
+#[test]
+fn five_failed_sends_to_one_recipient_log_unreachable_once_at_info() {
+    // Five messages to the same offline recipient, each sent once through the sender: the
+    // recipient goes unreachable once, so "is unreachable" is logged at info once (issue #677).
+    let (local, _) = store_with_pending_message();
+    for n in 1..5 {
+        local
+            .add_message_shared(
+                "alice".to_string(),
+                vec!["bob".to_string()],
+                1_700_000_000_000 + n,
+                format!("hi {n}"),
+                None,
+            )
+            .expect("add");
+        local
+            .update_message_status_shared(
+                &local.id_of_timestamp_for_tests(1_700_000_000_000 + n),
+                0.0,
+                None,
+                None,
+            )
+            .expect("pending");
+    }
+    let path = state_file("pending-saves-unreachable");
+    let store = LocalOutboundStore::new(local.clone(), Some(path.clone()));
+    let logs = LogCapture::default();
+    let (sender, rx) = start_sender(&store, Arc::new(ProgressThenOffline), &logs);
+    sender.wake();
+
+    for _ in 0..5 {
+        let report = rx.recv_timeout(Duration::from_secs(5)).expect("report");
+        assert!(matches!(report.outcome, SendOutcome::Retrying(_)));
+    }
+    sender.stop();
+    assert_eq!(logs.lines_with(&["bob is unreachable", " INFO "]), 1);
+    assert_eq!(
+        logs.lines_with(&["bob is unreachable"]),
+        1,
+        "repeats are debug"
+    );
+    // One save for each message's first failure.
+    let path = path.to_string_lossy();
+    assert_eq!(logs.lines_with(&["Saving state to", &path]), 5);
 }

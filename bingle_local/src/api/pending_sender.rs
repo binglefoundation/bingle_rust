@@ -418,32 +418,36 @@ impl PendingSender {
         let worker_store = Arc::clone(&store);
         let worker_events = event_tx.clone();
         let retries_enabled = options.retries_enabled;
+        let dispatch = caller_dispatch();
+        let worker_dispatch = dispatch.clone();
         let spawned_worker = std::thread::Builder::new()
             .name("bingle-pending-sender".to_string())
             .spawn(move || {
-                while let Ok(work) = work_rx.recv() {
-                    let report = match &work {
-                        Work::Send(msg) => send_one(
-                            &worker_store,
-                            &*delivery,
-                            &worker_offline,
-                            msg,
-                            retries_enabled,
-                        ),
-                        Work::Forward(msg) => forward_one(&*worker_store, msg),
-                    };
-                    let id = report.id.clone();
-                    // The outcome is recorded: the message is no longer in flight.
-                    let (lock, finished) = &*worker_in_flight;
-                    if let Ok(mut current) = lock.lock() {
-                        *current = None;
+                with_dispatch(worker_dispatch.as_ref(), || {
+                    while let Ok(work) = work_rx.recv() {
+                        let report = match &work {
+                            Work::Send(msg) => send_one(
+                                &worker_store,
+                                &*delivery,
+                                &worker_offline,
+                                msg,
+                                retries_enabled,
+                            ),
+                            Work::Forward(msg) => forward_one(&*worker_store, msg),
+                        };
+                        let id = report.id.clone();
+                        // The outcome is recorded: the message is no longer in flight.
+                        let (lock, finished) = &*worker_in_flight;
+                        if let Ok(mut current) = lock.lock() {
+                            *current = None;
+                        }
+                        finished.notify_all();
+                        if worker_events.send(Event::Done { id, report }).is_err() {
+                            break; // scheduler gone
+                        }
                     }
-                    finished.notify_all();
-                    if worker_events.send(Event::Done { id, report }).is_err() {
-                        break; // scheduler gone
-                    }
-                }
-                tracing::debug!("[PendingSender] worker stopped");
+                    tracing::debug!("[PendingSender] worker stopped");
+                })
             });
         if let Err(e) = spawned_worker {
             tracing::error!("[PendingSender] could not start the worker thread: {e}");
@@ -455,18 +459,20 @@ impl PendingSender {
         let scheduler = std::thread::Builder::new()
             .name("bingle-pending-scheduler".to_string())
             .spawn(move || {
-                run_scheduler(
-                    &*scheduler_store,
-                    &scheduler_in_flight,
-                    options,
-                    &*ready,
-                    &*on_outcome,
-                    SchedulerChannels {
-                        events: event_rx,
-                        work: work_tx,
-                    },
-                    &scheduler_running,
-                )
+                with_dispatch(dispatch.as_ref(), || {
+                    run_scheduler(
+                        &*scheduler_store,
+                        &scheduler_in_flight,
+                        options,
+                        &*ready,
+                        &*on_outcome,
+                        SchedulerChannels {
+                            events: event_rx,
+                            work: work_tx,
+                        },
+                        &scheduler_running,
+                    )
+                })
             });
         let scheduler = match scheduler {
             Ok(handle) => Some(handle),
@@ -602,6 +608,24 @@ impl PendingSender {
 impl Drop for PendingSender {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The tracing dispatcher in effect where the sender is started, for its threads to log to, so a
+/// subscriber the caller set for its own scope (a test capturing logs, say) also sees the
+/// sender's lines. `None` when no subscriber is set at all: the threads then use the global
+/// default when they log, including one set after the sender started.
+fn caller_dispatch() -> Option<tracing::Dispatch> {
+    tracing::dispatcher::get_default(|current| {
+        (!current.is::<tracing::subscriber::NoSubscriber>()).then(|| current.clone())
+    })
+}
+
+/// Run `f` with `dispatch` as the thread's default, when there is one.
+fn with_dispatch<T>(dispatch: Option<&tracing::Dispatch>, f: impl FnOnce() -> T) -> T {
+    match dispatch {
+        Some(dispatch) => tracing::dispatcher::with_default(dispatch, f),
+        None => f(),
     }
 }
 
@@ -894,12 +918,22 @@ fn send_one(
             }
             Some(failure) => {
                 if indicates_peer_offline(failure.kind) {
-                    tracing::info!(
-                        "[PendingSender] {recipient} is unreachable: {}",
-                        failure.reason
-                    );
-                    if let Ok(mut o) = offline.lock() {
-                        o.mark_offline(recipient, Instant::now());
+                    // Log at info only when the recipient goes from reachable to unreachable; a
+                    // retry that finds them still unreachable logs at debug (issue #677).
+                    let newly_offline = offline
+                        .lock()
+                        .map(|mut o| o.mark_offline(recipient, Instant::now()))
+                        .unwrap_or(true);
+                    if newly_offline {
+                        tracing::info!(
+                            "[PendingSender] {recipient} is unreachable: {}",
+                            failure.reason
+                        );
+                    } else {
+                        tracing::debug!(
+                            "[PendingSender] {recipient} is unreachable: {}",
+                            failure.reason
+                        );
                     }
                 }
                 let retryable = failure.kind.is_retryable();

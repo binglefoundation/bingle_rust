@@ -96,8 +96,9 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Needs:** a TestNet Debug build of the app with 0.4.3 on an iPhone, run from Xcode, since the engine's `info` lines (including `Saving state to`) appear only in a Debug build's log; a second account on another device that can be taken offline. This is check d7b in the device run.
 - **Steps:**
   1. Take the other account offline (close its app, or turn off its network).
-  2. Send it a message from the iPhone and leave the message pending for a minute, watching the Xcode console for `[BingleLocalApi] Saving state to:`.
+  2. Send it a message from the iPhone and leave the message pending for a minute, watching the Xcode console for `[BingleLocalApi] Saving state to:` and `[PendingSender] <handle> is unreachable`.
   3. Bring the other account back online.
 - **Passes when:**
   - during the minute the message is pending, the log has at most one or two `Saving state to` lines (the first failure, and any new failure reason or Mailbox hand-off), not a burst every retry;
+  - `is unreachable` is logged once for the other account, or at most about once a minute with store-and-forward on (each time the 60 s offline window lapses), not on every retry (about every 10 s);
   - the message is delivered when the other account comes back, and that logs one more save.
