@@ -90,6 +90,19 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - in a Debug build, the log has `IPv6 STUN stopped answering while registered over IPv6; IPv4 … answers, moving the registration to IPv4`, then `registration moved to V4` and `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4`, with no `listening=false` between them;
   - both messages arrive.
 
+### #601 IP family ranking is on by default
+
+- **Merged in:** #601's default-on PR; first ships in bingle_rust 0.4.4 (`react-native-bingle-jsi` 0.4.4). Before it, the app turned ranking on with the `best_ip_family` key in its TestNet environment file only.
+- **Needs:** a MainNet-like Debug build of the app with 0.4.4 on an iPhone, run from Xcode: its environment file has no `best_ip_family` key, so the engine's default applies (the `[Engine::new]` line is `info`, which a Release build doesn't log). The dual-stack Wi-Fi with no NAT64, whose IPv4 is behind a cone or symmetric NAT and whose IPv6 is native; `bingle_cli chat` on the Mac (or a second device) on the same network as the build.
+- **Steps:**
+  1. Check the build's environment file has no `best_ip_family` key.
+  2. On the dual-stack Wi-Fi, start the app from Xcode and wait until it's connected.
+  3. Open the popover, then send a message each way.
+- **Passes when:**
+  - the log has `[Engine::new] options=StartOptions { … best_ip_family: true }`;
+  - the registration goes over IPv6: `on_listening: listening=true … ip_family_in_use=V6`, and the popover's "In use" row reads IPv6;
+  - both messages arrive.
+
 ### #695 the built-in STUN list has no IPv4-only server
 
 - **Merged in:** #695's PR; first ships in bingle_rust 0.4.4 (`react-native-bingle-jsi` 0.4.4).

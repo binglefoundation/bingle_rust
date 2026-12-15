@@ -298,7 +298,7 @@ export interface BingleJsiConfig {
   ipv6_triangle_test?: boolean | null;
   /** Register with the relay over the IP family with the best connectivity (bingle_rust #601),
    * and move the registration when the ranking changes. ip_family "v4" or "v6" pins the family.
-   * null/omitted defaults to false until it has been verified on TestNet. Optional. */
+   * null/omitted defaults to true (bingle_rust #601); false turns the ranking off. Optional. */
   best_ip_family?: boolean | null;
 }
 

@@ -632,15 +632,20 @@ pub struct StartOptions {
     /// Register with the relay over the IP family with the best connectivity (issue #601): IPv4
     /// full cone or IPv6 open first, then native IPv6 behind a firewall, then IPv4 behind a cone
     /// NAT, then IPv4 behind a symmetric NAT or through NAT64, IPv6 on a tie. The registration
-    /// moves when the ranking changes. `ip_family` `v4` or `v6` pins the family. Off by default
-    /// until it has been verified on TestNet; off, a client registers over IPv4 unless IPv4 never
-    /// answers (#551). Relays and nodes with a static address never rank.
-    #[serde(default)]
+    /// moves when the ranking changes. `ip_family` `v4` or `v6` pins the family. On by default
+    /// (#601); off, a client registers over IPv4 unless IPv4 never answers (#551). Relays and
+    /// nodes with a static address never rank.
+    #[serde(default = "default_best_ip_family")]
     pub best_ip_family: bool,
 }
 
 /// `StartOptions::ipv6_triangle_test` is on unless turned off (#587).
 fn default_ipv6_triangle_test() -> bool {
+    true
+}
+
+/// `StartOptions::best_ip_family` is on unless turned off (#601).
+fn default_best_ip_family() -> bool {
     true
 }
 
@@ -668,7 +673,7 @@ impl StartOptions {
             nat64_prefix: None,
             reject_legacy_advert_dates: false,
             ipv6_triangle_test: default_ipv6_triangle_test(),
-            best_ip_family: false,
+            best_ip_family: default_best_ip_family(),
         }
     }
 }

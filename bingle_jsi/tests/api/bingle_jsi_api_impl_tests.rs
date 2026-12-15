@@ -385,19 +385,27 @@ fn ipv6_triangle_test_is_on_unless_the_config_turns_it_off() {
     );
 }
 
-/// Issue #601: ranking the IP families is off unless the config turns it on.
+/// Issue #601: ranking the IP families is on unless the config turns it off.
 #[test]
-fn best_ip_family_is_off_unless_the_config_turns_it_on() {
+fn best_ip_family_is_on_unless_the_config_turns_it_off() {
     let api = BingleJsiApiImpl::init(config_with_handle("alice")).expect("init");
     assert!(
-        !api.start_options_for_tests().best_ip_family,
-        "null leaves ranking off"
+        api.start_options_for_tests().best_ip_family,
+        "null leaves ranking on"
     );
 
     let mut config = config_with_handle("alice");
     config.best_ip_family = Some(true);
     let api = BingleJsiApiImpl::init(config).expect("init");
     assert!(api.start_options_for_tests().best_ip_family);
+
+    let mut config = config_with_handle("alice");
+    config.best_ip_family = Some(false);
+    let api = BingleJsiApiImpl::init(config).expect("init");
+    assert!(
+        !api.start_options_for_tests().best_ip_family,
+        "the config key turns ranking off"
+    );
 }
 
 // ── version test ─────────────────────────────────────────────────────

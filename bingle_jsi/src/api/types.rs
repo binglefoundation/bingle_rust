@@ -440,7 +440,7 @@ pub struct BingleJsiConfig {
     pub ipv6_triangle_test: Option<bool>,
     /// Register with the relay over the IP family with the best connectivity (issue #601), and
     /// move the registration when the ranking changes. `ip_family` `"v4"` or `"v6"` pins the
-    /// family. `null` defaults to `false` until it has been verified on TestNet.
+    /// family. `null` defaults to `true` (#601); `false` turns the ranking off.
     pub best_ip_family: Option<bool>,
 }
 
