@@ -34,8 +34,7 @@
 # template is restarted on it, so re-running is safe.
 #
 # Each redeploy applies the template in this checkout (aws/relay_stack.yaml or
-# aws/relay_express.yaml, by the relay's mode; aws/gateway_stack.yaml for a gateway) along with the
-# new image, keeping every other stack parameter, so template changes ship with the roll (#528). It
+# aws/relay_express.yaml, by the relay's mode) along with the new image, keeping every other stack parameter, so template changes ship with the roll (#528). It
 # goes through a CloudFormation change set. One that only replaces the task definition and updates
 # the service is expected; anything else (IAM, networking, another replacement, an added or removed
 # resource) needs review. The passphrase stays in the stack's Secrets Manager secret.
@@ -58,7 +57,9 @@
 # deployed onto the same commit: its image is built once, as bingle-gateway:<tag>, then deployed with
 # aws/deploy_gateway.sh --redeploy-only --no-build, which keeps its recipient, sender and other
 # settings, and health-gated the same way: logclient must log a start of this commit's build. A
-# gateway that fails fails the roll, but the relays already rolled keep the new image.
+# gateway that fails fails the roll, but the relays already rolled keep the new image. The gateway
+# runs in its relay's task (#672), so its redeploy changes that relay stack's GatewayImageUri and
+# restarts the relay a second time; the gateway stack itself changes only on a full deploy.
 #
 # The roll is recorded as a GitHub deployment in the `testnet` or `mainnet` environment, with its
 # outcome. That record says which commit each network runs, and the release reads it (#399). The

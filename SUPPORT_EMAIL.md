@@ -107,25 +107,39 @@ command-line interface.
 
 ## Deploying on AWS
 
-In production the pipeline runs as its own Amazon Elastic Container Service (ECS) service on
-Fargate, in an existing relay stack's cluster and network (issue #473). `aws/deploy_gateway.sh`
-builds the `gateway` image and deploys `aws/gateway_stack.yaml`, which adds:
+In production the pipeline runs as two more containers in an express relay's Amazon Elastic
+Container Service (ECS) Fargate task (issues #473 and #672), sharing the relay's task and public
+IPv4 address. `aws/deploy_gateway.sh` builds the `gateway` image, deploys `aws/gateway_stack.yaml`,
+then sets the relay stack's `Gateway*` parameters, which add the containers to the relay's task.
+Between them they give:
 
-- **one task, two containers** from the same image: `logclient` and the mailer (with
-  `MAILER_SEND=ses-api`). The service never runs two tasks at once, since two `logclient`s as one
-  account would split its messages between them;
+- **two containers** in the relay's task, from the same image: `logclient` and the mailer (with
+  `MAILER_SEND=ses-api`). They aren't essential to the task, so a gateway crash never stops the
+  relay; ECS restarts a gateway container that exits. The relay service never runs two tasks at
+  once, so two `logclient`s as one account never split its messages between them;
 - **an encrypted Elastic File System (EFS) volume** at `/data` holding `state.json` and `maildir/`,
   so the account, its history, the spam counts and any unsent email survive redeploys and task
-  replacement. Only the task's role can mount it, over TLS;
+  replacement. Only the relay task's role can mount it, over TLS;
 - **direct delivery**: inbound UDP is open, so senders reach `logclient` directly over DTLS. It
   reads its Sidewinder Mailbox on start and then every 15 minutes, a backstop for a message whose
   direct delivery failed and so went to the Mailbox, or that was sent while the gateway was down
   (`deploy_gateway.sh --poll-interval <secs>`; `0` reads it on start only);
-- **a task role** that can send through SES only as `--from`. There are no SMTP credentials;
-- **a log group**, `/bingle/gateway/<stack>`, kept for 30 days.
+- **permission on the relay task's role** to send through SES only as `--from`, granted by the
+  gateway stack. There are no SMTP credentials;
+- **a log group**, `/bingle/gateway/<stack>`, kept for 30 days, and the [alarms](#alarms).
 
-It costs about $12 a month, almost all of it the always-on Fargate task and its public IPv4
-address. The relay stack is not changed, so relay redeploys don't restart the gateway.
+The gateway stack owns the volume, the network rules, the permissions, the log group and the
+alarms; the relay stack only runs the containers. Sharing the relay's task costs nothing extra: at
+about 9% of the smallest Fargate task's CPU, the gateway fits beside the relay (about 8%). Running
+it as its own service cost about $11.60 a month more, for a second task and a second public IPv4
+address.
+
+The price is coupling. Every relay deploy restarts the gateway, and every gateway deploy restarts
+the relay, for a minute or two each time. A roll restarts the relay's task twice: once for the
+relay's image and once for the gateway's.
+
+The relay stack must stay while the gateway stack grants to its roles: delete the gateway stack
+first (see [Removing it](#removing-it)).
 
 ### Before the first deploy
 
@@ -149,8 +163,9 @@ address. The relay stack is not changed, so relay redeploys don't restart the ga
 aws/deploy_gateway.sh --relay-stack <relay stack> --to <inbox> --from <verified address> --handle <account handle> --passphrase-secret <secret ARN>
 ```
 
-The stack is named `bingle-gateway-<relay stack>` unless `--stack-name` says otherwise.
-`--spam-limit` defaults to 20, and the Algorand node file to the relay stack's. Then:
+The relay stack must be an express relay (`deploy_relay.sh --express`). The gateway stack is named
+`bingle-gateway-<relay stack>` unless `--stack-name` says otherwise. `--spam-limit` defaults to 20,
+and the Algorand node file to the relay stack's. Then:
 
 1. Follow the logs until `logclient: receiving as '<handle>'`:
 
@@ -160,10 +175,11 @@ The stack is named `bingle-gateway-<relay stack>` unless `--stack-name` says oth
 
 2. Send the account a message from the app, and check it arrives at the inbox.
 3. The account is now in the state file on EFS. Deploy again without the phrase, so the task no
-   longer reads it, then delete the secret:
+   longer reads it, then delete the secret. A full deploy keeps the current `--to`, `--from`,
+   `--spam-limit`, `--poll-interval` and node file unless given new ones:
 
    ```bash
-   aws/deploy_gateway.sh --relay-stack <relay stack> --to <inbox> --from <verified address>
+   aws/deploy_gateway.sh --relay-stack <relay stack>
    ```
 
    ```bash
@@ -185,14 +201,15 @@ After a code change, redeploy with the new image; every other setting is kept:
 aws/deploy_gateway.sh --relay-stack <relay stack> --redeploy-only
 ```
 
-This also applies `aws/gateway_stack.yaml` as checked out, through a CloudFormation change set that is printed first. It runs without asking when it only replaces the task definition and updates the service, and asks y/N otherwise (`--yes` skips the question, `--dry-run` only shows it; #528).
+This changes only the relay stack's `GatewayImageUri`, and applies `aws/relay_express.yaml` as checked out, through a CloudFormation change set that is printed first. It runs without asking when it only replaces the task definition and updates the service, and asks y/N otherwise (`--yes` skips the question, `--dry-run` only shows it; #528). It restarts the relay as well. It doesn't change the gateway stack: a change to `aws/gateway_stack.yaml` needs a full deploy.
 
 A MainNet release does this for you: list the gateway in the MainNet relay inventory as
 `GATEWAY=<gateway stack> <relay stack> <region>`, and `scripts/roll_relays.sh` deploys it onto the
 release after the relays (#489, `RELEASING.md`).
 
-To change `--to`, `--from`, `--spam-limit` or `--alarm-email`, run a full deploy (without the phrase). The old task
-stops first, and `logclient` saves its state file on the way out, so nothing is lost or sent twice.
+To change `--to`, `--from`, `--spam-limit`, `--poll-interval` or `--alarm-email`, run a full deploy
+(without the phrase), giving only what changes. The old task stops first, and `logclient` saves its
+state file on the way out, so nothing is lost or sent twice.
 While SES rejects sends (or is unreachable), messages wait in `/data/maildir/new/` and go out once
 it accepts them again.
 
@@ -219,9 +236,9 @@ topic and no alarms.
 | `<stack>-no-heartbeat` | no heartbeat for 2 hours: the task is stopped or restarting, `logclient` has lost its relay, or logging is broken | `logclient: heartbeat: listening, N message(s) delivered`, every hour while `logclient` is listening | `aws logs tail /bingle/gateway/<stack> --since 3h --region <region>` |
 | `<stack>-send-failing` | the mailer has failed to send for 30 minutes, for example SES paused, throttling or refusing the identity; the emails wait on the volume | `mailer: warning: could not send <file> (<reason>); will retry` | `aws logs filter-log-events --log-group-name /bingle/gateway/<stack> --filter-pattern '"mailer: warning"' --region <region> --query 'events[-5:].message'` |
 | `<stack>-mailer-error` | SES rejected an email for good (it is in `/data/maildir/failed/` and won't be sent), or the mailer couldn't start | `mailer: error: SES rejected <file> (<reason>); moved to failed/`, or a start-up `mailer: error: ...` | `aws logs filter-log-events --log-group-name /bingle/gateway/<stack> --filter-pattern '"mailer: error"' --region <region> --query 'events[-5:].message'` |
-| `<stack>-restarting` | `logclient` started more than 3 times in an hour: a restart loop, which the deployment circuit breaker stops but doesn't report | `Bingle CLI starting. Version: ...` | `aws ecs describe-services --cluster <cluster> --services <service> --region <region> --query 'services[0].events[:5]'` |
+| `<stack>-restarting` | `logclient` started more than 3 times in an hour: a restart loop. ECS restarts a gateway container that exits, at most once a minute, and nothing else reports it | `Bingle CLI starting. Version: ...` | `aws ecs describe-services --cluster <relay cluster> --services <relay service> --region <region> --query 'services[0].events[:5]'` |
 
-The heartbeat alarm treats missing data as breaching, so it also fires while the service is
+The heartbeat alarm treats missing data as breaching, so it also fires while the relay service is
 stopped. It clears within about an hour of `logclient` listening again: the first heartbeat comes
 as soon as it listens.
 
@@ -229,12 +246,37 @@ An end-to-end canary, a test message sent from another account and checked in th
 also catch delivery problems after SES accepts the email (spam filtering, a full inbox). It is not
 part of the stack.
 
+### Moving a gateway into its relay's task (#672)
+
+A gateway deployed before #672 runs as its own service in the gateway stack. One full deploy moves
+it, keeping its settings, volume, log group and alarms:
+
+```bash
+aws/deploy_gateway.sh --relay-stack <relay stack> --region <region>
+```
+
+The gateway stack update removes the old service first (its `logclient` saves the state file as it
+stops), then the relay task restarts with the gateway containers on the same volume. The gateway is
+down for a few minutes, and the relay for a minute or two. Until then, `--redeploy-only`, and so a
+roll, refuses that gateway and says to run this.
+
+If the gateway stack update fails, CloudFormation rolls it back and the old service runs again. If
+the relay step fails, its deployment circuit breaker rolls the relay back to its task without the
+gateway, and the script prints the gateway's last log lines. The gateway stays down until a rerun
+of the same command succeeds.
+
 ### Removing it
 
-`aws cloudformation delete-stack --stack-name bingle-gateway-<relay stack> --region <region>`
-deletes the service and roles but **keeps the EFS volume and the log group**, since the volume
-holds the account and any unsent email. A new stack makes a new, empty volume and needs the phrase
-again. Delete the old volume by hand once it is no longer needed.
+First take the containers out of the relay's task, by clearing the relay stack's gateway image:
+
+```bash
+aws cloudformation deploy --stack-name <relay stack> --template-file aws/relay_express.yaml --capabilities CAPABILITY_IAM --region <region> --parameter-overrides GatewayImageUri=
+```
+
+Then `aws cloudformation delete-stack --stack-name bingle-gateway-<relay stack> --region <region>`
+deletes the permissions and the alarms but **keeps the EFS volume and the log group**, since the
+volume holds the account and any unsent email. A new stack makes a new, empty volume and needs the
+phrase again. Delete the old volume by hand once it is no longer needed.
 
 ## Testing against SES
 

@@ -28,6 +28,68 @@ Parameters:
     AllowedValues: [ '0', '1' ]
     Description: "'1' migrates the relay account from a blessed ancestor app at start, when it is not yet registered on the configured app"
 
+  # The email gateway (#473, #672): `logclient` and the mailer, run as two more containers in this
+  # task, so they share its Fargate task and public IPv4 address. Set only by aws/deploy_gateway.sh,
+  # from the gateway stack (aws/gateway_stack.yaml), which owns the gateway's storage, network
+  # rules, permissions on this stack's roles, log group and alarms. An empty GatewayImageUri means
+  # no gateway. A relay redeploy keeps these values (UsePreviousValue), so it keeps the gateway.
+  GatewayImageUri:
+    Type: String
+    Default: ''
+    Description: 'The gateway image, pinned by digest; empty for no gateway'
+  GatewayStackName:
+    Type: String
+    Default: ''
+    Description: 'The gateway stack, which names the gateway log group /bingle/gateway/<stack>'
+  GatewayFileSystemId:
+    Type: String
+    Default: ''
+    Description: 'The gateway stack''s EFS volume, holding the state file and the Maildir'
+  GatewayAccessPointId:
+    Type: String
+    Default: ''
+    Description: 'The gateway stack''s EFS access point'
+  GatewaySecurityGroupId:
+    Type: String
+    Default: ''
+    Description: 'The gateway stack''s task security group (direct DTLS in, and the EFS mount)'
+  GatewayToEmail:
+    Type: String
+    Default: ''
+    Description: 'Where the emails go'
+  GatewayFromAddress:
+    Type: String
+    Default: ''
+    Description: 'The verified SES address the emails come from'
+  GatewaySpamLimit:
+    Type: String
+    Default: '20'
+    AllowedPattern: '^[0-9]*$'
+    Description: 'Per-sender daily limit on forwarded messages; empty for none'
+  GatewayPollInterval:
+    Type: String
+    Default: '900'
+    AllowedPattern: '^[0-9]+$'
+    Description: 'Seconds between Sidewinder Mailbox reads; 0 reads it only on start'
+  GatewayHandle:
+    Type: String
+    Default: ''
+    Description: 'The gateway account handle, used with GatewayPassphraseSecretArn on the first start'
+  GatewayPassphraseSecretArn:
+    Type: String
+    Default: ''
+    Description: 'Secrets Manager secret with the gateway account recovery phrase, for the first start only'
+  GatewayNodeFile:
+    Type: String
+    Default: '/app/nodely_deployed_mainnet_node.json'
+    Description: 'Algorand node file inside the gateway image'
+
+Conditions:
+  HasGateway: !Not [ !Equals [ !Ref GatewayImageUri, '' ] ]
+  GatewayImportsAccount: !And
+    - !Condition HasGateway
+    - !Not [ !Equals [ !Ref GatewayPassphraseSecretArn, '' ] ]
+
 Resources:
   # Simple VPC setup (using a single public subnet for 'express')
   VPC:
@@ -218,6 +280,17 @@ Resources:
       Memory: '512'
       ExecutionRoleArn: !GetAtt ECSTaskExecutionRole.Arn
       TaskRoleArn: !GetAtt ECSTaskRole.Arn
+      Volumes: !If
+        - HasGateway
+        - - Name: gateway-data
+            EFSVolumeConfiguration:
+              FilesystemId: !Ref GatewayFileSystemId
+              TransitEncryption: ENABLED
+              AuthorizationConfig:
+                AccessPointId: !Ref GatewayAccessPointId
+                IAM: ENABLED
+        - !Ref AWS::NoValue
+      # The relay container stays first: aws/deploy_relay.sh checks the first container's image.
       ContainerDefinitions:
         - Name: relay
           Image: !Ref ImageUri
@@ -260,6 +333,89 @@ Resources:
               awslogs-stream-prefix: relay
               awslogs-create-group: "true"
               awslogs-datetime-format: "%Y-%m-%dT%H:%M:%S"
+        # The gateway containers are not essential, so a gateway crash never stops the relay; ECS
+        # restarts a gateway container that exits instead. They log to the gateway stack's log
+        # group, which its alarms watch.
+        - !If
+          - HasGateway
+          - Name: logclient
+            Image: !Ref GatewayImageUri
+            Command: [ logclient ]
+            Essential: false
+            RestartPolicy:
+              Enabled: true
+              RestartAttemptPeriod: 60
+            # logclient saves the state file on SIGTERM
+            StopTimeout: 60
+            LinuxParameters:
+              InitProcessEnabled: true
+            MountPoints:
+              - SourceVolume: gateway-data
+                ContainerPath: /data
+            Environment:
+              - Name: FROM_ADDRESS
+                Value: !Ref GatewayFromAddress
+              - Name: SPAM_LIMIT
+                Value: !Ref GatewaySpamLimit
+              - Name: POLL_INTERVAL
+                Value: !Ref GatewayPollInterval
+              - Name: NODE_FILE
+                Value: !Ref GatewayNodeFile
+              - Name: HANDLE
+                Value: !Ref GatewayHandle
+            Secrets: !If
+              - GatewayImportsAccount
+              - - Name: PASSPHRASE
+                  ValueFrom: !Ref GatewayPassphraseSecretArn
+              - !Ref AWS::NoValue
+            HealthCheck:
+              Command: [ CMD-SHELL, "pgrep bingle_cli > /dev/null || exit 1" ]
+              Interval: 30
+              Timeout: 5
+              Retries: 3
+              StartPeriod: 120
+            LogConfiguration:
+              LogDriver: awslogs
+              Options:
+                awslogs-group: !Sub "/bingle/gateway/${GatewayStackName}"
+                awslogs-region: !Ref AWS::Region
+                awslogs-stream-prefix: logclient
+          - !Ref AWS::NoValue
+        - !If
+          - HasGateway
+          - Name: mailer
+            Image: !Ref GatewayImageUri
+            Command: [ mailer ]
+            Essential: false
+            RestartPolicy:
+              Enabled: true
+              RestartAttemptPeriod: 60
+            StopTimeout: 30
+            LinuxParameters:
+              InitProcessEnabled: true
+            MountPoints:
+              - SourceVolume: gateway-data
+                ContainerPath: /data
+            Environment:
+              - Name: FROM_ADDRESS
+                Value: !Ref GatewayFromAddress
+              - Name: TO_EMAIL
+                Value: !Ref GatewayToEmail
+              - Name: SES_REGION
+                Value: !Ref AWS::Region
+            HealthCheck:
+              Command: [ CMD-SHELL, "pgrep -f mailer.sh > /dev/null || exit 1" ]
+              Interval: 30
+              Timeout: 5
+              Retries: 3
+              StartPeriod: 30
+            LogConfiguration:
+              LogDriver: awslogs
+              Options:
+                awslogs-group: !Sub "/bingle/gateway/${GatewayStackName}"
+                awslogs-region: !Ref AWS::Region
+                awslogs-stream-prefix: mailer
+          - !Ref AWS::NoValue
 
   RelayLogGroup:
     Type: AWS::Logs::LogGroup
@@ -270,6 +426,11 @@ Resources:
 
   RelayService:
     Type: AWS::ECS::Service
+    Metadata:
+      cfn-lint:
+        config:
+          # GatewaySecurityGroupId is an sg- id whenever HasGateway holds, and unused otherwise.
+          ignore_checks: [ W1030 ]
     DependsOn:
       - VPCGatewayAttachment
       - DefaultRoute
@@ -283,7 +444,8 @@ Resources:
       DeploymentConfiguration:
         # stop the old task before starting the new one: the old task unregisters the
         # static endpoint on shutdown and would otherwise clobber the record the
-        # replacement task has just registered
+        # replacement task has just registered. With a gateway, it also means two logclients
+        # never run as one account, splitting its messages and both writing the state file.
         MinimumHealthyPercent: 0
         MaximumPercent: 100
         DeploymentCircuitBreaker:
@@ -296,9 +458,15 @@ Resources:
             - !Ref Subnet
           SecurityGroups:
             - !Ref RelaySecurityGroup
+            - !If [ HasGateway, !Ref GatewaySecurityGroupId, !Ref AWS::NoValue ]
 
 Outputs:
   ClusterName:
     Value: !Ref ECSCluster
   ServiceName:
     Value: !GetAtt RelayService.Name
+  # The gateway stack attaches its permissions (SES send, and the first-start secret) to these roles.
+  TaskRoleName:
+    Value: !Ref ECSTaskRole
+  ExecutionRoleName:
+    Value: !Ref ECSTaskExecutionRole

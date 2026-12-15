@@ -2,26 +2,40 @@
 # aws/deploy_gateway.sh
 #
 # Purpose: build and deploy the Bingle email gateway (epic #63, issue #473): `bingle_cli logclient`
-# and `scripts/mailer.sh` as one Fargate service in an existing relay stack's cluster, with the
-# state file and Maildir on EFS (aws/gateway_stack.yaml). See SUPPORT_EMAIL.md.
+# and `scripts/mailer.sh` as two more containers in an express relay's Fargate task (#672), with the
+# state file and Maildir on EFS. See SUPPORT_EMAIL.md.
+#
+# Two stacks take part:
+#   - the gateway stack (aws/gateway_stack.yaml) owns the EFS volume, the task security group, the
+#     SES and first-start secret permissions (granted to the relay stack's roles), the log group
+#     and the alarms;
+#   - the relay stack (aws/relay_express.yaml) runs the containers, from its Gateway* parameters.
+# A full deploy applies the gateway stack, then sets the relay stack's Gateway* parameters, which
+# restarts the relay task. --redeploy-only changes only the relay stack's gateway image.
+#
+# A gateway deployed before #672 runs as its own service in the gateway stack. The first full
+# deploy with this script moves it: the gateway stack update removes that service (logclient saves
+# its state file as it stops), then the relay task starts the containers on the same EFS volume.
 #
 # Usage:
 #   aws/deploy_gateway.sh --relay-stack <name> --to <email> --from <address> [options]
 #   aws/deploy_gateway.sh --relay-stack <name> --redeploy-only [options]
 #
 # Options:
-#   --relay-stack <name>       (Required) The relay stack whose cluster, VPC and subnet to use
-#   --to <email>               Where the emails go (required, except with --redeploy-only)
-#   --from <address>           The verified SES address they come from (required, except with
-#                              --redeploy-only)
+#   --relay-stack <name>       (Required) The express relay stack whose task runs the gateway
+#   --to <email>               Where the emails go (required for a new gateway; a full deploy of
+#                              an existing one keeps its current value)
+#   --from <address>           The verified SES address they come from (as for --to)
 #   --handle <handle>          The account handle, with --passphrase-secret
 #   --passphrase-secret <arn>  Secrets Manager secret holding the account's recovery phrase, read
 #                              on the first start to import the account into the state file. A
 #                              new stack needs it; a later full deploy without it stops passing it.
-#   --spam-limit <n>           Per-sender daily limit on forwarded messages (default: 20)
-#   --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: 900; 0 reads it
-#                              only on start)
-#   --node-file <path>         Algorand node file in the image (default: the relay stack's)
+#   --spam-limit <n>           Per-sender daily limit on forwarded messages (default: the current
+#                              value, or 20 for a new gateway)
+#   --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: the current
+#                              value, or 900 for a new gateway; 0 reads it only on start)
+#   --node-file <path>         Algorand node file in the image (default: the current value, or the
+#                              relay stack's)
 #   --alarm-email <email>      Turn on the gateway alarms (#487), sent to this address through SNS.
 #                              AWS emails it a confirmation link to click once. A full deploy of an
 #                              existing stack without it keeps the stack's current alarm address
@@ -29,11 +43,13 @@
 #   --stack-name <name>        Gateway stack name (default: bingle-gateway-<relay stack>)
 #   --region <region>          AWS region (default: from aws configure)
 #   --repo-name <name>         ECR repository name (default: bingle-gateway)
-#   --redeploy-only            Apply the checked-out template and the new image to the existing
-#                              stack, keeping every other parameter's value. It goes through a
-#                              change set (aws/lib/changeset.sh, #528): printed, then executed
-#                              without asking when it only replaces the task definition and updates
-#                              the service, and otherwise only after a y/N prompt
+#   --redeploy-only            Apply the checked-out aws/relay_express.yaml and the new gateway
+#                              image to the relay stack, keeping every other parameter's value. It
+#                              goes through a change set (aws/lib/changeset.sh, #528): printed,
+#                              then executed without asking when it only replaces the task
+#                              definition and updates the service, and otherwise only after a y/N
+#                              prompt. The gateway stack is not changed: a change to
+#                              aws/gateway_stack.yaml needs a full deploy
 #   --yes                      With --redeploy-only, execute the change set without asking
 #   --dry-run                  With --redeploy-only, create and print the change set, then delete
 #                              it: nothing is built, pushed or changed
@@ -49,8 +65,10 @@ TO_EMAIL=""
 FROM_ADDRESS=""
 HANDLE=""
 PASSPHRASE_SECRET=""
-SPAM_LIMIT="20"
-POLL_INTERVAL="900"
+SPAM_LIMIT=""
+# set when --spam-limit is given, since an empty limit (no limit) is a value of its own
+SPAM_LIMIT_SET=0
+POLL_INTERVAL=""
 NODE_FILE=""
 ALARM_EMAIL=""
 NO_ALARMS=0
@@ -73,20 +91,20 @@ usage() {
   echo "Usage: $0 --relay-stack <name> --to <email> --from <address> [options]"
   echo "       $0 --relay-stack <name> --redeploy-only [options]"
   echo "Options:"
-  echo "  --relay-stack <name>       (Required) The relay stack whose cluster, VPC and subnet to use"
-  echo "  --to <email>               Where the emails go (required, except with --redeploy-only)"
-  echo "  --from <address>           The verified SES address they come from (required, except with --redeploy-only)"
+  echo "  --relay-stack <name>       (Required) The express relay stack whose task runs the gateway"
+  echo "  --to <email>               Where the emails go (required for a new gateway; default: keep the current one)"
+  echo "  --from <address>           The verified SES address they come from (required for a new gateway; default: keep the current one)"
   echo "  --handle <handle>          The account handle, with --passphrase-secret"
   echo "  --passphrase-secret <arn>  Secret holding the account's recovery phrase, for the first start (a new stack needs it)"
-  echo "  --spam-limit <n>           Per-sender daily limit (default: $SPAM_LIMIT)"
-  echo "  --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: $POLL_INTERVAL; 0 only on start)"
-  echo "  --node-file <path>         Algorand node file in the image (default: the relay stack's)"
+  echo "  --spam-limit <n>           Per-sender daily limit (default: keep the current one, or 20)"
+  echo "  --poll-interval <secs>     Seconds between Sidewinder Mailbox reads (default: keep the current one, or 900; 0 only on start)"
+  echo "  --node-file <path>         Algorand node file in the image (default: keep the current one, or the relay stack's)"
   echo "  --alarm-email <email>      Send the gateway alarms to this address through SNS (default: keep the stack's)"
   echo "  --no-alarms                Turn the gateway alarms off"
   echo "  --stack-name <name>        Gateway stack name (default: bingle-gateway-<relay stack>)"
   echo "  --region <region>          AWS region (default: $REGION)"
   echo "  --repo-name <name>         ECR repository name (default: $REPO_NAME)"
-  echo "  --redeploy-only            Apply the checked-out template and the new image, keeping every other parameter"
+  echo "  --redeploy-only            Apply the checked-out relay template and the new gateway image to the relay stack, keeping every other parameter"
   echo "  --yes                      With --redeploy-only, execute the change set without asking, even outside the expected changes"
   echo "  --dry-run                  With --redeploy-only, print the change set and delete it; build, push and change nothing"
   echo "  --tag <tag>                Image tag (default: $TAG)"
@@ -102,7 +120,7 @@ while [[ $# -gt 0 ]]; do
     --from) FROM_ADDRESS="$2"; shift 2 ;;
     --handle) HANDLE="$2"; shift 2 ;;
     --passphrase-secret) PASSPHRASE_SECRET="$2"; shift 2 ;;
-    --spam-limit) SPAM_LIMIT="$2"; shift 2 ;;
+    --spam-limit) SPAM_LIMIT="$2"; SPAM_LIMIT_SET=1; shift 2 ;;
     --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
     --node-file) NODE_FILE="$2"; shift 2 ;;
     --alarm-email) ALARM_EMAIL="$2"; shift 2 ;;
@@ -129,13 +147,12 @@ fail() {
 [[ -n "$RELAY_STACK" ]] || { echo "Error: --relay-stack is required."; usage; }
 [[ -n "$REGION" ]] || fail "no region: pass --region or set one with aws configure"
 if [[ $REDEPLOY_ONLY -eq 0 ]]; then
-  [[ -n "$TO_EMAIL" && -n "$FROM_ADDRESS" ]] || { echo "Error: --to and --from are required, except with --redeploy-only."; usage; }
   [[ "$SPAM_LIMIT" =~ ^[0-9]*$ ]] || fail "--spam-limit must be a whole number, got '$SPAM_LIMIT'"
-  [[ "$POLL_INTERVAL" =~ ^[0-9]+$ ]] || fail "--poll-interval must be a whole number of seconds, got '$POLL_INTERVAL'"
+  [[ -z "$POLL_INTERVAL" || "$POLL_INTERVAL" =~ ^[0-9]+$ ]] || fail "--poll-interval must be a whole number of seconds, got '$POLL_INTERVAL'"
   if [[ -n "$PASSPHRASE_SECRET" && -z "$HANDLE" ]] || [[ -z "$PASSPHRASE_SECRET" && -n "$HANDLE" ]]; then
     fail "--handle and --passphrase-secret go together"
   fi
-elif [[ -n "$TO_EMAIL$FROM_ADDRESS$HANDLE$PASSPHRASE_SECRET$NODE_FILE$ALARM_EMAIL" || $NO_ALARMS -eq 1 ]]; then
+elif [[ -n "$TO_EMAIL$FROM_ADDRESS$HANDLE$PASSPHRASE_SECRET$POLL_INTERVAL$NODE_FILE$ALARM_EMAIL" || $NO_ALARMS -eq 1 || $SPAM_LIMIT_SET -eq 1 ]]; then
   fail "--redeploy-only keeps every setting but the image; drop the other settings or do a full deploy"
 fi
 if [[ -n "$ALARM_EMAIL" && $NO_ALARMS -eq 1 ]]; then
@@ -157,19 +174,29 @@ relay_resource() {
   aws cloudformation describe-stack-resource --stack-name "$RELAY_STACK" --logical-resource-id "$1" --region "$REGION" --query "StackResourceDetail.PhysicalResourceId" --output text
 }
 
-stack_resource() {
-  aws cloudformation describe-stack-resource --stack-name "$STACK_NAME" --logical-resource-id "$1" --region "$REGION" --query "StackResourceDetail.PhysicalResourceId" --output text
+stack_output() {
+  aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Outputs[?OutputKey=='$1'] | [0].OutputValue" --output text
 }
 
-# The relay stack's network and cluster (both relay templates use these logical ids).
+# param_of <stack> <key>: the stack's value for the parameter, or empty when it has none.
+param_of() {
+  local value
+  value=$(aws cloudformation describe-stacks --stack-name "$1" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='$2'] | [0].ParameterValue" --output text 2>/dev/null) || value=""
+  [[ "$value" == None ]] && value=""
+  echo "$value"
+}
+
+# The relay stack's network, cluster, service and roles. The gateway runs in an express relay's
+# Fargate task; an ec2 relay (aws/relay_stack.yaml, which has InstanceType) can't host it.
 CLUSTER=$(relay_resource ECSCluster) || fail "relay stack '$RELAY_STACK' not found in $REGION"
+[[ -z "$(param_of "$RELAY_STACK" InstanceType)" ]] || fail "relay stack '$RELAY_STACK' is an ec2 relay (aws/relay_stack.yaml); the gateway runs only in an express relay's task"
 VPC_ID=$(relay_resource VPC)
 SUBNET_ID=$(relay_resource Subnet)
-if [[ -z "$NODE_FILE" ]]; then
-  NODE_FILE=$(aws cloudformation describe-stacks --stack-name "$RELAY_STACK" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='NodeFile'] | [0].ParameterValue" --output text)
-  [[ "$NODE_FILE" == /app/* ]] || fail "could not read the relay stack's NodeFile (got '$NODE_FILE'); pass --node-file"
-fi
-echo "[gateway] Relay stack '$RELAY_STACK': cluster $CLUSTER, node file $NODE_FILE"
+SERVICE=$(relay_resource RelayService)
+TASK_ROLE=$(relay_resource ECSTaskRole)
+EXECUTION_ROLE=$(relay_resource ECSTaskExecutionRole)
+# The gateway image the relay task runs now; empty when the relay has no gateway containers yet.
+RELAY_GATEWAY_IMAGE=$(param_of "$RELAY_STACK" GatewayImageUri)
 
 STACK_EXISTS=0
 if STACK_STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].StackStatus" --output text 2>/dev/null); then
@@ -183,8 +210,52 @@ fi
 if [[ $REDEPLOY_ONLY -eq 1 && $STACK_EXISTS -eq 0 ]]; then
   fail "--redeploy-only needs an existing stack, and '$STACK_NAME' does not exist"
 fi
+if [[ $REDEPLOY_ONLY -eq 1 && -z "$RELAY_GATEWAY_IMAGE" ]]; then
+  fail "relay stack '$RELAY_STACK' does not run the gateway yet; a gateway deployed before #672 runs as its own service, and one full deploy (without --redeploy-only) moves it into the relay task, keeping its settings"
+fi
+# One relay task hosts one gateway: refuse to point it at another gateway stack's volume.
+RELAY_GATEWAY_STACK=$(param_of "$RELAY_STACK" GatewayStackName)
+if [[ -n "$RELAY_GATEWAY_IMAGE" && "$RELAY_GATEWAY_STACK" != "$STACK_NAME" ]]; then
+  fail "relay stack '$RELAY_STACK' already runs the gateway of stack '$RELAY_GATEWAY_STACK', not '$STACK_NAME'"
+fi
 if [[ $STACK_EXISTS -eq 0 && -z "$PASSPHRASE_SECRET" ]]; then
   fail "a new gateway has an empty state file, so the first deploy needs --handle and --passphrase-secret"
+fi
+
+# A full deploy keeps each setting it isn't given: from the relay stack's Gateway* parameters once
+# the gateway runs there, or from a pre-#672 gateway stack's own parameters, which the first full
+# deploy moves across. A new gateway needs --to and --from.
+# current_setting <relay stack parameter> <pre-#672 gateway stack parameter>
+current_setting() {
+  if [[ -n "$RELAY_GATEWAY_IMAGE" ]]; then
+    param_of "$RELAY_STACK" "$1"
+  elif [[ $STACK_EXISTS -eq 1 ]]; then
+    param_of "$STACK_NAME" "$2"
+  fi
+}
+if [[ $REDEPLOY_ONLY -eq 0 ]]; then
+  [[ -n "$TO_EMAIL" ]] || TO_EMAIL=$(current_setting GatewayToEmail ToEmail)
+  [[ -n "$FROM_ADDRESS" ]] || FROM_ADDRESS=$(current_setting GatewayFromAddress FromAddress)
+  [[ -n "$TO_EMAIL" && -n "$FROM_ADDRESS" ]] || { echo "Error: a new gateway needs --to and --from."; usage; }
+  if [[ $SPAM_LIMIT_SET -eq 0 && ( -n "$RELAY_GATEWAY_IMAGE" || $STACK_EXISTS -eq 1 ) ]]; then
+    # an empty current value means no limit, so it is kept as it is
+    SPAM_LIMIT=$(current_setting GatewaySpamLimit SpamLimit)
+  elif [[ $SPAM_LIMIT_SET -eq 0 ]]; then
+    SPAM_LIMIT=20
+  fi
+  [[ -n "$POLL_INTERVAL" ]] || POLL_INTERVAL=$(current_setting GatewayPollInterval PollInterval)
+  [[ -n "$POLL_INTERVAL" ]] || POLL_INTERVAL=900
+  [[ -n "$NODE_FILE" ]] || NODE_FILE=$(current_setting GatewayNodeFile NodeFile)
+  if [[ -z "$NODE_FILE" ]]; then
+    NODE_FILE=$(param_of "$RELAY_STACK" NodeFile)
+  fi
+  [[ "$NODE_FILE" == /app/* ]] || fail "could not read a node file (got '$NODE_FILE'); pass --node-file"
+  echo "[gateway] Relay stack '$RELAY_STACK': cluster $CLUSTER, service $SERVICE, node file $NODE_FILE"
+  if [[ -z "$RELAY_GATEWAY_IMAGE" && $STACK_EXISTS -eq 1 ]]; then
+    echo "[gateway] Moving the gateway from its own service into the relay task (#672), keeping its settings"
+  fi
+else
+  echo "[gateway] Relay stack '$RELAY_STACK': cluster $CLUSTER, service $SERVICE"
 fi
 # A full deploy keeps the stack's alarm address unless told otherwise, so redeploying with other
 # settings never turns the alarms off unnoticed.
@@ -216,7 +287,7 @@ ECR_URL="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 if [[ $DRY_RUN -eq 1 ]]; then
   IMAGE_REF=$(changeset_preview_image_ref "$ECR_URL" "$REPO_NAME" "$TAG" "$REGION")
   echo "[gateway] Dry run: the change set uses image $IMAGE_REF"
-  changeset_apply "$STACK_NAME" "$REGION" aws/gateway_stack.yaml ImageUri "$IMAGE_REF" "$YES" 1 || exit 1
+  changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml GatewayImageUri "$IMAGE_REF" "$YES" 1 || exit 1
   exit 0
 fi
 echo "[gateway] Ensuring ECR repository '$REPO_NAME' exists..."
@@ -240,8 +311,8 @@ show_failure_logs() {
   echo "[gateway] ✗ Deploy failed. Last container log lines from '$LOG_GROUP_NAME':" >&2
   events=$(aws logs filter-log-events --log-group-name "$LOG_GROUP_NAME" --region "$REGION" --start-time $(( ($(date +%s) - 900) * 1000 )) --query "events[].message" --output text 2>/dev/null || true)
   if [[ -z "$events" ]]; then
-    echo "[gateway] None: the task likely never started (an image, secret or EFS mount error). Check the stopped task's reason:" >&2
-    echo "         aws ecs describe-services --cluster $CLUSTER --services $STACK_NAME --region $REGION --query 'services[0].events[:5]'" >&2
+    echo "[gateway] None: the containers likely never started (an image, secret or EFS mount error). Check the service's events and the stopped task's reason:" >&2
+    echo "         aws ecs describe-services --cluster $CLUSTER --services $SERVICE --region $REGION --query 'services[0].events[:5]'" >&2
     return
   fi
   tail -n 30 <<<"$events" >&2
@@ -254,34 +325,46 @@ if [[ $STACK_EXISTS -eq 0 ]] && aws logs describe-log-groups --log-group-name-pr
 fi
 
 primary_deployment_id() {
-  aws ecs describe-services --cluster "$CLUSTER" --services "$(stack_resource Service)" --region "$REGION" --query "services[0].deployments[?status=='PRIMARY'] | [0].id" --output text
+  aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --region "$REGION" --query "services[0].deployments[?status=='PRIMARY'] | [0].id" --output text
 }
 
-DEPLOYMENT_BEFORE=""
-if [[ $STACK_EXISTS -eq 1 ]]; then
-  DEPLOYMENT_BEFORE=$(primary_deployment_id)
-fi
+DEPLOYMENT_BEFORE=$(primary_deployment_id)
 
 if [[ $REDEPLOY_ONLY -eq 1 ]]; then
-  # Apply the checked-out template with the new image through a change set, keeping every other
-  # parameter (#528). An empty change set leaves the service as it is; the restart below covers it.
-  if ! changeset_apply "$STACK_NAME" "$REGION" aws/gateway_stack.yaml ImageUri "$IMAGE_REF" "$YES" 0; then
+  # Apply the checked-out relay template with the new gateway image through a change set, keeping
+  # every other parameter (#528), the relay's image included. An empty change set leaves the
+  # service as it is; the restart below covers it.
+  if ! changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml GatewayImageUri "$IMAGE_REF" "$YES" 0; then
     [[ "$CS_RESULT" == update-failed ]] && show_failure_logs
     exit 1
   fi
 else
+  # The gateway stack first: its storage, network rules, permissions on the relay's roles and
+  # alarms. For a pre-#672 gateway this also removes its own service, whose logclient saves the
+  # state file as it stops, before the relay task starts one on the same volume.
   echo "[gateway] Deploying CloudFormation stack '$STACK_NAME'..."
-  aws cloudformation deploy --stack-name "$STACK_NAME" --template-file aws/gateway_stack.yaml --capabilities CAPABILITY_IAM --region "$REGION" --tags CostCenter="$COST_TAG" --parameter-overrides ClusterName="$CLUSTER" VpcId="$VPC_ID" SubnetId="$SUBNET_ID" ImageUri="$IMAGE_REF" ToEmail="$TO_EMAIL" FromAddress="$FROM_ADDRESS" SpamLimit="$SPAM_LIMIT" PollInterval="$POLL_INTERVAL" Handle="$HANDLE" PassphraseSecretArn="$PASSPHRASE_SECRET" NodeFile="$NODE_FILE" CostTag="$COST_TAG" AlarmEmail="$ALARM_EMAIL" || { show_failure_logs; exit 1; }
+  aws cloudformation deploy --stack-name "$STACK_NAME" --template-file aws/gateway_stack.yaml --capabilities CAPABILITY_IAM --region "$REGION" --tags CostCenter="$COST_TAG" --parameter-overrides VpcId="$VPC_ID" SubnetId="$SUBNET_ID" RelayClusterName="$CLUSTER" RelayServiceName="$SERVICE" RelayTaskRoleName="$TASK_ROLE" RelayExecutionRoleName="$EXECUTION_ROLE" FromAddress="$FROM_ADDRESS" PassphraseSecretArn="$PASSPHRASE_SECRET" CostTag="$COST_TAG" AlarmEmail="$ALARM_EMAIL" || exit 1
+  FILE_SYSTEM_ID=$(stack_output FileSystemId)
+  ACCESS_POINT_ID=$(stack_output AccessPointId)
+  SECURITY_GROUP_ID=$(stack_output SecurityGroupId)
+  [[ "$FILE_SYSTEM_ID" == fs-* && "$ACCESS_POINT_ID" == fsap-* && "$SECURITY_GROUP_ID" == sg-* ]] || fail "could not read the gateway stack's outputs (file system '$FILE_SYSTEM_ID', access point '$ACCESS_POINT_ID', security group '$SECURITY_GROUP_ID')"
+
+  # Then the relay stack's Gateway* parameters, which add the containers to its task. Every other
+  # relay parameter keeps its value, and the checked-out relay template is applied, as a relay
+  # deploy does.
+  echo "[gateway] Adding the gateway containers to relay stack '$RELAY_STACK'..."
+  aws cloudformation deploy --stack-name "$RELAY_STACK" --template-file aws/relay_express.yaml --capabilities CAPABILITY_IAM --region "$REGION" --parameter-overrides GatewayImageUri="$IMAGE_REF" GatewayStackName="$STACK_NAME" GatewayFileSystemId="$FILE_SYSTEM_ID" GatewayAccessPointId="$ACCESS_POINT_ID" GatewaySecurityGroupId="$SECURITY_GROUP_ID" GatewayToEmail="$TO_EMAIL" GatewayFromAddress="$FROM_ADDRESS" GatewaySpamLimit="$SPAM_LIMIT" GatewayPollInterval="$POLL_INTERVAL" GatewayHandle="$HANDLE" GatewayPassphraseSecretArn="$PASSPHRASE_SECRET" GatewayNodeFile="$NODE_FILE" || { show_failure_logs; exit 1; }
 fi
 
-# An unchanged stack leaves the old task running; restart it so a rebuild still takes effect.
-if [[ $STACK_EXISTS -eq 1 && "$(primary_deployment_id)" == "$DEPLOYMENT_BEFORE" ]]; then
-  echo "[gateway] CloudFormation did not redeploy the service; restarting it."
-  aws ecs update-service --cluster "$CLUSTER" --service "$(stack_resource Service)" --force-new-deployment --region "$REGION" >/dev/null
+# An unchanged task definition leaves the old task running; restart it so a rebuild still takes
+# effect. This restarts the relay too, as every gateway deploy does.
+if [[ "$(primary_deployment_id)" == "$DEPLOYMENT_BEFORE" ]]; then
+  echo "[gateway] CloudFormation did not redeploy the relay service; restarting it."
+  aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --force-new-deployment --region "$REGION" >/dev/null
 fi
 
-# 4) Check the service runs the pushed image in a steady state, with one completed deployment.
-SERVICE=$(stack_resource Service)
+# 4) Check the relay service runs the pushed gateway image in a steady state, with one completed
+# deployment.
 deadline=$(( $(date +%s) + ROLLOUT_TIMEOUT ))
 while :; do
   read -r n_deployments rollout running desired task_def <<<"$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --region "$REGION" --query "services[0].[length(deployments), deployments[?status=='PRIMARY'] | [0].rolloutState, runningCount, desiredCount, taskDefinition]" --output text)"
@@ -289,9 +372,9 @@ while :; do
   echo "[gateway] Rollout $rollout ($n_deployments deployments); checking again in 15s..."
   sleep 15
 done
-images=$(aws ecs describe-task-definition --task-definition "$task_def" --region "$REGION" --query "taskDefinition.containerDefinitions[].image" --output text | tr '\t' '\n' | sort -u)
+images=$(aws ecs describe-task-definition --task-definition "$task_def" --region "$REGION" --query "taskDefinition.containerDefinitions[?name=='logclient' || name=='mailer'].image" --output text | tr '\t' '\n' | sort -u)
 if [[ "$n_deployments" != "1" || "$rollout" != "COMPLETED" || "$running" != "$desired" || "$images" != "$IMAGE_REF" ]]; then
-  echo "[gateway] ✗ Service '$SERVICE' is not running the pushed image in a steady state:" >&2
+  echo "[gateway] ✗ Service '$SERVICE' is not running the pushed gateway image in a steady state:" >&2
   echo "         deployments=$n_deployments rolloutState=$rollout running=$running/$desired" >&2
   echo "         images=$images" >&2
   echo "         expected=$IMAGE_REF" >&2
@@ -299,7 +382,7 @@ if [[ "$n_deployments" != "1" || "$rollout" != "COMPLETED" || "$running" != "$de
   exit 1
 fi
 
-echo "[gateway] Success: '$SERVICE' is running $IMAGE_REF."
+echo "[gateway] Success: the gateway containers in '$SERVICE' are running $IMAGE_REF."
 if [[ -n "$PASSPHRASE_SECRET" ]]; then
   echo "[gateway] Once the logs show 'logclient: receiving as', the account is in the state file on EFS:"
   echo "          redeploy without --handle/--passphrase-secret, then delete the secret."

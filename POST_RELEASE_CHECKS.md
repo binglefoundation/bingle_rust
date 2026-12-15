@@ -15,7 +15,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - **Needs:** the builds, devices or networks;
   - **Steps:** single-line commands where possible;
   - **Passes when:** the expected result.
-- **CloudFormation template changes** need no entry of their own: each roll applies the checked-out relay and gateway templates to every stack in the inventory, showing each change set first (#528, `RELEASING.md`). Add an entry only for a behaviour to check once the change runs.
+- **CloudFormation template changes** need no entry of their own: each roll applies the checked-out relay templates to every relay stack in the inventory, gateway containers included, showing each change set first (#528, `RELEASING.md`). Add an entry only for a behaviour to check once the change runs. The gateway stack (`aws/gateway_stack.yaml`) changes only on a full `aws/deploy_gateway.sh` deploy (#672), so a change to it needs an entry saying to run one.
 - **App log lines:** a Release build of the app (bingle_ux_rn) passes only errors from the engine to the device log. A check that relies on an `info` line needs a Debug build run from Xcode or Metro, so say so under **Needs**, or give another way to tell the result.
 
 ## Waiting for a release
@@ -142,6 +142,24 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - the log shows `keep-alive to relay … every 20s`, and `sent KeepAlive to relay` about every 20 seconds while idle;
   - the echo arrives within a few seconds, without sending a second message.
+
+### #672 the MainNet email gateway runs in the relay-prod-1 task
+
+- **Merged in:** the #672 PR; first in the release after 0.4.1. The next MainNet roll refuses the gateway until this is done, so do it **before** that roll.
+- **Needs:** the MainNet AWS account (SSO profile with the Deployer role), a checkout of the release tag, Docker for the gateway image, and an app or `bingle_cli` account on MainNet to send from.
+- **Steps:**
+  1. Preview the move, which changes nothing: `aws/deploy_gateway.sh --relay-stack relay-prod-1 --region ca-central-1 --redeploy-only --dry-run` refuses with "does not run the gateway yet", which confirms that the gateway still runs as its own service.
+  2. Move it, keeping its settings (`SUPPORT_EMAIL.md`, "Moving a gateway into its relay's task"): `aws/deploy_gateway.sh --relay-stack relay-prod-1 --region ca-central-1`
+  3. Follow the logs until `logclient: receiving as`: `aws logs tail /bingle/gateway/bingle-gateway-relay-prod-1 --follow --region ca-central-1`
+  4. Send the gateway account a message, and check it arrives at the inbox.
+  5. Check the relay: `bingle_cli checkrelays --passphrase "<any funded MainNet account's 25 words>" --node-file nodely_deployed_mainnet_node.json --stun-servers-file stunservers.txt --once`
+  6. Check that `relay-prod-1-Cluster` has one service and one running task: `aws ecs describe-clusters --clusters relay-prod-1-Cluster --region ca-central-1 --query 'clusters[0].[activeServicesCount,runningTasksCount]'`
+- **Passes when:**
+  - step 3 shows the account as before, with no new import, and no `<stack>-no-heartbeat` alarm fires;
+  - step 4's email arrives;
+  - step 5 lists `relay-prod-1` as reachable;
+  - step 6 prints `1` and `1`;
+  - the next MainNet roll deploys the gateway with `--redeploy-only` without a prompt.
 
 ### #585 relays refuse legacy-dated adverts
 
