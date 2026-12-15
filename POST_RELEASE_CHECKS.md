@@ -116,3 +116,17 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - the popover's IPv4 row reads "No connection" within about a minute of step 2, with no restart, and the app still shows it is connected;
   - both messages arrive.
+
+### #689 losing IPv6 while registered over it moves the registration to IPv4
+
+- **Merged in:** #689's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3).
+- **Needs:** a TestNet build of the app with 0.4.3 on an iPhone, with `best_ip_family` on; a dual-stack network whose IPv6 can be turned off without touching IPv4 (IPv6 off on the router, or on the Mac's Internet Sharing upstream); `bingle_cli chat` on the Mac (or a second device). The popover shows the result, so a Release build will do; a Debug build run from Xcode also shows the log lines below.
+- **Steps:**
+  1. On the dual-stack network, start the app and wait until the popover shows it registered over IPv6 (the "In use" row reads IPv6), with IPv4 classified (for example Restricted cone).
+  2. Take IPv6 away (turn off IPv6 on the router or on the Mac's share). Don't restart the app.
+  3. Watch the connection indicator for about a minute, then open the popover.
+  4. Send a message each way.
+- **Passes when:**
+  - the indicator never shows no connection, and within about a minute the popover's "In use" row reads IPv4 and its IPv6 row reads "No connection";
+  - in a Debug build, the log has `IPv6 STUN stopped answering while registered over IPv6; IPv4 … answers, moving the registration to IPv4`, then `registration moved to V4` and `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4`, with no `listening=false` between them;
+  - both messages arrive.

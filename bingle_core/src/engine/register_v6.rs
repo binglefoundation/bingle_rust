@@ -24,8 +24,13 @@
 //!   registration to IPv6, with the same home relay at its IPv6 endpoint when it has one, or
 //!   another relay that does. The app is never told it stopped listening. If no relay accepts,
 //!   the engine resets as before, and the scheduled check above keeps trying.
-//! - **IPv6 lost while registered over IPv6** (`stun_v6_process`): with no IPv4 answer either,
-//!   nothing reaches the node, so the engine resets and tells the app it isn't listening.
+//! - **IPv6 lost while registered over IPv6** (`on_ipv6_lost`, issue #689): with `best_ip_family`
+//!   on, a client can be registered over IPv6 while IPv4 works, because IPv6 ranks better. When
+//!   IPv4 is still consistent with a known NAT type (natively or through NAT64), the client moves
+//!   its registration to IPv4, as a re-rank would, and the app is never told it stopped
+//!   listening. With no usable IPv4 either, nothing reaches the node, so the engine resets and
+//!   tells the app it isn't listening; it also resets the STUN finder, so whichever family
+//!   answers next is reported at once and registers again, instead of waiting for a re-poll.
 //! - **IPv4 returning** is `return_relays_to_ipv4`, as above: the IPv4 path re-runs the triangle
 //!   test and registers over IPv4.
 //!
@@ -40,7 +45,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use super::best_family::ipv4_rank;
 use super::{Engine, EngineState, NatType};
+use crate::api::bingle_api::IpFamily;
 use crate::stun::{AddrFamily, StunState};
 
 /// How long IPv4 STUN has to answer after IPv6 has, before the engine registers over IPv6. It
@@ -59,6 +66,17 @@ pub enum Ipv4LossAction {
     /// IPv6 answers: move the registration to IPv6 instead of resetting.
     MoveToIpv6,
     /// Reset to StunIdentify, as before #551.
+    Reset,
+}
+
+/// What to do when IPv6 STUN stops answering (`on_ipv6_lost`, issue #689).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6LossAction {
+    /// Not registered over IPv6, or IPv6 answers: nothing to do.
+    Stay,
+    /// IPv4 can carry the registration: move it to IPv4 instead of resetting.
+    MoveToIpv4,
+    /// No usable IPv4 either: reset to StunIdentify, and reset the STUN finder.
     Reset,
 }
 
@@ -250,14 +268,102 @@ impl Engine {
         false
     }
 
-    /// IPv6 STUN stopped answering. Registered over IPv6 means IPv4 isn't answering either, so
-    /// nothing reaches the node: reset, and tell the app it isn't listening.
-    pub(crate) fn on_ipv6_lost(&self) {
+    /// What `on_ipv6_lost` should do (issue #689).
+    pub fn ipv6_loss_action(&self) -> Ipv6LossAction {
         if self.relay_family() != AddrFamily::V6 || self.ipv6_answers() {
-            return;
+            return Ipv6LossAction::Stay;
         }
-        tracing::warn!("[Engine] IPv6 STUN stopped answering while registered over IPv6");
+        if self.ipv4_can_carry_registration() {
+            return Ipv6LossAction::MoveToIpv4;
+        }
+        Ipv6LossAction::Reset
+    }
+
+    /// Whether IPv4 can carry the relay registration now: IPv4 STUN is consistent (or
+    /// inconsistent, a symmetric NAT) and its NAT type is known, whether IPv4 goes out natively
+    /// or through NAT64, including the device's own translator. A node pinned to IPv6 never
+    /// moves. Registered over IPv6 because IPv4 never answered or was lost (#551, #624), the IPv4
+    /// type is `NoConnection`, so this is false until IPv4 is identified again.
+    pub fn ipv4_can_carry_registration(&self) -> bool {
+        self.opts().ip_family != IpFamily::V6
+            && matches!(
+                self.stun_v4_state(),
+                StunState::Consistent | StunState::Inconsistent
+            )
+            && ipv4_rank(self.nat_type(), self.nat64().ipv4_through_nat64()).is_some()
+    }
+
+    /// IPv6 STUN stopped answering while registered over IPv6. When IPv4 can carry the
+    /// registration (with `best_ip_family` on, IPv6 may only have ranked better), move it to
+    /// IPv4 without telling the app it stopped listening. Otherwise nothing reaches the node:
+    /// reset, tell the app it isn't listening, and reset the STUN finder so the next answer in
+    /// either family is reported as a change and registers again within one search round (issue
+    /// #689). Runs on the STUN callback path, so the move and the finder reset run on their own
+    /// thread.
+    pub(crate) fn on_ipv6_lost(&self) {
+        match self.ipv6_loss_action() {
+            Ipv6LossAction::Stay => {}
+            Ipv6LossAction::MoveToIpv4 => {
+                tracing::warn!(
+                    "[Engine] IPv6 STUN stopped answering while registered over IPv6; IPv4 {:?} answers, moving the registration to IPv4",
+                    self.nat_type()
+                );
+                self.spawn_off_lost_ipv6(|e| {
+                    e.move_registration_off_lost_ipv6();
+                });
+            }
+            Ipv6LossAction::Reset => {
+                tracing::warn!(
+                    "[Engine] IPv6 STUN stopped answering while registered over IPv6, with no usable IPv4; resetting"
+                );
+                self.reset_to_stun_identify();
+                self.spawn_off_lost_ipv6(|e| e.reset_stun_finder());
+            }
+        }
+    }
+
+    /// Run `work` on the engine from a worker thread, off the STUN callback path, where the
+    /// finder is locked and relay responses can't be waited for.
+    fn spawn_off_lost_ipv6(&self, work: fn(&Engine)) {
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        std::thread::spawn(move || {
+            let _guard = span.enter();
+            let Some(api) = api_weak.upgrade() else {
+                tracing::warn!("[Engine] api dropped; not handling the loss of IPv6");
+                return;
+            };
+            api.with_engine(&mut |e| work(e));
+        });
+    }
+
+    /// IPv6 stopped answering while registered over it and IPv4 can carry the registration: move
+    /// it to IPv4, the home relay at its IPv4 endpoint first, without telling the app it stopped
+    /// listening (issue #689). Checked again first, as the families may have changed since IPv6
+    /// was lost: IPv6 answering again leaves the registration as it is, and IPv4 gone too resets.
+    /// If no relay accepts over IPv4, the engine and the STUN finder reset, so the next answers
+    /// register again. Returns whether it registered over IPv4. Runs off the STUN callback path.
+    pub fn move_registration_off_lost_ipv6(&self) -> bool {
+        match self.ipv6_loss_action() {
+            Ipv6LossAction::Stay => {
+                tracing::info!("[Engine] IPv6 answers again; registration stays on IPv6");
+                return false;
+            }
+            Ipv6LossAction::Reset => {
+                tracing::warn!("[Engine] IPv4 is no longer usable either; resetting");
+            }
+            Ipv6LossAction::MoveToIpv4 => {
+                if self.move_registration_to_family(AddrFamily::V4) {
+                    return true;
+                }
+                tracing::warn!(
+                    "[Engine] no relay accepted the registration over IPv4 after IPv6 was lost; resetting"
+                );
+            }
+        }
         self.reset_to_stun_identify();
+        self.reset_stun_finder();
+        false
     }
 
     /// Schedule a check for registering over IPv6, [`IPV4_SETTLE_GRACE`] from now, unless one is

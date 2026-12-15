@@ -56,7 +56,7 @@ fn client_reset_by_an_outage() -> Client {
 /// a TriangleTest1Response saying it has no corner node, as a relay alone on its network would. The
 /// client's handler then falls back to Restricted and registers with a relay at once, as it does
 /// after its 10 s wait for a TriangleTest3 when there is a corner.
-fn relays_answer_the_triangle_test(client: &Client) {
+pub fn relays_answer_the_triangle_test(client: &Client) {
     let router = Arc::new(Router::new(client.api.clone()));
     client
         .engine()
@@ -91,7 +91,7 @@ fn relays_answer_the_triangle_test(client: &Client) {
 }
 
 /// The engine registered again and told the app it is listening, behind a Restricted NAT.
-fn registered_and_listening(client: &Client) -> bool {
+pub fn registered_and_listening(client: &Client) -> bool {
     let eng = client.engine();
     eng.state() == EngineState::Registered
         && eng.stun_v4_state() == StunState::Consistent

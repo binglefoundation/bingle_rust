@@ -33,7 +33,7 @@ impl LocalAddrSource for HostIpv6 {
 
 /// Listening reports the engine sends the app itself, as against those registration sends
 /// through the API (`Network::listening`).
-type AppLog = Arc<Mutex<Vec<(bool, NatType)>>>;
+pub type AppLog = Arc<Mutex<Vec<(bool, NatType)>>>;
 
 fn record_app_reports(eng: &Engine) -> AppLog {
     let log: AppLog = Arc::new(Mutex::new(Vec::new()));
@@ -47,7 +47,7 @@ fn record_app_reports(eng: &Engine) -> AppLog {
 /// A client with `best_ip_family` on, IPv4 behind a cone NAT and native IPv6 behind a firewall,
 /// registered with its relay over IPv6 (IPv6 ranks better) and listening. The app log starts
 /// afresh from here.
-fn registered_over_ipv6_with_ipv4_restricted() -> (
+pub fn registered_over_ipv6_with_ipv4_restricted() -> (
     Arc<Network>,
     bingle_core::api::bingle_api::BingleApiBothType,
     AppLog,

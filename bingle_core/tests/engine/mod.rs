@@ -94,6 +94,8 @@ pub mod register_v6;
 pub mod ipv4_lost;
 #[path = "ipv4_lost_on_ipv6.rs"]
 pub mod ipv4_lost_on_ipv6;
+#[path = "ipv6_lost_on_ipv6.rs"]
+pub mod ipv6_lost_on_ipv6;
 #[path = "relay_family.rs"]
 pub mod relay_family;
 

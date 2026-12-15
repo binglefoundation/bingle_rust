@@ -115,7 +115,7 @@ pub fn a_reset_reports_unanswered_ipv6_again() {
     d.log.lock().unwrap().clear();
     d.reply_v4(0);
     d.reply_v4(1);
-    // The reset restarts the tick count, so give the next poll room to come round.
-    d.finder.test_ticks(8);
+    // A reset finder polls on its next tick, which closes the round (issue #689).
+    d.finder.test_ticks(1);
     assert_eq!(v6_events(&d), vec![(StunState::None, None)]);
 }
