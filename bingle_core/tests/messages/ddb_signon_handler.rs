@@ -37,8 +37,7 @@ pub fn test_on_ddb_signon_sends_response() {
 
     router.set_am_relay(true);
 
-    // Set last response tag in router manually
-    router.set_last_response_tag(Some("my-tag".to_string()));
+    // The reply's tag comes from the signon's own tag; no router-wide tag is set (#675).
 
     handler.on_ddb_signon(api.clone(), &from, &signon);
 

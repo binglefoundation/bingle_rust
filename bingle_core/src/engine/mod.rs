@@ -2126,19 +2126,15 @@ impl Engine {
                     // Record last sender for reply helpers
                     router_arc.set_last_from(from.inet_socket_address());
 
-                    // Try JSON parse to extract request/response tags and fulfill waiters
+                    // Try JSON parse to extract the response tag and fulfill waiters. A request's
+                    // own `tag` travels with the parsed message into its handler, which echoes it
+                    // back as `responseTag` (#675); nothing about it is kept on the router.
                     if let Ok(s) = std::str::from_utf8(data)
                         && let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
                             tracing::info!(
                                 "[Engine::install_dtls_handler][cb] checking for request/response tags in {}",
                                 crate::messages::LogMessage(&v)
                             );
-                            // Expose request tag (if present). Handlers will echo it back as responseTag.
-                            if let Some(tag) = v.get("tag").and_then(|vv| vv.as_str()) {
-                                router_arc.set_last_response_tag(Some(tag.to_string()));
-                            } else {
-                                router_arc.set_last_response_tag(None);
-                            }
                             // If this is a response, fulfill waiter by responseTag only.
                             // This has been camelcased
                             let tag_str_opt = v.get("responseTag").and_then(|vv| vv.as_str());

@@ -77,3 +77,15 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - the messages arrive;
   - no relay logs `accepting legacy advert date`, and any `rejecting advert … legacy date no longer accepted` line is from a node no supported app runs.
 - **If a supported node is rejected:** add `ACCEPT_LEGACY_ADVERT_DATES=1` to the environment of each relay's task definition (a new revision, then a new deployment of the service). No new image is needed, but the stack templates don't set it, so the next roll removes it again.
+
+### #675 a relay's reply always carries the request's tag
+
+- **Merged in:** #675's PR; takes effect at the next relay roll (TestNet first), which runs the fixed relay code. The app needs no update.
+- **Needs:** the TestNet relay roll that ships the fix; a TestNet build of the app on a phone registered through a relay (for example on mobile data, or Wi-Fi with a NAT that needs one); the echo peer `echo-testnet-1`; the relays' CloudWatch logs (`/bingle/relay/<stack>`).
+- **Steps:**
+  1. After the roll, check the phone has registered through a relay.
+  2. Send an echo to `echo-testnet-1` from the phone ten times, a minute apart.
+  3. Search the relays' and the echo peer's logs over that period for `on_unimplemented] Relay(` and `relay Call failed`.
+- **Passes when:**
+  - every echo comes back on the first try, with no retry or delay of about 10 seconds;
+  - no relay sends a `RelayResponse` without a `responseTag`, and the echo peer logs no `relay Call failed: Send failed (NoResponse)`.

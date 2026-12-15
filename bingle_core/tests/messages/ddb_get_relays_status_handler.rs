@@ -207,7 +207,6 @@ pub fn ddb_get_relays_status_returns_response_when_relay_available() {
         text: None,
         data: None,
     };
-    router.set_last_response_tag(Some("rt1".to_string()));
     let msg = Message::Ddb(DdbMessage::GetRelaysStatus(get));
 
     let handler = DefaultPrintingHandler;
