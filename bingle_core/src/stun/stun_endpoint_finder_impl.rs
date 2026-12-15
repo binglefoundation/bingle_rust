@@ -841,6 +841,10 @@ impl StunEndpointFinder for StunEndpointFinderImpl {
         inner.last_response_tick = None;
         inner.last_request_tick = None;
         inner.current_tick = 0;
+        // Poll on the next tick. The clock restarts at 0, so a last poll from before the reset
+        // would hold the next one back by as long as the finder had run, hours on a device
+        // (issue #689).
+        inner.last_poll_tick = None;
         // Reset per-server state so the polling loop will re-poll all servers.
         // ever_responded is intentionally preserved: a server that was reachable before
         // the reset is still a known-good server and should continue to be kept alive.

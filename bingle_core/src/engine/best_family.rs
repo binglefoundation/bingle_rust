@@ -198,15 +198,32 @@ impl Engine {
     /// stopped listening. If no relay accepts, register over `previous` again; if that fails too,
     /// reset.
     fn move_registration_to(&self, family: AddrFamily, previous: AddrFamily) {
-        let home = self
-            .last_registered_relay
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
+        if self.move_registration_to_family(family) {
+            return;
+        }
+        tracing::warn!(
+            "[Engine] no relay accepted the registration over {:?}; staying on {:?}",
+            family,
+            previous
+        );
+        self.set_relay_family(previous);
+        // A failed registration doesn't change the home relay.
+        let home = self.home_relay();
+        if !self.register_with_relay_in_family(home) && !self.register_with_relay_in_family(None) {
+            self.reset_to_stun_identify();
+        }
+    }
+
+    /// Re-register over `family`, with the home relay at its endpoint in that family when it has
+    /// one, or another relay that does, without telling the app it stopped listening. Returns
+    /// whether a relay accepted; if none did, the relay family is left at `family` and the node
+    /// isn't registered.
+    pub(crate) fn move_registration_to_family(&self, family: AddrFamily) -> bool {
+        let home = self.home_relay();
         self.stop_relay_keep_alive();
         self.clear_registration_flags();
         self.set_relay_family(family);
-        let home_in_family = home.clone().filter(|r| r.address_for(family).is_some());
+        let home_in_family = home.filter(|r| r.address_for(family).is_some());
         let moved = match home_in_family {
             Some(relay) => {
                 self.register_with_relay_in_family(Some(relay))
@@ -216,17 +233,16 @@ impl Engine {
         };
         if moved {
             tracing::info!("[Engine] registration moved to {:?}", family);
-            return;
         }
-        tracing::warn!(
-            "[Engine] no relay accepted the registration over {:?}; staying on {:?}",
-            family,
-            previous
-        );
-        self.set_relay_family(previous);
-        if !self.register_with_relay_in_family(home) && !self.register_with_relay_in_family(None) {
-            self.reset_to_stun_identify();
-        }
+        moved
+    }
+
+    /// The relay this node last registered with, if any.
+    fn home_relay(&self) -> Option<RelayInfo> {
+        self.last_registered_relay
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
     }
 
     /// Drop the registration flags before re-registering, as a move between families does: the
