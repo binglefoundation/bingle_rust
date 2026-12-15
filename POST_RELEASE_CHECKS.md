@@ -31,7 +31,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - step 1 logs `on_listening: listening=true … ip_family_in_use=V4 ipv4_via_nat64=false` (or `Both` when IPv6 is `Open`);
   - step 2 logs `ip_family_in_use=V6` with `listening=true` throughout;
-  - step 3, within about a minute of joining the share: the popover reads IPv4 Through NAT64 and IPv6 No IPv6, "In use" reads IPv4, and the badge is 4; the log has `[nat64] local IPv4 Some(192.0.0.2): the device's own translator`, `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4 ipv4_via_nat64=true`, and no `[nat64] IPv4 peers unreachable`; both messages arrive;
+  - step 3, within about a minute of joining the share: the popover reads IPv4 Through NAT64 and IPv6 No connection (the app's label for `NoConnection`), "In use" reads IPv4, and the badge is 4; the log has `[nat64] local IPv4 Some(192.0.0.2): the device's own translator`, `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4 ipv4_via_nat64=true`, and no `[nat64] IPv4 peers unreachable`; both messages arrive;
   - `getNatType()` returns the same values as the last `onListening` event.
 
 ### #659 with no IPv4 route, the engine stops trying IPv4 and doesn't blame relays for it
