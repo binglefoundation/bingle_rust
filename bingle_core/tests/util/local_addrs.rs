@@ -50,3 +50,13 @@ pub fn the_system_source_reports_a_global_address_whenever_it_has_a_route() {
         );
     }
 }
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_system_source_reports_a_real_ipv4_source_address() {
+    // Issue #676: the address the default IPv4 route leaves from, if the host has one.
+    if let Some(v4) = SystemLocalAddrs.local_ipv4() {
+        assert!(!v4.is_unspecified(), "{v4}");
+        assert!(!v4.is_loopback(), "the probe is a global destination: {v4}");
+    }
+}

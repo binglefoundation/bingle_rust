@@ -92,7 +92,7 @@ impl Engine {
         best_family(
             self.opts().ip_family,
             self.nat_type(),
-            self.nat64().no_ipv4_route(),
+            self.nat64().ipv4_through_nat64(),
             self.nat_type_v6(),
         )
     }

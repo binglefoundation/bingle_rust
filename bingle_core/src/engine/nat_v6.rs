@@ -90,3 +90,16 @@ pub fn classify_nat_v6(
         },
     }
 }
+
+/// Settle `classified` once a STUN search round has closed with no IPv6 answer
+/// (`round_unanswered`, with the IPv6 state `None`): IPv6 that is still `Unknown` then has no
+/// connection, so the app can stop showing it as being checked (issue #676). Every other
+/// classification is kept, as is `Unknown` before any round has closed. An IPv6 answer later is
+/// classified as usual.
+pub fn settle_nat_v6(classified: NatTypeV6, state: StunState, round_unanswered: bool) -> NatTypeV6 {
+    if classified == NatTypeV6::Unknown && state == StunState::None && round_unanswered {
+        NatTypeV6::NoConnection
+    } else {
+        classified
+    }
+}

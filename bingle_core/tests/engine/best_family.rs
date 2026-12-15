@@ -143,6 +143,9 @@ impl LocalAddrSource for HostIpv6 {
             route: true,
         }
     }
+    fn local_ipv4(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 }
 
 struct Client {

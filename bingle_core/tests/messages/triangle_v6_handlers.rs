@@ -23,6 +23,9 @@ impl LocalAddrSource for FixedLocal {
     fn local_ipv6(&self) -> LocalIpv6 {
         self.0.clone()
     }
+    fn local_ipv4(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 }
 
 /// Records the IPv4 state calls the handlers make, and hands them a real engine.

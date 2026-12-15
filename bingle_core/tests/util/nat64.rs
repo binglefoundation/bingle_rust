@@ -2,7 +2,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bingle_core::util::nat64::{
     IPV4ONLY_ARPA, Nat64, Nat64Prefix, Nat64Resolver, STALE_PREFIX_FAILURES,
-    is_network_unreachable_error, is_no_route_error, prefixes_from_ipv4only_answer,
+    is_ipv4_translator_addr, is_network_unreachable_error, is_no_route_error,
+    prefixes_from_ipv4only_answer,
 };
 
 /// RFC 6052 §2.4: 192.0.2.33 embedded under each prefix length of 2001:db8:122:344::/n.
@@ -470,4 +471,85 @@ pub fn a_network_change_forgets_the_old_lookup() {
         !n.ipv4_unreachable(),
         "the old network's lookup says nothing about the new one"
     );
+}
+
+// ── The device's own IPv4-to-IPv6 translator (issue #676) ───────────────────
+
+/// The address iOS gives its translator (CLAT) on an IPv6-only network.
+const IOS_CLAT: Ipv4Addr = Ipv4Addr::new(192, 0, 0, 2);
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_translator_range_is_192_0_0_0_slash_29() {
+    for last in 0..8 {
+        assert!(
+            is_ipv4_translator_addr(Ipv4Addr::new(192, 0, 0, last)),
+            "192.0.0.{last}"
+        );
+    }
+    for other in [
+        Ipv4Addr::new(192, 0, 0, 8),
+        // The ipv4only.arpa addresses are in 192.0.0.0/24 but not the translator's /29.
+        Ipv4Addr::new(192, 0, 0, 170),
+        Ipv4Addr::new(192, 0, 1, 2),
+        Ipv4Addr::new(192, 168, 1, 20),
+        Ipv4Addr::new(10, 0, 0, 2),
+        Ipv4Addr::new(100, 64, 0, 2),
+    ] {
+        assert!(!is_ipv4_translator_addr(other), "{other}");
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_translator_address_means_ipv4_goes_through_nat64() {
+    let n = without_nat64();
+    assert!(!n.ipv4_through_nat64());
+
+    assert!(n.note_local_ipv4(Some(IOS_CLAT)), "a change");
+    assert!(n.ipv4_translator());
+    assert!(n.ipv4_through_nat64());
+    assert!(
+        !n.no_ipv4_route(),
+        "the UDP mux still sends IPv4 natively: the device translates it"
+    );
+    assert!(!n.note_local_ipv4(Some(IOS_CLAT)), "no change");
+
+    // Another network: an ordinary private address, then no IPv4 at all.
+    assert!(n.note_local_ipv4(Some(Ipv4Addr::new(192, 168, 1, 20))));
+    assert!(!n.ipv4_through_nat64());
+    n.note_local_ipv4(Some(IOS_CLAT));
+    assert!(n.note_local_ipv4(None));
+    assert!(!n.ipv4_through_nat64());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn behind_the_translator_an_ipv6_only_lookup_does_not_mark_ipv4_unreachable() {
+    // The Mac's NAT64 share: DNS answers AAAA only and discovery finds no prefix, but the
+    // device's translator carries IPv4 sockets through the network's NAT64.
+    let n = without_nat64();
+    n.note_local_ipv4(Some(IOS_CLAT));
+    n.note_stun_lookup(false, true);
+    assert!(n.rediscover().is_empty());
+    n.note_stun_lookup(false, true);
+    assert!(!n.ipv4_unreachable());
+
+    // Without the translator the same lookup is evidence, as before.
+    let plain = without_nat64();
+    plain.note_local_ipv4(Some(Ipv4Addr::new(192, 168, 1, 20)));
+    plain.rediscover();
+    plain.note_stun_lookup(false, true);
+    assert!(plain.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn finding_the_translator_clears_an_earlier_unreachable() {
+    let n = without_nat64();
+    n.rediscover();
+    n.note_stun_lookup(false, true);
+    assert!(n.ipv4_unreachable());
+    n.note_local_ipv4(Some(IOS_CLAT));
+    assert!(!n.ipv4_unreachable());
 }

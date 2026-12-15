@@ -26,6 +26,9 @@ impl LocalAddrSource for HostIpv6 {
             route: true,
         }
     }
+    fn local_ipv4(&self) -> Option<std::net::Ipv4Addr> {
+        None
+    }
 }
 
 /// Listening reports the engine sends the app itself, as against those registration sends

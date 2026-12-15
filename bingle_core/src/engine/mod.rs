@@ -344,6 +344,10 @@ pub struct Engine {
     // The latest IPv6 STUN state and endpoint, kept to reclassify when the triangle result or the
     // host's addresses change.
     stun_v6: Mutex<(crate::stun::StunState, Option<SocketAddr>)>,
+    // Set when the finder reports IPv6 None, which it does only when a search round closes with
+    // no IPv6 answer: IPv6 is then settled as NoConnection, not still Unknown (issue #676).
+    // Cleared by any other IPv6 state, and on stop.
+    ipv6_round_unanswered: std::sync::atomic::AtomicBool,
     // The latest IPv4 STUN state; None until an IPv4 server answers (issue #551).
     stun_v4_state: Mutex<crate::stun::StunState>,
     // Set while a check for registering over IPv6 is scheduled, so only one runs (issue #551).
@@ -849,6 +853,7 @@ impl Engine {
             relay_family: Mutex::new(crate::stun::AddrFamily::V4),
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
+            ipv6_round_unanswered: std::sync::atomic::AtomicBool::new(false),
             stun_v4_state: Mutex::new(crate::stun::StunState::None),
             ipv6_register_pending: std::sync::atomic::AtomicBool::new(false),
             ipv4_settle_grace: Mutex::new(register_v6::IPV4_SETTLE_GRACE),
@@ -1018,6 +1023,8 @@ impl Engine {
     /// Give `mux` the engine's NAT64 state and (re)discover the prefix in the background, unless
     /// the node is IPv4-only.
     fn attach_nat64(&self, mux: &UdpNetworkMux) {
+        // Before discovery, so a STUN lookup it releases knows about the translator (#676).
+        self.check_ipv4_translator();
         if self.opts().ip_family == crate::dtls::network_mux_udp::IpFamily::V4 {
             return;
         }
@@ -1113,6 +1120,7 @@ impl Engine {
         );
         // What worked or failed was for the old network (issue #501).
         self.forget_paths();
+        self.check_ipv4_translator();
         self.nat64.note_network_change();
         self.rediscover_nat64_in_background();
         self.schedule_nat64_recheck();
@@ -1190,6 +1198,8 @@ impl Engine {
                     tracing::info!(
                         "[Engine] checking the NAT64 prefix again after the network change"
                     );
+                    // The device's addresses can settle after the change is reported, too.
+                    e.check_ipv4_translator();
                     e.nat64.rediscover_in_background();
                 }
             });
@@ -4269,7 +4279,7 @@ impl Engine {
         let stateful = crate::relay::relay_keep_alive::path_expires_idle_flows(
             crate::stun::AddrFamily::of(&relay_addr),
             self.nat_type(),
-            self.nat64().no_ipv4_route(),
+            self.nat64().ipv4_through_nat64(),
             self.nat_type_v6(),
         );
         let interval = if stateful {
@@ -4507,6 +4517,11 @@ impl Engine {
         if let Ok(mut g) = self.stun_v6.lock() {
             *g = (state, ep);
         }
+        // The finder reports None only when a round closes with no IPv6 answer (issue #676).
+        self.ipv6_round_unanswered.store(
+            state == StunState::None,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         self.reclassify_nat_v6();
         // A new mapping is tested again (a no-op unless the option is on).
         self.maybe_start_ipv6_triangle();
@@ -4531,18 +4546,31 @@ impl Engine {
             return;
         };
         let local = source.local_ipv6();
-        let new = nat_v6::classify_nat_v6(state, ep, &local, triangle);
+        let round_unanswered = self.ipv6_round_unanswered.load(Ordering::SeqCst);
+        let new = nat_v6::settle_nat_v6(
+            nat_v6::classify_nat_v6(state, ep, &local, triangle),
+            state,
+            round_unanswered,
+        );
         let old = NatTypeV6::from_u8(self.nat_type_v6.swap(new as u8, Ordering::SeqCst));
         if new != old {
             tracing::info!(
-                "[Engine] nat_type_v6 {:?} -> {:?} (stun={:?} mapped={:?} triangle={:?})",
+                "[Engine] nat_type_v6 {:?} -> {:?} (stun={:?} mapped={:?} triangle={:?} round_unanswered={})",
                 old,
                 new,
                 state,
                 ep,
-                triangle
+                triangle,
+                round_unanswered
             );
-            self.notify_listening(self.listening.load(Ordering::SeqCst));
+            // IPv6 settling with no answer is told to the app only while it is listening, as
+            // IPv4 losing its connection is (issue #673); other changes are told either way.
+            let listening = self.listening.load(Ordering::SeqCst);
+            let settled_unanswered =
+                new == NatTypeV6::NoConnection && state == crate::stun::StunState::None;
+            if listening || !settled_unanswered {
+                self.notify_listening(listening);
+            }
             // The best family for the relay registration may have changed (issue #601).
             self.maybe_schedule_rerank();
         }
@@ -4565,6 +4593,7 @@ impl Engine {
         if let Ok(mut g) = self.stun_v6.lock() {
             *g = (crate::stun::StunState::None, None);
         }
+        self.ipv6_round_unanswered.store(false, Ordering::SeqCst);
         if let Ok(mut g) = self.ipv6_triangle.lock() {
             *g = Ipv6Triangle::Untested;
         }
