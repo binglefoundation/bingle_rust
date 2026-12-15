@@ -136,6 +136,9 @@ pub mod best_family;
 #[path = "no_route.rs"]
 pub mod no_route;
 
+#[path = "stun_lookup_ipv4.rs"]
+pub mod stun_lookup_ipv4;
+
 #[path = "nat_idle_keep_alive.rs"]
 pub mod nat_idle_keep_alive;
 

@@ -1072,6 +1072,38 @@ impl Engine {
         )
     }
 
+    /// Tell `nat64` which address families the STUN names in `options` resolved to (`resolved`,
+    /// as [`stun_server_addresses_with`](Self::stun_server_addresses_with) returned them), so an
+    /// IPv6-only answer on a network with no NAT64 marks IPv4 unreachable (issue #674). Only
+    /// addresses that came from looking a name up count: explicit `stun_servers` and literal
+    /// entries say nothing about what the resolver returns.
+    fn note_stun_lookup(
+        nat64: &crate::util::nat64::Nat64,
+        options: &StartOptions,
+        resolved: &[SocketAddr],
+    ) {
+        if options.stun_servers.as_ref().is_some_and(|s| !s.is_empty())
+            || options.ip_family == crate::dtls::network_mux_udp::IpFamily::V4
+        {
+            return;
+        }
+        let entries = crate::util::stun_servers::effective_entries(options.stun_hosts.as_deref());
+        let literals: Vec<SocketAddr> = entries
+            .iter()
+            .filter_map(|e| e.parse::<SocketAddr>().ok())
+            .map(crate::util::ip_addr::canonical_socket_addr)
+            .collect();
+        if literals.len() == entries.len() {
+            return;
+        }
+        let (mut has_ipv4, mut has_ipv6) = (false, false);
+        for addr in resolved.iter().filter(|a| !literals.contains(a)) {
+            has_ipv4 |= addr.is_ipv4();
+            has_ipv6 |= addr.is_ipv6();
+        }
+        nat64.note_stun_lookup(has_ipv4, has_ipv6);
+    }
+
     /// React to a change of network (Wi-Fi to cellular, a new address): rediscover the NAT64
     /// prefix and forget whether IPv4 was routable, and re-resolve the STUN servers so translated
     /// and DNS64-synthesised addresses match the new network (issue #496). Runs in the background.
@@ -1112,6 +1144,7 @@ impl Engine {
                     .collect()
             };
             let resolved = current(Self::stun_server_addresses_with(&options, resolver));
+            Self::note_stun_lookup(&nat64, &options, &resolved);
             let Ok(mut f) = finder.lock() else {
                 return;
             };
@@ -1254,6 +1287,7 @@ impl Engine {
                 .into_iter()
                 .filter(|a| !nat64.is_retired_synthesis(a))
                 .collect();
+            Self::note_stun_lookup(&nat64, &options, &resolved);
             if let Ok(mut f) = finder.lock() {
                 let added =
                     crate::util::stun_servers::missing_family_addresses(&resolved, &f.servers());
@@ -3915,6 +3949,9 @@ impl Engine {
 
             // Kick off STUN polling using provided servers
             let servers = Self::stun_server_addresses_with(options, self.stun_resolver.clone());
+            // With no IPv4 route there are no IPv4 servers, so no IPv4 send fails to show it: the
+            // lookup is the evidence (issue #674).
+            Self::note_stun_lookup(&self.nat64, options, &servers);
             if servers.is_empty() {
                 return Err(BingleError::Other(
                     "No STUN servers resolved (none configured resolve, and no built-in server answered DNS)".to_string(),
