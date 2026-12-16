@@ -136,9 +136,25 @@ pub fn default_list_is_used_without_a_configured_one() {
     assert_eq!(effective_entries(Some(&[])), default);
     let configured = vec!["192.0.2.1:3478".to_string()];
     assert_eq!(effective_entries(Some(&configured)), configured);
-    assert!(DEFAULT_STUN_SERVERS.len() >= 3, "three operators");
-    // Three answer over IPv6 too: Cloudflare, Google and Nextcloud (Twilio is IPv4 only).
-    assert!(DEFAULT_STUN_SERVERS.contains(&"stun.nextcloud.com:443"));
+    // Three operators, each answering over IPv4 and IPv6 (issue #695: no single-family server).
+    assert_eq!(
+        DEFAULT_STUN_SERVERS,
+        &[
+            "stun.cloudflare.com:3478",
+            "stun.l.google.com:19302",
+            "stun.nextcloud.com:443",
+        ]
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn repository_stun_file_matches_the_default_list() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../stunservers.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let entries = split_stun_entries(&text).unwrap();
+    let default: Vec<String> = DEFAULT_STUN_SERVERS.iter().map(|s| s.to_string()).collect();
+    assert_eq!(entries, default);
 }
 
 #[test]
