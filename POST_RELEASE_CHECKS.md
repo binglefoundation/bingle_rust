@@ -126,3 +126,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - every start reads IPv6 Direct out only (firewall), never Direct (open);
   - each start's console ends its test with `no TriangleTest3 for … by the deadline; Failed`, or ignores a test 3 with `which this node has sent to` or `matches no IPv6 test waiting`;
   - the relay's `TriangleTest2` and `TriangleTest3` carry a `testTag`.
+
+### #703 a relay roll checks the relay container by name, so it gets through relay-prod-1
+
+- **Merged in:** #703's PR; first in the release after 0.4.4. MainNet rolls from `deployed`, so the 0.4.4 MainNet roll still has the old check: it stopped at relay-prod-1 and was finished by hand.
+- **Needs:** the next MainNet roll (`scripts/roll_relays.sh` from a checkout of `deployed`), with relay-prod-1 still carrying the email gateway.
+- **Steps:**
+  1. Roll MainNet as `RELEASING.md` says.
+  2. Read relay-prod-1's lines in the roll's output.
+- **Passes when:**
+  - relay-prod-1's deploy ends `[deploy] Service '…' is running <the pushed image> (1/1 tasks).`, not `is not running the pushed image in a steady state`;
+  - the roll goes on to relay-prod-2 and the gateway, and ends `rolled 2 mainnet relay(s) and … onto …`.

@@ -334,7 +334,13 @@ verify_service_image() {
     echo "[deploy] Rollout still IN_PROGRESS; checking again in 15s..."
     sleep 15
   done
-  running_image=$(aws ecs describe-task-definition --task-definition "$task_def" --region "$REGION" --query "taskDefinition.containerDefinitions[0].image" --output text)
+  # Find the relay container by name: ECS doesn't keep the template's container order, and a relay
+  # stack with the email gateway (#672) also runs the logclient and mailer containers (#703).
+  running_image=$(aws ecs describe-task-definition --task-definition "$task_def" --region "$REGION" --query "taskDefinition.containerDefinitions[?name=='relay'] | [0].image" --output text)
+  if [[ -z "$running_image" || "$running_image" == "None" ]]; then
+    echo "[deploy] ✗ Task definition '$task_def' of service '$service' has no container named 'relay'." >&2
+    exit 1
+  fi
   if [[ "$n_deployments" != "1" || "$rollout" != "COMPLETED" || "$running" != "$desired" || "$running_image" != "$IMAGE_REF" ]]; then
     echo "[deploy] ✗ Service '$service' is not running the pushed image in a steady state:" >&2
     echo "         deployments=$n_deployments rolloutState=$rollout running=$running/$desired" >&2
