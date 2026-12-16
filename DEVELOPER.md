@@ -101,7 +101,7 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   `nodely_deployed_mainnet_node.json` to reach the public deployment.
 - `--stun-servers-file <file>` / `--stun-servers <list>` — STUN servers for NAT traversal, as
   `host:port`, `ipv4:port` or `[ipv6]:port`. Optional: without them the node uses a built-in list
-  (Cloudflare, Google, Twilio). The node resolves names at start and after a network change, in
+  (Cloudflare, Google, Nextcloud). The node resolves names at start and after a network change, in
   both address families. The repository's `stunservers.txt` holds the same list.
 - `--ip-family <auto|v4|v6>` — which address families the UDP socket uses (default `auto`,
   dual-stack where the host has IPv6).

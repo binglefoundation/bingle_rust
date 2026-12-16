@@ -7,20 +7,21 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// The built-in STUN servers, by hostname, used when no list is supplied. Each operator is listed
-/// once:
-/// - Cloudflare: a documented free service, IPv4 and IPv6.
-/// - Google: long-standing but undocumented, IPv4 and IPv6. `stun1`–`stun4.l.google.com` are the
-///   same server, so only one name counts.
-/// - Twilio: a documented free service, IPv4 only.
-/// - Nextcloud: the default STUN server of Nextcloud Talk, documented on port 443, IPv4 and IPv6.
-///   Added on 2026-12-04 as a third IPv6 operator, after it answered Binding requests on both.
+/// once, and each answers over both IPv4 and IPv6:
+/// - Cloudflare: a documented free service.
+/// - Google: long-standing but undocumented. `stun1`–`stun4.l.google.com` are the same server, so
+///   only one name counts.
+/// - Nextcloud: the default STUN server of Nextcloud Talk, documented on port 443. Added on
+///   2026-12-04 as a third IPv6 operator, after it answered Binding requests on both.
 ///
 /// NAT classification needs replies from at least two servers at different addresses, so three
-/// operators per family keep it working through one outage.
+/// operators per family keep it working through one outage. A server that answers over one family
+/// only adds nothing to the other three, and on a network without that family its name fails to
+/// resolve, with a warning, every time the list is resolved: Twilio (IPv4 only) was removed for
+/// that reason (issue #695).
 pub const DEFAULT_STUN_SERVERS: &[&str] = &[
     "stun.cloudflare.com:3478",
     "stun.l.google.com:19302",
-    "global.stun.twilio.com:3478",
     "stun.nextcloud.com:443",
 ];
 

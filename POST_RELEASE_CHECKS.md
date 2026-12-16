@@ -89,3 +89,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - the indicator never shows no connection, and within about a minute the popover's "In use" row reads IPv4 and its IPv6 row reads "No connection";
   - in a Debug build, the log has `IPv6 STUN stopped answering while registered over IPv6; IPv4 … answers, moving the registration to IPv4`, then `registration moved to V4` and `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4`, with no `listening=false` between them;
   - both messages arrive.
+
+### #695 the built-in STUN list has no IPv4-only server
+
+- **Merged in:** #695's PR; first ships in bingle_rust 0.4.4 (`react-native-bingle-jsi` 0.4.4).
+- **Needs:** a TestNet Debug build of the app with 0.4.4 on an iPhone, attached from Xcode after it starts (Xcode can't install without IPv4); the dual-stack Wi-Fi with Configure IP set to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty). It fits into the device run's cold start with no IPv4.
+- **Steps:**
+  1. With IPv4 on Manual, start the app from the home screen, then attach Xcode.
+  2. Wait for a `[STUN] polling servers:` line, then search the console for `could not resolve STUN server`.
+- **Passes when:**
+  - there is no `could not resolve STUN server` warning;
+  - `[STUN] polling servers:` lists three IPv6 addresses, and each answers.
