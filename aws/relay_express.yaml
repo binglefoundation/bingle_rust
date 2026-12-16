@@ -290,7 +290,8 @@ Resources:
                 AccessPointId: !Ref GatewayAccessPointId
                 IAM: ENABLED
         - !Ref AWS::NoValue
-      # The relay container stays first: aws/deploy_relay.sh checks the first container's image.
+      # aws/deploy_relay.sh finds the relay container by its name, 'relay', so keep that name. The
+      # order here doesn't matter: ECS doesn't keep it (#703).
       ContainerDefinitions:
         - Name: relay
           Image: !Ref ImageUri
