@@ -114,6 +114,12 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   advertises an IPv6 endpoint. With it off, no `endpoint6` is published. `--ipv6-triangle-test` is
   still accepted. The app turns it off with `"ipv6_triangle_test": false` in its
   `react-native-bingle-jsi` configuration.
+- `--no-best-ip-family` — register with the relay over IPv4 unless IPv4 never answers (#551),
+  instead of over the IP family with the best connectivity (#601). Ranking is on by default: IPv4
+  full cone or IPv6 open first, then native IPv6 behind a firewall, then IPv4 behind a cone NAT,
+  then IPv4 behind a symmetric NAT or through NAT64, IPv6 on a tie; `--ip-family v4` or `v6` pins
+  the family. `--best-ip-family` is still accepted. The app turns ranking off with
+  `best_ip_family: false` in its `react-native-bingle-jsi` configuration.
 - `--store-forward <both|send|receive|none>` — enable store-and-forward via the Sidewinder Mailbox
   (default `none`). `send` posts a message to the recipient's Mailbox when direct delivery gives up;
   `receive` polls your own Mailbox for messages left while you were offline; `both` does both. See

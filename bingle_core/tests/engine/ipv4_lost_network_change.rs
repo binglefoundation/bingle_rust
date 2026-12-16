@@ -177,6 +177,9 @@ pub fn started_client_with_grace(
     let options = StartOptions {
         handle: "test_ipv4_lost_network_change".to_string(),
         stun_hosts: Some(vec![STUN_HOST.to_string()]),
+        // These clients register over IPv4 first and test how they leave it (#624). Ranking (#601,
+        // on by default) would register over IPv6 straight away; `ipv4_lost_on_ipv6` covers it.
+        best_ip_family: false,
         ..StartOptions::new("".into())
     };
     let dns = Arc::new(Dns {
