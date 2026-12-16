@@ -320,6 +320,10 @@ pub const NOT_READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// its report for that case.
 pub const NOT_CONNECTED: &str = "not connected";
 
+/// The most a send step's progress callback records, in percent: below 100, so a step that ends,
+/// failed or not, never reads as a delivery (issue #677). The outcome is recorded separately.
+pub const MAX_STEP_PERCENT: u8 = 99;
+
 /// Readiness check: whether the transport can deliver right now (for example, listening and not
 /// in `NoConnection`). Nothing is handed to the worker while it returns `false`.
 pub type ReadyCheck = dyn Fn() -> bool + Send + Sync;
@@ -883,13 +887,18 @@ fn send_one(
             break;
         }
 
-        // Surface the send path's progress on the message, as the React Native client expects.
+        // Surface the send path's progress on the message, as the React Native client expects. The
+        // send path reports 100 when a step ends, whether it worked or not ("DDB lookup failed",
+        // "Failed to send"), so 100 here is not a delivery: capped below 1.0, it stays progress,
+        // kept in memory only. The outcome is recorded once the send returns, below (issue #677).
+        // Recorded as 1.0 with no failure, a failing send would mark the message delivered for a
+        // moment, and save the file twice on every retry.
         let progress_store = Arc::clone(store);
         let progress_id = id.to_string();
         let progress: Arc<ProgressCallback> = Arc::new(move |percent: u8, _status: String| {
             let _ = progress_store.update_message_status(
                 &progress_id,
-                f32::from(percent) / 100.0,
+                f32::from(percent.min(MAX_STEP_PERCENT)) / 100.0,
                 None,
                 None,
             );
