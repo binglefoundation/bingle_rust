@@ -17,9 +17,10 @@ cd "$REPO_ROOT"
 PKG=react-native-bingle-jsi
 VERSION=$(scripts/bump_version.sh --check)
 
-# what the package ships besides its sources; all four are build outputs (gitignored).
-for built in bingle_jsi/ios/BingleJsi.xcframework bingle_jsi/ios/generated bingle_jsi/android/generated bingle_jsi/android/src/main/jniLibs; do
-  [[ -d "$built" && -n "$(ls -A "$built")" ]] || { echo "error: $built is missing or empty; build the native libraries first" >&2; exit 1; }
+# what the package ships besides its sources; all five are build outputs (gitignored). The jar holds
+# rustls-platform-verifier's Android classes, without which HTTPS fails on Android (#687).
+for built in bingle_jsi/ios/BingleJsi.xcframework bingle_jsi/ios/generated bingle_jsi/android/generated bingle_jsi/android/src/main/jniLibs bingle_jsi/android/libs/rustls-platform-verifier.jar; do
+  [[ ( -d "$built" && -n "$(ls -A "$built")" ) || -s "$built" ]] || { echo "error: $built is missing or empty; build the native libraries first" >&2; exit 1; }
 done
 
 if [[ "${DRY_RUN:-0}" == 1 ]]; then

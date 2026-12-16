@@ -28,6 +28,7 @@
 /bingle_jsi/ios/BingleJsi.xcframework/
 /bingle_jsi/android/generated/
 /bingle_jsi/android/src/main/jniLibs/
+/bingle_jsi/android/libs/
 /bingle_jsi/node_modules/
 /bingle_jsi/android/build/
 

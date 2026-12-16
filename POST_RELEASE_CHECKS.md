@@ -20,6 +20,15 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
+### #687 HTTPS works on Android with the published package
+
+- **Merged in:** the #687/#690 PR; first in 0.4.5.
+- **Needs:** bingle_ux_rn taking up `react-native-bingle-jsi` 0.4.5 with no Gradle changes of its own, an Android emulator or device with internet, and a TestNet account.
+- **Steps:**
+  1. Run the app on TestNet: `npm run run:android -- --testnet`, then import or create an account.
+  2. Build a minified release: set `enableProguardInReleaseBuilds = true` in `android/app/build.gradle` (locally, not committed), then `cd android && ./gradlew installRelease`, and open the app. Until #701 is fixed, release builds fail HTTPS for a separate reason, so run this step once a release with #701's fix is available, or with `android:usesCleartextTraffic="true"` hard-coded in the app's manifest (locally).
+- **Passes when:** both builds read the account's balance from TestNet with no blockchain connection error, and `adb logcat` shows no `ClassNotFoundException` for `org.rustls.platformverifier`.
+
 ### #672 the MainNet email gateway runs in the relay-prod-1 task
 
 - **Merged in:** the #672 PR; first in the release after 0.4.1. The next MainNet roll refuses the gateway until this is done, so do it **before** that roll.

@@ -158,6 +158,7 @@ jobs:
             bingle_jsi/ios/generated
             bingle_jsi/android/generated
             bingle_jsi/android/src/main/jniLibs
+            bingle_jsi/android/libs
           if-no-files-found: error
           retention-days: 14
 
