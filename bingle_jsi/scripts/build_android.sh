@@ -19,6 +19,7 @@ set -euo pipefail
 # Output:
 #   bingle_jsi/android/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libbingle_jsi.so
 #   bingle_jsi/android/generated/                                       -- Kotlin bindings
+#   bingle_jsi/android/libs/rustls-platform-verifier.jar                -- verifier's Android classes
 
 CRATE_NAME="bingle_jsi"
 ROOT_DIR="$(cd "$(dirname "$0")"/../.. && pwd)"
@@ -225,6 +226,33 @@ BINDING_LIB="$BUILD_DIR/$BINDING_TARGET/release/lib${CRATE_NAME}.so"
 
 echo "Kotlin bindings generated in $GENERATED_DIR"
 
+# ── bundle rustls-platform-verifier's Android classes (#687) ──────────
+# The verifier calls Kotlin classes (org.rustls.platformverifier.*) through JNI to check
+# certificates; without them every HTTPS request fails with ClassNotFoundException. The
+# rustls-platform-verifier-android crate ships them as an AAR in a local Maven repository. A library
+# module can't depend on a local AAR, and a repository it declares doesn't reach the app, so ship the
+# AAR's classes.jar (its only content: no resources or manifest entries) as a local jar.
+VERIFIER_JAR="$ANDROID_DIR/libs/rustls-platform-verifier.jar"
+VERIFIER_CRATE_DIR="$("${CARGO_CMD[@]}" metadata --format-version 1 --manifest-path "$ROOT_DIR/Cargo.toml" | python3 -c '
+import json, os, sys
+packages = [p for p in json.load(sys.stdin)["packages"] if p["name"] == "rustls-platform-verifier-android"]
+if len(packages) != 1:
+    sys.exit(f"expected one rustls-platform-verifier-android in Cargo.lock, found {len(packages)}")
+print(os.path.dirname(packages[0]["manifest_path"]))
+')"
+VERIFIER_AARS=("$VERIFIER_CRATE_DIR"/maven/rustls/rustls-platform-verifier/*/rustls-platform-verifier-*.aar)
+if [[ ${#VERIFIER_AARS[@]} -ne 1 || ! -f "${VERIFIER_AARS[0]}" ]]; then
+  echo "Error: expected one rustls-platform-verifier AAR under $VERIFIER_CRATE_DIR/maven" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$VERIFIER_JAR")"
+unzip -p "${VERIFIER_AARS[0]}" classes.jar > "$VERIFIER_JAR"
+if ! unzip -l "$VERIFIER_JAR" | grep -q 'org/rustls/platformverifier/CertificateVerifier.class'; then
+  echo "Error: $VERIFIER_JAR has no org.rustls.platformverifier.CertificateVerifier" >&2
+  exit 1
+fi
+echo "rustls-platform-verifier classes: $VERIFIER_JAR (from $(basename "${VERIFIER_AARS[0]}"))"
+
 # ── guard: fail if any build-machine path leaked into the .so files ───
 source "$(dirname "$0")/../../scripts/scan_native_leaks.sh"
 scan_native_leaks "$JNILIBS_DIR"
@@ -233,6 +261,7 @@ echo ""
 echo "=== Android build complete ==="
 echo "jniLibs: $JNILIBS_DIR/"
 echo "Kotlin bindings: $GENERATED_DIR/"
+echo "Verifier classes: $VERIFIER_JAR"
 echo ""
 echo "To use in a React Native project:"
 echo "  1. Add this module as an npm dependency (see package.json)"

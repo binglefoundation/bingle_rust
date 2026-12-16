@@ -311,3 +311,54 @@ fn parsers_read_the_known_variants() {
         "RECIPIENT_NOT_ADVERTISED"
     );
 }
+
+/// The `BingleJsiApi` methods (camelCase, as UniFFI's Kotlin names them) that return nothing: no
+/// `->`, or `Result<(), _>`. Kotlin sees their result as `Unit`.
+fn unit_api_methods() -> BTreeSet<String> {
+    let source = read("src/api/bingle_jsi_api.rs");
+    let body = block_after(&source, "pub trait BingleJsiApi: Send + Sync {", "\n}\n");
+    let mut methods = BTreeSet::new();
+    for (at, _) in body.match_indices("\n    fn ") {
+        let rest = &body[at + "\n    fn ".len()..];
+        let name = rest
+            .split('(')
+            .next()
+            .expect("split always yields a first item");
+        let signature = rest
+            .split(';')
+            .next()
+            .expect("split always yields a first item");
+        let returns_unit = match signature.split_once("->") {
+            None => true,
+            Some((_, output)) => output.trim().starts_with("Result<(),"),
+        };
+        if returns_unit {
+            methods.insert(snake_to_camel(name));
+        }
+    }
+    methods
+}
+
+#[test]
+fn kotlin_bridge_never_resolves_a_unit_result() {
+    // React Native can't convert kotlin.Unit, so resolving one fails the promise after the call
+    // has already happened (bingle_rust #690: registerKeypair).
+    let unit_methods = unit_api_methods();
+    assert!(
+        unit_methods.contains("registerKeypair") && unit_methods.len() >= 20,
+        "parsed too few Unit methods: {unit_methods:?}"
+    );
+    assert!(
+        !unit_methods.contains("handleLookup"),
+        "handleLookup returns a String"
+    );
+    let source = read("android/src/main/java/com/bingle/jsi/BingleJsiModule.kt");
+    for method in unit_methods {
+        for pattern in [format!("= api.{method}("), format!("resolve(api.{method}(")] {
+            assert!(
+                !source.contains(&pattern),
+                "BingleJsiModule.kt keeps or resolves the Unit result of {method} (`{pattern}`): call it, then resolve(null)"
+            );
+        }
+    }
+}

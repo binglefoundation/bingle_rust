@@ -25,10 +25,28 @@ object BingleJsiTls {
     /** Native impl in src/android_tls.rs; forwards to rustls_platform_verifier::android. */
     external fun nativeInitTls(context: Context): Boolean
 
-    /** Initialize the platform TLS verifier once. Safe to call repeatedly. */
+    /** The verifier's Kotlin class that Rust calls through JNI to check a certificate. */
+    const val VERIFIER_CLASS = "org.rustls.platformverifier.CertificateVerifier"
+
+    /**
+     * Initialize the platform TLS verifier once. Safe to call repeatedly.
+     *
+     * Throws [IllegalStateException] if the verifier's Kotlin classes are missing from the app
+     * (#687): every HTTPS request would fail, so `init` reports it instead. They ship in this
+     * library's libs/rustls-platform-verifier.jar, and a minified build keeps them through
+     * consumer-rules.pro.
+     */
     @Synchronized
     fun ensureInitialized(context: Context) {
         if (initialized) return
+        try {
+            Class.forName(VERIFIER_CLASS, false, context.applicationContext.classLoader)
+        } catch (e: ClassNotFoundException) {
+            throw IllegalStateException(
+                "rustls-platform-verifier's Android classes are missing ($VERIFIER_CLASS), so HTTPS can't work",
+                e
+            )
+        }
         try {
             nativeInitTls(context.applicationContext)
             initialized = true

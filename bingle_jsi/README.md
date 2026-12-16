@@ -84,7 +84,9 @@ bingle_jsi/
 │       └── BingleJsiKeychainTests/ # hosted XCTest target: the real Keychain key store
 ├── android/
 │   ├── build.gradle              # Android library configuration
+│   ├── consumer-rules.pro        # R8 rules applied to an app that minifies
 │   ├── generated/                # (created by build_android.sh) Kotlin bindings
+│   ├── libs/                     # (created by build_android.sh) rustls-platform-verifier classes
 │   └── src/main/jniLibs/        # (created by build_android.sh) .so files
 ├── ts/
 │   ├── NativeBingleJsi.ts        # TypeScript type definitions
@@ -167,10 +169,12 @@ This will:
 1. Cross-compile the `bingle_jsi` crate for arm64-v8a, armeabi-v7a, and x86_64
 2. Copy the shared libraries (`.so`) into `android/src/main/jniLibs/`
 3. Generate Kotlin bindings via `uniffi-bindgen`
+4. Copy the Android classes of `rustls-platform-verifier` (from the `rustls-platform-verifier-android` crate in `Cargo.lock`) into `android/libs/`
 
 **Output:**
 - `bingle_jsi/android/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libbingle_jsi.so`
 - `bingle_jsi/android/generated/` — Kotlin bindings
+- `bingle_jsi/android/libs/rustls-platform-verifier.jar` — the Kotlin classes the certificate verifier calls through the Java Native Interface (JNI). Without them every HTTPS request fails, so `init` rejects with an error naming the missing class.
 
 #### Both Platforms
 
@@ -231,8 +235,10 @@ automatically.
 
 #### Step 4: Android — Register the Package
 
-The `android/build.gradle` in the module configures jniLibs and Kotlin
-bindings. You must register `BingleJsiPackage` in your app's
+The `android/build.gradle` in the module configures jniLibs, Kotlin
+bindings and the certificate verifier's classes, and gives a minified
+release build the R8 rules it needs (`consumer-rules.pro`), so the app
+needs no Gradle changes of its own. You must register `BingleJsiPackage` in your app's
 `MainApplication.java` (or `.kt`):
 
 ```kotlin

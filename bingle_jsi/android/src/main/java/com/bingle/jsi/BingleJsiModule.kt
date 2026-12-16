@@ -746,8 +746,9 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
         }
         Thread {
             try {
-                val result = api.registerKeypair(handle)
-                promise.resolve(result)
+                // registerKeypair returns Unit, which React Native can't convert (#690).
+                api.registerKeypair(handle)
+                promise.resolve(null)
             } catch (e: Exception) {
                 rejectBingle(promise, e)
             }
