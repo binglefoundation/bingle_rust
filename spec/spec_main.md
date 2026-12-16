@@ -272,6 +272,8 @@ On the client, behind the `ipv6_triangle_test` option (on by default since #587;
 
 The relay copies the `tag` of `RelayTriangleTest1` into `RelayTriangleTest2` as `testTag`, and the corner, or the relay acting as its own corner, echoes it in `RelayTriangleTest3` as `testTag`. The name is kept apart from `tag`, which marks a request that expects a reply. An untagged test 3, or one tagged for another run, proves nothing. The sender check matches as the corner exclusion does (the same IP, or for IPv6 the same /64), against the addresses the client has sent to by the time test 3 arrives, not when test 1 went out. In the 0.4.3 device run a relay acted as its own corner for a client that then registered with it over IPv6 before test 3 arrived: that registration let test 3 through the firewall.
 
+So a client that may register with the relay over IPv6 during the test (with `best_ip_family` on, or reaching relays over IPv6) also lists that relay's own IPv6 endpoint in the IPv6 test's `doNotUseEndpoints`. The relay then can't be its own corner: it picks another relay with `endpoint6` the client hasn't sent to, or answers `noCornerNode`, which leaves IPv6 untested. Otherwise, with the sender check, a relay acting as its own corner would fail the test on every network, open ones included.
+
 #### Publishing `endpoint6`
 
 A client publishes `endpoint6` in its advert only after its IPv6 triangle test succeeds, the IPv6 counterpart of registering a direct IPv4 endpoint only for a full cone NAT. It is independent of IPv4: a client can publish `endpoint6` while it is relayed over IPv4.

@@ -147,7 +147,7 @@ impl Engine {
         let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
             app: None,
             checking_endpoint: mapped.into(),
-            do_not_use_endpoints: self.seen_ipv6_endpoints(),
+            do_not_use_endpoints: self.ipv6_triangle_exclusions(&relay),
             tag: Some(tag.to_string()),
         }));
         let json = crate::messages::marshal::to_json_value(&msg);
@@ -419,5 +419,28 @@ impl Engine {
                 SocketAddr::try_from(ep.clone()).is_ok_and(|a| a.ip().to_canonical().is_ipv6())
             })
             .collect()
+    }
+
+    /// The IPv6 test's `doNotUseEndpoints` for a test sent to `relay`: the IPv6 endpoints this
+    /// node has sent to, plus `relay`'s own IPv6 endpoint when this node may register with it over
+    /// IPv6 during the test (issue #694).
+    ///
+    /// A test 1 sent over IPv4 lets the relay be its own corner (#642), from its IPv6 address. With
+    /// `best_ip_family` on, or relays reached over IPv6, this node is likely to send to that address
+    /// before the corner's test 3 arrives, which lets test 3 through any firewall; the client then
+    /// ignores it as from an address it has sent to, so the test would always fail. Excluding the
+    /// relay's IPv6 address up front makes the relay pick another corner, or answer that it has
+    /// none.
+    fn ipv6_triangle_exclusions(&self, relay: &RelayInfo) -> Vec<InetSocketAddress> {
+        let mut exclusions = self.seen_ipv6_endpoints();
+        let may_register_over_ipv6 =
+            self.best_ip_family_on() || self.relay_family() == crate::stun::AddrFamily::V6;
+        if may_register_over_ipv6 && let Some(endpoint6) = relay.usable_endpoint6() {
+            let endpoint6: InetSocketAddress = endpoint6.into();
+            if !exclusions.contains(&endpoint6) {
+                exclusions.push(endpoint6);
+            }
+        }
+        exclusions
     }
 }
