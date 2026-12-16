@@ -206,6 +206,65 @@ impl MessageDelivery for ProgressThenOffline {
     }
 }
 
+/// Delivery that reports its steps as the core send path does when the recipient isn't found:
+/// progress steps, then 100 as the lookup ends in failure ("DDB lookup failed"), then the error.
+struct HundredThenOffline;
+
+impl MessageDelivery for HundredThenOffline {
+    fn deliver(
+        &self,
+        _recipient: &str,
+        _message: JsonValue,
+        progress: Option<Arc<ProgressCallback>>,
+    ) -> Result<bool, BingleError> {
+        if let Some(progress) = progress {
+            for percent in [10u8, 30, 60] {
+                progress(percent, "sending".to_string());
+            }
+            progress(100, "DDB lookup failed: recipient not found".to_string());
+        }
+        Err(BingleError::Send {
+            kind: SendFailureKind::RecipientNotAdvertised,
+            detail: "recipient not found in DDB".to_string(),
+        })
+    }
+}
+
+/// An [`OutboundStore`] over a [`LocalOutboundStore`] that records every status update it passes on.
+struct RecordingStore {
+    inner: LocalOutboundStore,
+    updates: Mutex<Vec<(f32, Option<String>)>>,
+}
+
+impl OutboundStore for RecordingStore {
+    fn pending_messages(&self) -> Result<Vec<Message>, BingleError> {
+        self.inner.pending_messages()
+    }
+    fn update_message_status(
+        &self,
+        id: &str,
+        progress: f32,
+        failure_reason: Option<String>,
+        failure_kind: Option<SendFailureKind>,
+    ) -> Result<(), BingleError> {
+        self.updates
+            .lock()
+            .expect("updates")
+            .push((progress, failure_reason.clone()));
+        self.inner
+            .update_message_status(id, progress, failure_reason, failure_kind)
+    }
+    fn store_and_forward_send(&self) -> bool {
+        self.inner.store_and_forward_send()
+    }
+    fn is_handed_off(&self, id: &str) -> bool {
+        self.inner.is_handed_off(id)
+    }
+    fn display_failure_reason(&self, id: &str) -> Option<String> {
+        self.inner.display_failure_reason(id)
+    }
+}
+
 /// Captures what is logged at info and above while its subscriber is the default.
 #[derive(Clone, Default)]
 struct LogCapture(Arc<Mutex<Vec<u8>>>);
@@ -347,4 +406,61 @@ fn five_failed_sends_to_one_recipient_log_unreachable_once_at_info() {
     // One save for each message's first failure.
     let path = path.to_string_lossy();
     assert_eq!(logs.lines_with(&["Saving state to", &path]), 5);
+}
+
+#[test]
+fn a_step_reporting_100_on_failure_is_not_a_delivery_and_retries_save_once() {
+    // The 0.4.3 device run (d9): the core send path reports 100 when the recipient's lookup fails,
+    // which was recorded as delivered and saved, then the failure was saved, on every retry.
+    let (local, id) = store_with_pending_message();
+    let path = state_file("pending-saves-hundred");
+    let store = Arc::new(RecordingStore {
+        inner: LocalOutboundStore::new(local.clone(), Some(path.clone())),
+        updates: Mutex::new(Vec::new()),
+    });
+    let logs = LogCapture::default();
+
+    // Each attempt runs through a fresh sender: a running sender waits a fixed 10 s before it
+    // retries a message, and a new one sends it at once.
+    for attempt in 0..3 {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let sender = tracing::subscriber::with_default(logs.subscriber(), || {
+            PendingSender::start(
+                store.clone(),
+                Arc::new(HundredThenOffline),
+                PendingSenderOptions {
+                    tick: Duration::from_millis(20),
+                    ..PendingSenderOptions::new()
+                },
+                Arc::new(|| true),
+                Arc::new(move |report| {
+                    let _ = tx.lock().expect("report tx").send(report);
+                }),
+            )
+        });
+        sender.wake();
+        let report = rx.recv_timeout(Duration::from_secs(5)).expect("report");
+        sender.stop();
+        assert_eq!(report.id, id);
+        assert!(
+            matches!(report.outcome, SendOutcome::Retrying(_)),
+            "attempt {attempt}: {:?}",
+            report.outcome
+        );
+    }
+
+    let updates = store.updates.lock().expect("updates").clone();
+    assert!(
+        updates
+            .iter()
+            .all(|(progress, reason)| *progress < 1.0 || reason.is_some()),
+        "no update reads as a delivery: {updates:?}"
+    );
+    assert_eq!(store.inner.state_saves(), 1, "only the first failure saves");
+    let path_text = path.to_string_lossy();
+    assert_eq!(logs.lines_with(&["Saving state to", &path_text]), 1);
+    let saved = saved_message(&path, &id);
+    assert_eq!(saved.progress, Some(0.0));
+    assert!(saved.failure_reason.is_some());
 }

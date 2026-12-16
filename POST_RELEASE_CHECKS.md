@@ -65,7 +65,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ### #677 a pending message doesn't rewrite the state file on every retry
 
-- **Merged in:** #680; first ships in `react-native-bingle-jsi` 0.4.3. On 0.4.3 the `is unreachable` line and delivery passed, but each retry still saved twice: a failure reported through the send's progress callback and the one recorded when the send returns alternate, so each differs from the last save (#677). Run it again on the release that fixes that.
+- **Merged in:** #680; first ships in `react-native-bingle-jsi` 0.4.3. On 0.4.3 the `is unreachable` line and delivery passed, but each retry still saved twice: the send path reports 100 when a failing step ends, which was recorded as a delivery and saved, then the failure was saved. The follow-up PR caps a step's progress below 100, so only the outcome is recorded; it first ships in 0.4.4. Run the check again on 0.4.4.
 - **Needs:** a TestNet Debug build of the app with 0.4.3 on an iPhone, run from Xcode, since the engine's `info` lines (including `Saving state to`) appear only in a Debug build's log; a second account on another device that can be taken offline. This is check d7b in the device run.
 - **Steps:**
   1. Take the other account offline (close its app, or turn off its network).
