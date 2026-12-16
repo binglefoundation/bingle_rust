@@ -74,6 +74,7 @@ impl MessageHandler for RelayPingHandler {
                     .trim_end_matches(crate::protocol::ISSUER_SUFFIX)
                     .to_string(),
                 checking_endpoint: msg.checking_endpoint.clone(),
+                test_tag: msg.tag.clone(),
             };
             let out = Message::Relay(RelayMessage::TriangleTest2(t2));
             self.send_json_to(to_peer, &out);
@@ -94,7 +95,10 @@ impl MessageHandler for RelayPingHandler {
         else {
             return;
         };
-        let t3 = RelayTriangleTest3 { app: None };
+        let t3 = RelayTriangleTest3 {
+            app: None,
+            test_tag: msg.test_tag.clone(),
+        };
         let out = Message::Relay(RelayMessage::TriangleTest3(t3));
         self.send_json_to(to_addr, &out);
     }

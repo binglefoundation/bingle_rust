@@ -156,12 +156,21 @@ pub struct RelayTriangleTest2 {
     pub checking_id: String,
     #[serde(rename = "checkingEndpoint")]
     pub checking_endpoint: InetSocketAddress,
+    /// The tag of the `TriangleTest1` this test belongs to, for the corner to echo in its
+    /// `TriangleTest3` (issue #694). Named apart from `tag`, which marks a request that expects a
+    /// reply.
+    #[serde(rename = "testTag", default, skip_serializing_if = "Option::is_none")]
+    pub test_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayTriangleTest3 {
     #[serde(default, deserialize_with = "nullable_app::deserialize_null")]
     pub app: Option<String>, // must be None (null)
+    /// The tag of the `TriangleTest1` this test answers, from the relay's `TriangleTest2` (issue
+    /// #694). The IPv6 test passes only on a test 3 carrying its own run's tag.
+    #[serde(rename = "testTag", default, skip_serializing_if = "Option::is_none")]
+    pub test_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -281,21 +281,45 @@ impl Engine {
         }
     }
 
-    /// Handle a `TriangleTest3` that arrived from `from`. With the option on, one that arrived over
-    /// IPv6 belongs to the IPv6 test: it passes the run in flight for the current address, and is
-    /// dropped otherwise. Anything else goes to the IPv4 path, as before the option existed.
-    pub fn on_ipv6_triangle_test3(&self, from: Option<SocketAddr>) -> Ipv6Test3 {
+    /// Handle a `TriangleTest3` that arrived from `from`, carrying `test_tag`. With the option on,
+    /// one that arrived over IPv6 belongs to the IPv6 test: it passes the run in flight for the
+    /// current address only when it carries that run's tag and comes from an address this node
+    /// hasn't sent to, and is dropped otherwise (issue #694). Anything else goes to the IPv4 path,
+    /// as before the option existed.
+    ///
+    /// The tag shows the test 3 was sent for this run, by the corner its relay chose: an untagged
+    /// one, or one from an earlier run, proves nothing. A sender this node has sent to could reach
+    /// it through the firewall's opening for that send, so its test 3 proves nothing either, as the
+    /// relay's corner choice already assumes (#347, #499).
+    pub fn on_ipv6_triangle_test3(
+        &self,
+        from: Option<SocketAddr>,
+        test_tag: Option<&str>,
+    ) -> Ipv6Test3 {
         if !self.opts().ipv6_triangle_test {
             return Ipv6Test3::Ipv4Path;
         }
         let Some(from) = from.filter(|a| a.is_ipv6()) else {
             return Ipv6Test3::Ipv4Path;
         };
+        let seen: Vec<SocketAddr> = self
+            .seen_ipv6_endpoints()
+            .into_iter()
+            .filter_map(|ep| SocketAddr::try_from(ep).ok())
+            .collect();
+        if crate::relay::corner_exclusion::is_excluded_corner(from, &seen) {
+            tracing::info!(
+                "[Engine] IPv6 triangle: TriangleTest3 from {} which this node has sent to; ignored",
+                from
+            );
+            return Ipv6Test3::Ipv6Ignored;
+        }
         let current = self.last_public_addr6();
         let passed = match self.ipv6_triangle_run.lock() {
             Ok(mut guard) => match guard.as_mut() {
                 Some(run)
                     if Some(run.tested) == current
+                        && test_tag == Some(run.tag.as_str())
                         && matches!(
                             run.phase,
                             Ipv6TrianglePhase::AwaitingResponse | Ipv6TrianglePhase::AwaitingTest3
@@ -313,8 +337,9 @@ impl Engine {
         };
         let Some(tested) = passed else {
             tracing::info!(
-                "[Engine] IPv6 triangle: TriangleTest3 from {} with no IPv6 test waiting; ignored",
-                from
+                "[Engine] IPv6 triangle: TriangleTest3 from {} (tag {:?}) matches no IPv6 test waiting; ignored",
+                from,
+                test_tag
             );
             return Ipv6Test3::Ipv6Ignored;
         };

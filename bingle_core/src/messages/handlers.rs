@@ -62,14 +62,19 @@ fn own_ipv6_endpoint(finder: &dyn RelayFinderTrait, my_id: &str) -> Option<std::
 }
 
 /// Send `TriangleTest3` to `endpoint`, the address of the node `checking_id` being tested, from
-/// this node: as the corner relay, or as its own IPv6 corner (#642).
+/// this node: as the corner relay, or as its own IPv6 corner (#642). `test_tag` is the tag of the
+/// test 1 it answers, echoed so the client can tell it is its own (#694).
 fn send_triangle_test3(
     api: &Arc<dyn BingleApiBoth>,
     endpoint: std::net::SocketAddr,
     checking_id: &str,
+    test_tag: Option<String>,
 ) {
     use crate::api::bingle_api::NetworkEndpoint;
-    let t3 = RelayTriangleTest3 { app: None };
+    let t3 = RelayTriangleTest3 {
+        app: None,
+        test_tag,
+    };
     let out = Message::Relay(RelayMessage::TriangleTest3(t3));
     let json_val = crate::messages::marshal::to_json_value(&out);
     let nsk = NetworkEndpoint::new_direct(endpoint);
@@ -1594,7 +1599,12 @@ impl MessageHandler for DefaultPrintingHandler {
                     checking_addr,
                     own
                 );
-                send_triangle_test3(&api_for_thread, checking_addr, &from_user_id);
+                send_triangle_test3(
+                    &api_for_thread,
+                    checking_addr,
+                    &from_user_id,
+                    msg_tag.clone(),
+                );
                 send_triangle_test1_response(
                     &api_for_thread,
                     &from_nsk,
@@ -1633,11 +1643,12 @@ impl MessageHandler for DefaultPrintingHandler {
 
             // Build TriangleTest2 with checking_endpoint from TriangleTest1. checking_id is the id
             // of the node being checked (our sender, no issuer suffix): the corner relay sends
-            // TriangleTest3 to that id at checking_endpoint.
+            // TriangleTest3 to that id at checking_endpoint, echoing test 1's tag (#694).
             let t2 = RelayTriangleTest2 {
                 app: None,
                 checking_id: from_user_id.clone(),
                 checking_endpoint: checking,
+                test_tag: msg_tag.clone(),
             };
             let msg_out = Message::Relay(RelayMessage::TriangleTest2(t2));
             let json_val = crate::messages::marshal::to_json_value(&msg_out);
@@ -1682,21 +1693,22 @@ impl MessageHandler for DefaultPrintingHandler {
             );
             return;
         };
-        send_triangle_test3(&api, endpoint, &msg.checking_id);
+        send_triangle_test3(&api, endpoint, &msg.checking_id, msg.test_tag.clone());
     }
 
     fn on_triangle_test3(
         &self,
         api: Arc<dyn BingleApiBoth>,
         from: &FromStruct,
-        _msg: &RelayTriangleTest3,
+        msg: &RelayTriangleTest3,
     ) {
         // A test 3 that arrived over IPv6 answers the IPv6 triangle test (#499) and never touches
         // the IPv4 FullCone or registration path. With the option off, everything takes the IPv4
-        // path as before.
+        // path as before. Its tag says which test run it answers (#694).
         let mut route = crate::engine::triangle_v6::Ipv6Test3::Ipv4Path;
         let source = from.network_source_key.inet_socket_address();
-        api.with_engine(&mut |e| route = e.on_ipv6_triangle_test3(source));
+        let test_tag = msg.test_tag.as_deref();
+        api.with_engine(&mut |e| route = e.on_ipv6_triangle_test3(source, test_tag));
         if route != crate::engine::triangle_v6::Ipv6Test3::Ipv4Path {
             tracing::info!(
                 "[handlers::on_triangle_test3] from {:?}: IPv6 test 3 {:?}",

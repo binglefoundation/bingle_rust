@@ -24,11 +24,15 @@ pub fn test_only_from_relay_cases() {
         RelayMessage::TriangleTest2(RelayTriangleTest2 {
             app: None,
             checking_id: "id".into(),
-            checking_endpoint: "1.2.3.4:5555".parse().unwrap()
+            checking_endpoint: "1.2.3.4:5555".parse().unwrap(),
+            test_tag: None,
         })
     )));
     assert!(only_from_relay(&Message::Relay(
-        RelayMessage::TriangleTest3(RelayTriangleTest3 { app: None })
+        RelayMessage::TriangleTest3(RelayTriangleTest3 {
+            app: None,
+            test_tag: None
+        })
     )));
 
     assert!(!only_from_relay(&Message::Relay(RelayMessage::Call(

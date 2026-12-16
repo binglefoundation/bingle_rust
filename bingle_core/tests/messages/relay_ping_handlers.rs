@@ -296,6 +296,7 @@ pub fn on_triangle_test2_sends_triangle_test3_to_endpoint() {
         app: None,
         checking_id: "id-abc".into(),
         checking_endpoint: endpoint.into(),
+        test_tag: None,
     };
     // Minimal API and FromStruct
     struct MockApi;

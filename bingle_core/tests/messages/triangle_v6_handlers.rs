@@ -100,12 +100,15 @@ fn from(api: &Arc<dyn BingleApiBoth>, addr: SocketAddr) -> FromStruct {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ipv6_test3_sets_ipv6_open_and_never_ipv4_full_cone() {
-    let (api, rec, _tag) = setup();
+    let (api, rec, tag) = setup();
     let corner6: SocketAddr = "[2a01:4f8:2::9]:7000".parse().unwrap();
     DefaultPrintingHandler.on_triangle_test3(
         api.clone(),
         &from(&api, corner6),
-        &RelayTriangleTest3 { app: None },
+        &RelayTriangleTest3 {
+            app: None,
+            test_tag: Some(tag),
+        },
     );
     std::thread::sleep(std::time::Duration::from_millis(200));
 
@@ -129,10 +132,42 @@ pub fn ipv4_test3_still_sets_full_cone() {
     DefaultPrintingHandler.on_triangle_test3(
         api.clone(),
         &from(&api, corner4),
-        &RelayTriangleTest3 { app: None },
+        &RelayTriangleTest3 {
+            app: None,
+            test_tag: None,
+        },
     );
     assert_eq!(*rec.nat_types.lock().unwrap(), vec![NatType::FullCone]);
     assert_eq!(rec.engine.ipv6_triangle_result(), Ipv6Triangle::Untested);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv6_test3_without_the_runs_tag_proves_nothing() {
+    // Issue #694: an untagged test 3, or one tagged for another run, leaves the test running.
+    for test_tag in [None, Some("another-run".to_string())] {
+        let (api, rec, _tag) = setup();
+        let corner6: SocketAddr = "[2a01:4f8:2::9]:7000".parse().unwrap();
+        DefaultPrintingHandler.on_triangle_test3(
+            api.clone(),
+            &from(&api, corner6),
+            &RelayTriangleTest3 {
+                app: None,
+                test_tag: test_tag.clone(),
+            },
+        );
+        assert_eq!(
+            rec.engine.ipv6_triangle_result(),
+            Ipv6Triangle::Untested,
+            "tag {test_tag:?}"
+        );
+        assert_ne!(
+            rec.engine.nat_type_v6(),
+            NatTypeV6::Open,
+            "tag {test_tag:?}"
+        );
+        assert!(rec.nat_types.lock().unwrap().is_empty(), "IPv4 untouched");
+    }
 }
 
 #[test]
