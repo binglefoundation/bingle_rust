@@ -32,10 +32,19 @@ impl LocalAddrSource for FixedLocal {
 /// The messages the engine sent through `send_via_bingle`, with the user id they went to.
 type Sent = Arc<Mutex<Vec<(SocketAddr, String, serde_json::Value)>>>;
 
+/// An engine with the IPv6 triangle option `option_on` and IP family ranking off, recording what
+/// it sends.
 fn engine(option_on: bool) -> (Engine, Sent) {
+    engine_with_ranking(option_on, false)
+}
+
+/// An engine with the IPv6 triangle option `option_on` and IP family ranking (`best_ip_family`)
+/// `ranking`, recording what it sends.
+fn engine_with_ranking(option_on: bool, ranking: bool) -> (Engine, Sent) {
     let api = to_weak_api_both(MockApiBoth::new());
     let mut opts = StartOptions::new("".into());
     opts.ipv6_triangle_test = option_on;
+    opts.best_ip_family = ranking;
     let eng = Engine::new(&opts, api);
     eng.set_local_addrs_for_tests(Arc::new(FixedLocal(LocalIpv6 {
         addrs: vec![Ipv6Addr::LOCALHOST, HOST, ROTATED],
@@ -182,6 +191,58 @@ pub fn a_capable_relay_is_sent_a_tagged_test_for_the_ipv6_mapped_address() {
         vec![seen6],
         "only the IPv6 seen endpoints are excluded"
     );
+}
+
+/// The `doNotUseEndpoints` of the one IPv6 test `sent` holds.
+fn exclusions_sent(sent: &Sent) -> Vec<SocketAddr> {
+    let tests = ipv6_tests(sent);
+    assert_eq!(tests.len(), 1, "sent: {tests:?}");
+    tests[0]
+        .2
+        .get("doNotUseEndpoints")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|v| {
+                    let ep: bingle_core::messages::types::InetSocketAddress =
+                        serde_json::from_value(v.clone()).unwrap();
+                    SocketAddr::try_from(ep).unwrap()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn with_ranking_on_the_test_excludes_the_relays_own_ipv6_address() {
+    // Issue #694: with best_ip_family on, the client may register with this relay over IPv6 before
+    // test 3 arrives, so the relay must not be its own corner (#642).
+    let (eng, sent) = engine_with_ranking(true, true);
+    let seen6: SocketAddr = "[2a01:4f8:3::5]:6000".parse().unwrap();
+    eng.test_mark_endpoint_seen(seen6);
+    let relay = v6_capable_relay();
+    let relay6 = relay.usable_endpoint6().expect("the relay's IPv6 endpoint");
+    eng.test_set_last_registered_relay(relay);
+    eng.test_stun_v6_process(StunState::Single, Some(host_mapped()));
+
+    assert_eq!(exclusions_sent(&sent), vec![seen6, relay6]);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn reaching_relays_over_ipv6_excludes_the_relays_own_ipv6_address_once() {
+    // With relays reached over IPv6 the client has sent to that address already: it is excluded
+    // once, not twice.
+    let (eng, sent) = engine(true);
+    eng.test_set_relay_family(bingle_core::stun::AddrFamily::V6);
+    let relay = v6_capable_relay();
+    let relay6 = relay.usable_endpoint6().expect("the relay's IPv6 endpoint");
+    eng.test_mark_endpoint_seen(relay6);
+    eng.test_set_last_registered_relay(relay);
+    eng.test_stun_v6_process(StunState::Single, Some(host_mapped()));
+
+    assert_eq!(exclusions_sent(&sent), vec![relay6]);
 }
 
 #[test]
