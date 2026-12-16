@@ -97,6 +97,7 @@ pub fn triangle_test1_response_does_not_override_endpoint_available() {
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
     let t3 = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
         app: None,
+        test_tag: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
         router.route(&handler, &t3, "FROMID", &unknown_endpoint());

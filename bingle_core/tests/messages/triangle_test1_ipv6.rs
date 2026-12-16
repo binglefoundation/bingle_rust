@@ -181,6 +181,7 @@ pub fn triangle_test2_sends_test3_to_an_ipv6_checking_endpoint() {
         app: None,
         checking_id: "CHECKED".to_string(),
         checking_endpoint: inet("2001:db8:1:2::1", 5555),
+        test_tag: None,
     };
     DefaultPrintingHandler.on_triangle_test2(api, &from, &t2);
     let sent = capture.sent.lock().unwrap();

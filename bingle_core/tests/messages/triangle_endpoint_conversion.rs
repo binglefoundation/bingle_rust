@@ -94,12 +94,40 @@ pub fn usable_endpoints_skips_unusable_entries_and_keeps_order() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
+pub fn triangle_tests_carry_the_run_tag_as_test_tag() {
+    // Issue #694: test 2 and test 3 carry test 1's tag as `testTag`, apart from `tag`, which marks
+    // a request expecting a reply. A message without one still parses, with no tag.
+    use bingle_core::messages::types::{Message, RelayMessage, RelayTriangleTest3};
+    let t3 = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
+        app: None,
+        test_tag: Some("run-9".to_string()),
+    }));
+    let json = bingle_core::messages::marshal::to_json_value(&t3);
+    assert_eq!(json.get("testTag").and_then(|v| v.as_str()), Some("run-9"));
+    assert!(json.get("tag").is_none());
+
+    let untagged: RelayTriangleTest3 =
+        serde_json::from_value(serde_json::json!({"app": null})).unwrap();
+    assert_eq!(untagged.test_tag, None);
+    let t2: RelayTriangleTest2 = serde_json::from_value(serde_json::json!({
+        "app": null,
+        "checkingId": "C",
+        "checkingEndpoint": {"host": "192.0.2.1", "port": 1},
+        "testTag": "run-9"
+    }))
+    .unwrap();
+    assert_eq!(t2.test_tag.as_deref(), Some("run-9"));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
 pub fn triangle_test2_sends_test3_to_a_usable_checking_endpoint() {
     let (capture, api, from) = setup();
     let t2 = RelayTriangleTest2 {
         app: None,
         checking_id: "CHECKED".to_string(),
         checking_endpoint: inet("192.0.2.9", 5555),
+        test_tag: Some("run-7".to_string()),
     };
 
     DefaultPrintingHandler.on_triangle_test2(api, &from, &t2);
@@ -114,6 +142,11 @@ pub fn triangle_test2_sends_test3_to_a_usable_checking_endpoint() {
         sent[0].1.get("type").and_then(|v| v.as_str()),
         Some("TriangleTest3")
     );
+    // The corner echoes test 1's tag (issue #694).
+    assert_eq!(
+        sent[0].1.get("testTag").and_then(|v| v.as_str()),
+        Some("run-7")
+    );
 }
 
 #[test]
@@ -125,6 +158,7 @@ pub fn triangle_test2_with_unusable_checking_endpoint_is_dropped() {
             app: None,
             checking_id: "CHECKED".to_string(),
             checking_endpoint: inet(host, 5555),
+            test_tag: None,
         };
 
         DefaultPrintingHandler.on_triangle_test2(api, &from, &t2);

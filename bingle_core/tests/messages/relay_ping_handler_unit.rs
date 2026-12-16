@@ -289,7 +289,7 @@ pub fn relay_ping_handler_uses_sender_id_for_checking_id() {
         app: None,
         checking_endpoint: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345).into(),
         do_not_use_endpoints: Vec::new(),
-        tag: None,
+        tag: Some("run-1".to_string()),
     };
 
     // Act: invoke handler directly
@@ -315,6 +315,8 @@ pub fn relay_ping_handler_uses_sender_id_for_checking_id() {
         v.get("checkingId").and_then(|vv| vv.as_str()),
         Some("FROM-OTHER-ID")
     );
+    // Test 1's tag goes on to the corner, which echoes it in test 3 (issue #694).
+    assert_eq!(v.get("testTag").and_then(|vv| vv.as_str()), Some("run-1"));
 }
 
 #[test]
@@ -338,6 +340,7 @@ pub fn relay_ping_handler_drops_triangle_test2_with_unusable_checking_endpoint()
             host: "fe80::1".to_string(),
             port: 3478,
         },
+        test_tag: None,
     };
 
     handler.on_triangle_test2(api, &from, &t2);

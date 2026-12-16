@@ -199,7 +199,7 @@ pub fn with_the_option_off_no_ipv6_triangle_is_sent() {
 
     // Test 3 is left to the IPv4 path, as before the option existed.
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), None),
         Ipv6Test3::Ipv4Path
     );
 }
@@ -232,11 +232,71 @@ pub fn a_consistent_mapping_behind_nat66_is_tested_and_can_pass() {
         Ipv6TriangleResponse::AwaitTest3
     );
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
         Ipv6Test3::Ipv6Accepted
     );
     assert_eq!(eng.nat_type_v6(), NatTypeV6::Open);
     assert_eq!(eng.ipv6_open_endpoint(), Some(translated));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn an_ipv6_test3_needs_its_runs_tag() {
+    // Issue #694: an untagged test 3, or one tagged for another run, proves nothing.
+    let (eng, _sent, tag) = engine_with_test_sent();
+    assert_eq!(
+        eng.on_ipv6_triangle_response(&tag, false),
+        Ipv6TriangleResponse::AwaitTest3
+    );
+    for wrong in [None, Some("another-run")] {
+        assert_eq!(
+            eng.on_ipv6_triangle_test3(Some(v6_corner()), wrong),
+            Ipv6Test3::Ipv6Ignored,
+            "tag {wrong:?}"
+        );
+        assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
+    }
+    // The run is still waiting, so its own test 3 still passes it.
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
+        Ipv6Test3::Ipv6Accepted
+    );
+    assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Succeeded);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_test3_from_an_address_sent_to_during_the_test_is_ignored() {
+    // Issue #694, the 0.4.3 device run (d1): the relay chose itself as the corner (#642), as the
+    // client had not sent to its IPv6 address when test 1 went out. Before the relay's test 3
+    // arrived, the client registered with that relay over IPv6, which let test 3 through the
+    // firewall and passed the test. A test 3 from an address the client has sent to by the time
+    // it arrives proves nothing, whatever the tag.
+    let (eng, _sent, tag) = engine_with_test_sent();
+    eng.test_mark_endpoint_seen(v6_corner());
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
+        Ipv6Test3::Ipv6Ignored
+    );
+    assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
+    assert_ne!(eng.nat_type_v6(), NatTypeV6::Open);
+
+    // The same /64 counts as the same host (#499): hosts rotate addresses within it.
+    let (eng, _sent, tag) = engine_with_test_sent();
+    eng.test_mark_endpoint_seen("[2a01:4f8:2::77]:7000".parse().unwrap());
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
+        Ipv6Test3::Ipv6Ignored
+    );
+
+    // With the corner's test 3 ignored, the deadline decides: Failed, so IPv6 reads firewalled.
+    assert_eq!(
+        eng.on_ipv6_triangle_response(&tag, false),
+        Ipv6TriangleResponse::AwaitTest3
+    );
+    eng.ipv6_triangle_deadline(&tag);
+    assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Failed);
+    assert_eq!(eng.nat_type_v6(), NatTypeV6::OpenFirewalled);
 }
 
 #[test]
@@ -379,7 +439,7 @@ pub fn ipv6_test3_sets_the_ipv6_result_without_touching_ipv4() {
     let state_before = eng.state();
 
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
         Ipv6Test3::Ipv6Accepted
     );
 
@@ -410,13 +470,16 @@ pub fn ipv6_test3_sets_the_ipv6_result_without_touching_ipv4() {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ipv4_test3_takes_the_ipv4_path_while_an_ipv6_test_runs() {
-    let (eng, _sent, _tag) = engine_with_test_sent();
+    let (eng, _sent, tag) = engine_with_test_sent();
     let corner4: SocketAddr = "8.8.4.4:7000".parse().unwrap();
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(corner4)),
+        eng.on_ipv6_triangle_test3(Some(corner4), Some(&tag)),
         Ipv6Test3::Ipv4Path
     );
-    assert_eq!(eng.on_ipv6_triangle_test3(None), Ipv6Test3::Ipv4Path);
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(None, Some(&tag)),
+        Ipv6Test3::Ipv4Path
+    );
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
 }
 
@@ -426,7 +489,7 @@ pub fn an_unrequested_ipv6_test3_is_ignored() {
     let (eng, _sent) = engine(true);
     eng.test_stun_v6_process(StunState::Consistent, Some(host_mapped()));
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some("any-tag")),
         Ipv6Test3::Ipv6Ignored
     );
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
@@ -449,7 +512,7 @@ pub fn no_test3_by_the_deadline_is_failed() {
 
     // A late test 3 does not overturn the result.
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
         Ipv6Test3::Ipv6Ignored
     );
     assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Failed);
@@ -486,7 +549,7 @@ pub fn no_corner_node_stays_untested_and_is_not_re_sent() {
 pub fn a_mapping_change_resets_the_result_and_re_runs_the_test() {
     let (eng, sent, old_tag) = engine_with_test_sent();
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&old_tag)),
         Ipv6Test3::Ipv6Accepted
     );
     assert_eq!(eng.nat_type_v6(), NatTypeV6::Open);
@@ -511,11 +574,16 @@ pub fn a_mapping_change_resets_the_result_and_re_runs_the_test() {
         )
     );
 
-    // The old run's messages no longer match.
+    // The old run's messages no longer match: its response, nor its test 3 (issue #694).
     assert_eq!(
         eng.on_ipv6_triangle_response(&old_tag, false),
         Ipv6TriangleResponse::Ignore
     );
+    assert_eq!(
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&old_tag)),
+        Ipv6Test3::Ipv6Ignored
+    );
+    assert_eq!(eng.ipv6_triangle_result(), Ipv6Triangle::Untested);
 }
 
 #[test]
@@ -528,7 +596,7 @@ pub fn losing_the_ipv6_mapping_forgets_the_run() {
         Ipv6TriangleResponse::Ignore
     );
     assert_eq!(
-        eng.on_ipv6_triangle_test3(Some(v6_corner())),
+        eng.on_ipv6_triangle_test3(Some(v6_corner()), Some(&tag)),
         Ipv6Test3::Ipv6Ignored
     );
 

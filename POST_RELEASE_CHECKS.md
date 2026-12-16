@@ -100,3 +100,16 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - there is no `could not resolve STUN server` warning;
   - `[STUN] polling servers:` lists three IPv6 addresses, and each answers.
+
+### #694 the IPv6 triangle test passes only on its own corner's test 3
+
+- **Merged in:** #694's PR; first ships in bingle_rust 0.4.4. The relays echo the tag, so roll them (TestNet, then MainNet) before an app with 0.4.4 runs the test: against an older relay every test 3 is untagged, and IPv6 can never read `Open`.
+- **Needs:** the 0.4.4 relay roll; a TestNet Debug build of the app with 0.4.4 on an iPhone, attached from Xcode after it starts; the dual-stack Wi-Fi whose router blocks unsolicited inbound IPv6 (as in the 0.4.3 device run).
+- **Steps:**
+  1. On that Wi-Fi, start the app and wait until it's connected.
+  2. Force-quit it and start it again, three times, opening the popover each time and searching the console for `IPv6 triangle`.
+  3. Search the relay's log over that time for `TriangleTest3` and `testTag`.
+- **Passes when:**
+  - every start reads IPv6 Direct out only (firewall), never Direct (open);
+  - each start's console ends its test with `no TriangleTest3 for … by the deadline; Failed`, or ignores a test 3 with `which this node has sent to` or `matches no IPv6 test waiting`;
+  - the relay's `TriangleTest2` and `TriangleTest3` carry a `testTag`.

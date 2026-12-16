@@ -65,6 +65,7 @@ pub fn triangle_test3_notifies_listening_true() {
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
     let msg = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
         app: None,
+        test_tag: None,
     }));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
         router.route(&handler, &msg, "FROMID", &unknown_endpoint());

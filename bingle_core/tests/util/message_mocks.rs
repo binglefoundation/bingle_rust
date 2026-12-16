@@ -97,6 +97,7 @@ pub fn all_message_samples() -> Vec<(&'static str, Message)> {
                 app: None,
                 checking_id: "checker1".to_string(),
                 checking_endpoint: sample_inet_addr(),
+                test_tag: Some("tag-1".to_string()),
             })),
         ),
         // Relay::TriangleTest3
@@ -104,6 +105,7 @@ pub fn all_message_samples() -> Vec<(&'static str, Message)> {
             "Relay::TriangleTest3",
             Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
                 app: None,
+                test_tag: Some("tag-1".to_string()),
             })),
         ),
         // Relay::TriangleTest1Response
