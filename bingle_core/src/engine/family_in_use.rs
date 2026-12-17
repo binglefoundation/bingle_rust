@@ -5,6 +5,10 @@
 //! relay (a Listen or a keep-alive), not from the STUN state: after IPv4 is lost, STUN can hold
 //! IPv4 for minutes while every send to the relay fails (#624). A family the node publishes as
 //! open (IPv4 `FullCone`, IPv6 `Open`) counts too, as peers reach it there directly.
+//!
+//! The same exchanges keep the IPv4 type honest (#706, #707): one that succeeds over IPv4 shows
+//! IPv4 is connected, and one that fails for lack of any route shows it isn't. Any change to what
+//! the app was last told is reported while listening.
 
 use super::{Engine, NatType, NatTypeV6};
 use crate::api::bingle_api::ListeningReport;
@@ -72,9 +76,13 @@ pub(crate) struct FamilyInUseState {
     // The family of the last successful exchange with the home relay; None after a failed one,
     // or once the registration is dropped.
     relay_exchange: Mutex<Option<AddrFamily>>,
-    // The (family in use, IPv4 through NAT64) last reported to the app.
-    last_reported: Mutex<Option<(IpFamilyInUse, bool)>>,
+    // What was last reported to the app.
+    last_reported: Mutex<Option<Reported>>,
 }
+
+/// The parts of a listening report that can change while listening: the family in use, whether
+/// IPv4 goes through NAT64, and the IPv4 and IPv6 types.
+type Reported = (IpFamilyInUse, bool, NatType, NatTypeV6);
 
 impl Engine {
     /// The families this node can be reached over now (issue #601).
@@ -105,7 +113,7 @@ impl Engine {
             return;
         };
         if self.nat64.note_local_ipv4(source.local_ipv4()) {
-            self.report_family_change();
+            self.report_listening_change();
             self.maybe_schedule_rerank();
         }
     }
@@ -119,9 +127,11 @@ impl Engine {
     }
 
     /// Note the outcome of an exchange with the home relay over `family`. A success makes it the
-    /// family in use; a failure clears it. When the family in use changes while listening, the app
-    /// is told again. Each exchange also checks the family ranking, which notices IPv4 starting
-    /// or stopping going through NAT64 (issue #601).
+    /// family in use; a failure clears it. A success over IPv4 also shows IPv4 is connected, so an
+    /// IPv4 type of `NoConnection` or `Unknown`, left from while IPv4 was down, becomes
+    /// `Restricted`, as a registration through a relay over IPv4 reports (issue #707). When the
+    /// report changes while listening, the app is told again. Each exchange also checks the family
+    /// ranking, which notices IPv4 starting or stopping going through NAT64 (issue #601).
     pub fn note_relay_exchange(&self, family: AddrFamily, ok: bool) {
         if let Ok(mut g) = self.family_in_use_state.relay_exchange.lock() {
             if ok {
@@ -130,8 +140,36 @@ impl Engine {
                 *g = None;
             }
         }
-        self.report_family_change();
+        if ok
+            && family == AddrFamily::V4
+            && matches!(self.nat_type(), NatType::NoConnection | NatType::Unknown)
+        {
+            tracing::info!(
+                "[Engine] the home relay answered over IPv4; IPv4 type {:?} -> Restricted",
+                self.nat_type()
+            );
+            self.set_nat_type(NatType::Restricted);
+        }
+        self.report_listening_change();
         self.maybe_schedule_rerank();
+    }
+
+    /// Note that an exchange with the home relay over `family` failed because this device has no
+    /// route to that family at all (issue #706), as when every network is gone. IPv4 then has no
+    /// connection, unless IPv4 goes through NAT64, which carries it over IPv6; that is reported at
+    /// once, rather than after the next STUN round. Call it before `note_relay_exchange` for the
+    /// same failure, which reports it. IPv6 is left to its own classification.
+    pub fn note_relay_no_route(&self, family: AddrFamily) {
+        if family != AddrFamily::V4 || self.nat64().ipv4_through_nat64() {
+            return;
+        }
+        if self.nat_type() != NatType::NoConnection {
+            tracing::info!(
+                "[Engine] no route to the home relay over IPv4; IPv4 type {:?} -> NoConnection",
+                self.nat_type()
+            );
+            self.set_nat_type(NatType::NoConnection);
+        }
     }
 
     /// Forget the relay registration's family: it was dropped (a reset, or a move to the other
@@ -158,7 +196,12 @@ impl Engine {
         );
         let ipv4_via_nat64 = listening && self.ipv4_via_nat64();
         if let Ok(mut g) = self.family_in_use_state.last_reported.lock() {
-            *g = Some((ip_family_in_use, ipv4_via_nat64));
+            *g = Some((
+                ip_family_in_use,
+                ipv4_via_nat64,
+                nat_type,
+                self.nat_type_v6(),
+            ));
         }
         ListeningReport {
             listening,
@@ -169,14 +212,19 @@ impl Engine {
         }
     }
 
-    /// Tell the app again when the family in use, or whether IPv4 goes through NAT64, changed
-    /// while it is listening.
-    fn report_family_change(&self) {
+    /// Tell the app again when anything it was last told changed while it is listening: the
+    /// family in use, whether IPv4 goes through NAT64, or either family's type (issue #707).
+    fn report_listening_change(&self) {
         let listening = self.listening.load(std::sync::atomic::Ordering::SeqCst);
         if !listening {
             return;
         }
-        let now = (self.ip_family_in_use(), self.ipv4_via_nat64());
+        let now: Reported = (
+            self.ip_family_in_use(),
+            self.ipv4_via_nat64(),
+            self.nat_type(),
+            self.nat_type_v6(),
+        );
         let changed = self
             .family_in_use_state
             .last_reported
@@ -185,9 +233,11 @@ impl Engine {
             .unwrap_or(true);
         if changed {
             tracing::info!(
-                "[Engine] family in use -> {} (IPv4 via NAT64: {})",
+                "[Engine] family in use -> {} (IPv4 via NAT64: {}; IPv4 {:?}, IPv6 {:?})",
                 now.0.as_str(),
-                now.1
+                now.1,
+                now.2,
+                now.3
             );
             self.notify_listening(true);
         }

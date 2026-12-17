@@ -161,11 +161,17 @@ impl RelayKeepAliveSender {
                 };
                 let msg = Message::Relay(RelayMessage::KeepAlive(RelayKeepAlive { app: None }));
                 let nsk = NetworkEndpoint::new_direct(relay_addr);
+                let started = Instant::now();
                 let sent = api.send_message_to_network(&nsk, &relay_id, to_json_value(&msg), None);
-                // The family in use follows each exchange with the home relay (issue #601).
+                // The family in use follows each exchange with the home relay (issue #601), and a
+                // send that failed for lack of any route says that family has no connection (#706).
                 let ok = sent.is_ok();
+                let family = crate::stun::AddrFamily::of(&relay_addr);
                 api.with_engine(&mut |e| {
-                    e.note_relay_exchange(crate::stun::AddrFamily::of(&relay_addr), ok)
+                    if !ok && e.nat64().no_route_to_since(relay_addr, started) {
+                        e.note_relay_no_route(family);
+                    }
+                    e.note_relay_exchange(family, ok)
                 });
                 match sent {
                     Ok(_) => {

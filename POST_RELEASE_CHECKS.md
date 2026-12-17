@@ -146,3 +146,29 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 - **Passes when:**
   - relay-prod-1's deploy ends `[deploy] Service '…' is running <the pushed image> (1/1 tasks).`, not `is not running the pushed image in a steady state`;
   - the roll goes on to relay-prod-2 and the gateway, and ends `rolled 2 mainnet relay(s) and … onto …`.
+
+### #707 IPv4 coming back is reported, and the node registers over IPv4 again
+
+- **Merged in:** #706 and #707's PR; first ships in bingle_rust 0.4.5 (`react-native-bingle-jsi` 0.4.5). Seen on 0.4.4 in the bingle_ux_device post-release run: after IPv4 came back, the popover's IPv4 row read "No connection" while traffic went over IPv4, and nothing re-registered until the app came to the foreground.
+- **Needs:** a TestNet Debug build of the app (generic flavour) with 0.4.5, run from Xcode or with Metro, on an iPhone; a dual-stack Wi-Fi network; `bingle_cli chat` on the Mac or a second device.
+- **Steps:**
+  1. On the dual-stack Wi-Fi, start the app and wait until the indicator shows the shield with a "6".
+  2. In the iPhone's Wi-Fi settings, set IPv4 to a manual address with no router, and save. Return to the app and wait about a minute.
+  3. Set IPv4 back to automatic. Return to the app and leave it in the foreground for about a minute. Don't background it again.
+  4. Open the popover, then send a message each way.
+- **Passes when:**
+  - after step 2, the popover's IPv4 row reads "No connection" and the indicator stays the shield with a "6";
+  - within about a minute of step 3, the log has `IPv4 back; re-registering over IPv4 with home relay`, then `the home relay answered over IPv4; IPv4 type NoConnection -> Restricted`, and the popover's IPv4 row reads a NAT type (for example "Restricted cone"), never "No connection";
+  - the indicator is never the red "No connection" while messages go through, and both messages arrive.
+
+### #706 losing every network is reported within a keep-alive
+
+- **Merged in:** #706 and #707's PR; first ships in bingle_rust 0.4.5 (`react-native-bingle-jsi` 0.4.5). On 0.4.4 the indicator kept the orange "Relayed connections" shield for about 100 s after Wi-Fi was turned off.
+- **Needs:** the same build; an iPhone with no cellular data (or mobile data off), on a Wi-Fi network that is registered over IPv4 (an IPv4-only network shows it most simply).
+- **Steps:**
+  1. Start the app on the Wi-Fi and wait until the indicator shows it is connected.
+  2. Turn Wi-Fi off from Control Center, and keep the app in the foreground.
+  3. After about 30 s, turn Wi-Fi back on.
+- **Passes when:**
+  - within about 20 s of step 2 (one keep-alive interval), the indicator turns the red "No connection", and the log has `no route to the home relay over IPv4; IPv4 type … -> NoConnection`;
+  - after step 3, the indicator returns to its connected state, and the log has `the home relay answered over IPv4; IPv4 type NoConnection -> Restricted`.
