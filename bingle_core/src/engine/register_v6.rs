@@ -445,10 +445,16 @@ impl Engine {
     }
 
     /// IPv4 STUN answered while relays are reached over IPv6: put the relay family back to IPv4
-    /// and drop the IPv6 registration, so the IPv4 path registers as usual. A no-op over IPv4.
-    pub(crate) fn return_relays_to_ipv4(&self, reason: &str) {
+    /// and drop the IPv6 registration, so the IPv4 path registers again. A no-op over IPv4.
+    /// Returns whether the relays moved back.
+    ///
+    /// The raw state is left at `TrianglePing` from the first IPv4 registration, and the IPv4 path
+    /// takes that as a triangle test still running and doesn't re-drive it, so nothing registered
+    /// until the app next came to the foreground (issue #707). It goes back to `StunIdentify`, so
+    /// the triangle test runs again when there is no remembered relay to re-register with.
+    pub(crate) fn return_relays_to_ipv4(&self, reason: &str) -> bool {
         if self.relay_family() != AddrFamily::V6 {
-            return;
+            return false;
         }
         tracing::info!(
             "[Engine] {}; reaching relays over IPv4 again and re-registering",
@@ -457,6 +463,10 @@ impl Engine {
         self.stop_relay_keep_alive();
         self.registered.store(false, Ordering::SeqCst);
         self.set_relay_family(AddrFamily::V4);
+        if self.state_field() == EngineState::TrianglePing {
+            self.set_state_field(EngineState::StunIdentify);
+        }
+        true
     }
 
     /// Build and keep a relay finder when there is none. The IPv4 path builds one in

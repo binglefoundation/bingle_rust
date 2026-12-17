@@ -2830,9 +2830,8 @@ impl Engine {
         }
 
         // IPv4 answers: if registration went over IPv6 meanwhile, go back to IPv4 (issue #551).
-        if public_addr.is_some() {
-            self.return_relays_to_ipv4("IPv4 STUN answered");
-        }
+        let returned_to_ipv4 =
+            public_addr.is_some() && self.return_relays_to_ipv4("IPv4 STUN answered");
 
         // A Consistent result means the NAT is no longer symmetric (a network change): forget
         // Symmetric so the triangle test classifies it afresh (issue #600).
@@ -2892,6 +2891,40 @@ impl Engine {
                     relay.id()
                 );
                 if self.reregister_or_switch(relay) {
+                    return;
+                }
+            }
+        }
+
+        // IPv4 came back while registered over IPv6: register over IPv4 with the same home relay
+        // at once, as on an endpoint change, rather than waiting for the app to come to the
+        // foreground (issue #707). The registration stays in the IPv4 family
+        // `return_relays_to_ipv4` chose, and stores the IPv4 type it reports in place of the
+        // `NoConnection` left from while IPv4 was down. The family ranking (issue #601) then moves
+        // it to IPv6 if IPv6 ranks better. Without a remembered relay that has an IPv4 address,
+        // the triangle test below registers as on a first start.
+        if returned_to_ipv4 && !addr_changed {
+            // A relay remembered from a registration over IPv6 can carry its IPv6 address in
+            // place of the IPv4 one, so it is used only with a real IPv4 address.
+            let remembered = self
+                .last_registered_relay
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .filter(|r| {
+                    r.address_for(crate::stun::AddrFamily::V4)
+                        .is_some_and(|a| a.is_ipv4())
+                });
+            if let Some(relay) = remembered {
+                tracing::info!(
+                    "[Engine] IPv4 back; re-registering over IPv4 with home relay (id={})",
+                    relay.id()
+                );
+                // An IPv4 STUN server answered, so IPv4 peers can be reached: without this, the
+                // registration could still go to the relay's IPv6 address (issue #659) when no
+                // other IPv4 send has gone out since the loss.
+                self.nat64().note_ipv4_reached();
+                if self.register_with_relay_in_family(Some(relay)) {
                     return;
                 }
             }
@@ -3121,7 +3154,8 @@ impl Engine {
     /// `relay_info_override` as in `register_with_relay`.
     fn stun_inconsistent_register(&self, relay_info_override: Option<RelayInfo>) {
         // IPv4 answered: if registration went over IPv6 meanwhile, go back to IPv4 (issue #551).
-        self.return_relays_to_ipv4("IPv4 STUN answered (inconsistent)");
+        // It registers below, which reports the type it finds.
+        let _ = self.return_relays_to_ipv4("IPv4 STUN answered (inconsistent)");
         // STUN servers saw a different mapped port each: a symmetric NAT, which can only be
         // reached through a relay. Report it as such, not as Restricted (issue #600).
         tracing::info!(
@@ -3259,6 +3293,11 @@ impl Engine {
                 }
                 crate::stun::AddrFamily::V4 => NatType::Restricted,
             };
+            // Store a type that was missing, so later reports and `getNatType` agree with this
+            // one (#707). A known type is kept: it came from STUN or the triangle test.
+            if matches!(self.nat_type(), NatType::NoConnection | NatType::Unknown) {
+                self.set_nat_type(nat);
+            }
             api.notify_listening(true, nat);
             // Remember the relay so we can re-register with it directly if our public endpoint
             // later changes (NAT port remap) without repeating relay discovery.

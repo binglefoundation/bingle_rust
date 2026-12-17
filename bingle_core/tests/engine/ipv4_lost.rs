@@ -233,8 +233,12 @@ pub fn ipv4_returning_puts_relays_back_on_ipv4() {
     eng.test_note_stun_v4_state(StunState::Consistent);
     eng.test_stun_consistent_process_with_addr(v4(40001));
 
-    // The IPv6 registration is dropped; the IPv4 path re-identifies and registers from here.
+    // The IPv6 registration is dropped, and the node registers with its home relay over IPv4
+    // again at once, without waiting for the app to come to the foreground (issue #707).
     assert_eq!(eng.relay_family(), AddrFamily::V4);
-    assert_eq!(eng.relay_keep_alive_target_for_tests(), None);
+    assert_eq!(
+        eng.relay_keep_alive_target_for_tests(),
+        Some((RELAY_B.to_string(), v4(7208)))
+    );
     eng.stop();
 }
