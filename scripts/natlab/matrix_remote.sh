@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# scripts/natlab/matrix_remote.sh
+#
+# Purpose: the half of the natlab matrix (#709) that runs on the natlab Pi. It runs bingle_cli as
+# natlab's lab client in each network configuration, and in mid-session scenarios, and checks the
+# engine's listening reports (`bingle_cli run --print-listening`). scripts/natlab_matrix.sh copies
+# it to the Pi with the binary and runs it; run that, not this.
+#
+# Usage (on the Pi): matrix_remote.sh <dir> <handle> <seconds per preset> <comma-separated names, or all>
+#   <dir> holds bingle_cli, node.json, stunservers.txt and expect.conf. The account's passphrase is
+#   in /dev/shm/natlab-bingle/phrase.master, which this script deletes when it ends.
+#
+# Prints one `RESULT <name> PASS|FAIL|SKIP <detail>` line per preset and scenario, and leaves each
+# run's log in <dir>/logs. Exits non-zero if anything failed. The lab's mode is restored at the end.
+
+set -Eeuo pipefail
+
+DIR=$1
+HANDLE=$2
+SECS=$3
+ONLY=$4
+SHM=/dev/shm/natlab-bingle
+LOGS=$DIR/logs
+EXPECT=$DIR/expect.conf
+PRESETS=(dual v4only v6only nat64 symmetric)
+SCENARIOS=(v4-lost-and-back network-gone v6-lost)
+# A STUN round is about a minute; the waits below allow one round plus a margin.
+CLASSIFY_SECS=180
+CHANGE_SECS=150
+CLASSIFIED='nat_type=(Restricted|FullCone|Symmetric)'
+
+FAILS=0
+CLI_LOG=""
+SAVED_MODE=()
+
+natlab() { sudo -n /usr/local/sbin/natlab "$@"; }
+
+result() {
+  local name=$1 verdict=$2 detail=$3
+  echo "RESULT $name $verdict $detail"
+  [[ $verdict == FAIL ]] && FAILS=$((FAILS + 1))
+  return 0
+}
+
+wanted() {
+  [[ $ONLY == all ]] && return 0
+  [[ ,$ONLY, == *,"$1",* ]]
+}
+
+save_mode() {
+  local line
+  line=$(natlab status | grep '^Mode:')
+  SAVED_MODE=(--ipv4 "$(sed -E 's/.*ipv4=([a-z]+).*/\1/' <<<"$line")" --ipv6 "$(sed -E 's/.*ipv6=([a-z]+).*/\1/' <<<"$line")" --nat64 "$(sed -E 's/.*nat64=([a-z]+).*/\1/' <<<"$line")")
+}
+
+cleanup() {
+  stop_cli
+  rm -rf "$SHM"
+  natlab client down >/dev/null 2>&1 || true
+  if [[ ${#SAVED_MODE[@]} -gt 0 ]]; then
+    natlab mode "${SAVED_MODE[@]}" >/dev/null 2>&1 || echo "warning: could not restore the lab's mode" >&2
+  fi
+}
+
+# Starts bingle_cli in the lab, logging to <dir>/logs/<name>.log. Each run reads its own copy of
+# the passphrase, which bingle_cli deletes once read; the phrase is never on a command line.
+start_cli() {
+  local name=$1
+  CLI_LOG=$LOGS/$name.log
+  install -m 0600 "$SHM/phrase.master" "$SHM/phrase.$name"
+  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --stun-servers-file "$DIR/stunservers.txt" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info >"$CLI_LOG" 2>&1 &
+}
+
+stop_cli() {
+  pkill -TERM -u "$(id -un)" -f "^$DIR/bingle_cli run" 2>/dev/null || return 0
+  local i
+  for ((i = 0; i < 30; i++)); do
+    pgrep -u "$(id -un)" -f "^$DIR/bingle_cli run" >/dev/null || break
+    sleep 1
+  done
+  pkill -KILL -u "$(id -un)" -f "^$DIR/bingle_cli run" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+
+reports() { grep '^LISTENING ' "$CLI_LOG" 2>/dev/null || true; }
+report_count() { reports | wc -l | tr -d ' '; }
+last_report() { reports | tail -n 1; }
+# The reports after the first <skip>.
+reports_after() { reports | tail -n +"$(($1 + 1))"; }
+
+# wait_report <regex> <timeout s> [<reports to skip>]: waits for a report after the first <skip>
+# that matches; prints the seconds taken, or fails.
+wait_report() {
+  local regex=$1 timeout=$2 skip=${3:-0} start=$SECONDS
+  while ((SECONDS - start < timeout)); do
+    if grep -Eq "$regex" <<<"$(reports_after "$skip")"; then
+      echo $((SECONDS - start))
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+field() { sed -nE "s/.* $1=([^ ]+).*/\1/p" <<<"$2"; }
+
+# The expectation for a preset: the expect.conf line's values, `*` for any, `a|b` for either.
+check_expect() {
+  local preset=$1 report=$2 want got key i
+  local keys=(nat_type nat_type_v6 ip_family_in_use ipv4_via_nat64)
+  local line
+  line=$(grep -E "^${preset}[[:space:]]" "$EXPECT" || true)
+  [[ -n $line ]] || { echo "no expectation for $preset in expect.conf"; return 1; }
+  read -r -a want <<<"$line"
+  local bad=""
+  for i in "${!keys[@]}"; do
+    key=${keys[$i]}
+    got=$(field "$key" "$report")
+    [[ ${want[$((i + 1))]:-*} == "*" ]] && continue
+    if [[ ! "|${want[$((i + 1))]}|" == *"|$got|"* ]]; then
+      bad+=" $key=$got (expected ${want[$((i + 1))]})"
+    fi
+  done
+  [[ -z $bad ]] || { echo "${bad# }"; return 1; }
+}
+
+join_lab() {
+  natlab preset "$1" >/dev/null
+  natlab client rejoin >/dev/null
+}
+
+run_preset() {
+  local preset=$1 detail last
+  join_lab "$preset"
+  start_cli "$preset"
+  sleep "$SECS"
+  # Before stopping: shutdown adds a final listening=false report.
+  last=$(last_report)
+  stop_cli
+  if [[ -z $last ]]; then
+    result "$preset" FAIL "no listening report in ${SECS} s"
+  elif detail=$(check_expect "$preset" "$last"); then
+    result "$preset" PASS "${last#LISTENING }"
+  else
+    result "$preset" FAIL "$detail; last: ${last#LISTENING }"
+  fi
+}
+
+# #707: IPv4 lost and back while listening; the final report must classify IPv4 again.
+scenario_v4_lost_and_back() {
+  local name=v4-lost-and-back t mark lost
+  join_lab dual
+  start_cli "$name"
+  if ! t=$(wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS"); then
+    stop_cli
+    result "$name" FAIL "IPv4 never classified before the change"
+    return
+  fi
+  mark=$(report_count)
+  natlab mode --ipv4 blocked >/dev/null
+  lost=$(wait_report 'nat_type=NoConnection' "$CHANGE_SECS" "$mark" || echo never)
+  mark=$(report_count)
+  natlab mode --ipv4 home >/dev/null
+  if t=$(wait_report "$CLASSIFIED" "$CHANGE_SECS" "$mark"); then
+    result "$name" PASS "loss reported after ${lost} s; IPv4 classified again ${t} s after it came back"
+  else
+    result "$name" FAIL "IPv4 still not classified ${CHANGE_SECS} s after it came back (loss reported after ${lost} s); last: $(last_report)"
+  fi
+  stop_cli
+}
+
+# #706: every network gone (the client's link down); the loss must be reported promptly.
+scenario_network_gone() {
+  local name=network-gone t mark
+  join_lab dual
+  start_cli "$name"
+  if ! wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS" >/dev/null; then
+    stop_cli
+    result "$name" FAIL "IPv4 never classified before the change"
+    return
+  fi
+  mark=$(report_count)
+  natlab client exec -- ip link set dev natlab-t1 down
+  if t=$(wait_report 'ip_family_in_use=None' 60 "$mark"); then
+    result "$name" PASS "no connection reported ${t} s after the link went down"
+  else
+    result "$name" FAIL "no connection not reported within 60 s of the link going down; last: $(last_report)"
+  fi
+  natlab client rejoin >/dev/null
+  stop_cli
+}
+
+# #689: IPv6 lost while registered over it; the client must move to IPv4 without a reset.
+scenario_v6_lost() {
+  local name=v6-lost t mark
+  join_lab dual
+  start_cli "$name"
+  if ! wait_report 'listening=true .*ip_family_in_use=(V6|Both)' "$CLASSIFY_SECS" >/dev/null; then
+    stop_cli
+    result "$name" SKIP "never registered over IPv6 here; last: $(last_report)"
+    return
+  fi
+  mark=$(report_count)
+  natlab mode --ipv6 blocked >/dev/null
+  if t=$(wait_report 'listening=true .*ip_family_in_use=V4' "$CHANGE_SECS" "$mark"); then
+    if grep -q 'listening=false' <<<"$(reports_after "$mark")"; then
+      result "$name" FAIL "moved to IPv4 after ${t} s, but stopped listening on the way (a reset)"
+    else
+      result "$name" PASS "moved to IPv4 ${t} s after IPv6 was blocked, without stopping"
+    fi
+  else
+    result "$name" FAIL "not on IPv4 ${CHANGE_SECS} s after IPv6 was blocked; last: $(last_report)"
+  fi
+  natlab mode --ipv6 open >/dev/null
+  stop_cli
+}
+
+main() {
+  [[ -r $SHM/phrase.master ]] || { echo "no passphrase in $SHM" >&2; exit 2; }
+  rm -rf "$LOGS"
+  mkdir -p "$LOGS"
+  save_mode
+  trap cleanup EXIT
+  natlab client up >/dev/null
+  local p s
+  for p in "${PRESETS[@]}"; do
+    wanted "$p" && run_preset "$p"
+  done
+  for s in "${SCENARIOS[@]}"; do
+    if wanted "$s"; then
+      "scenario_${s//-/_}"
+    fi
+  done
+  echo "MATRIX done, $FAILS failed"
+  [[ $FAILS -eq 0 ]]
+}
+
+main

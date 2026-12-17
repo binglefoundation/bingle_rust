@@ -235,7 +235,7 @@ fn print_usage_and_exit(code: i32) -> ! {
         "  Note: chat and checkrelays default to WARN-level logs so their output isn't buried under engine tracing; use --info or --debug to see more (or --log-level error for just the result).\n",
         "  Note: wherever a command takes --passphrase <text>, the phrase can instead come from --passphrase-file <path> (add --remove-passphrase-file to delete the file once read) or the BINGLE_PASSPHRASE environment variable; --passphrase takes precedence, then the file. Prefer the file for services: arguments are visible to other processes.\n",
         "  Note: HTTP client detail (h2, hyper, hyper_util, reqwest) is capped at WARN at every level; set RUST_LOG (which overrides the level flags) to see it.\n",
-        "  bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--reject-legacy-advert-dates] [--no-ipv6-triangle-test] [--no-best-ip-family] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--sentinel-file <path>] [--echo] [--auto-migrate] [--log-mode <Plain|ANSI|AWS|JS>]\n",
+        "  bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--reject-legacy-advert-dates] [--no-ipv6-triangle-test] [--no-best-ip-family] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--sentinel-file <path>] [--print-listening] [--echo] [--auto-migrate] [--log-mode <Plain|ANSI|AWS|JS>]\n",
         "  bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] [--to <handle> | --to-id <id>] [--state_file <file>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--stun-servers <list>] [--stun-servers-file <file>] [--no-retries] [--store-forward <both|send|receive|none>] [--poll-interval <secs>] [--notify <url>] [--auto-migrate] [--plain] [--info|--debug]\n",
         "  bingle_cli logclient --state_file <file> [--maildir <dir> --from <address>] [--handle <handle>] [--passphrase <text>] [--node-file <file>] [--app-id <id>] [--asset-id <id>] [--stun-servers <list>] [--stun-servers-file <file>] [--store-forward <receive|none>] [--poll-interval <secs>] [--auto-migrate]  (receive messages into a Maildir as emails, or as JSON lines on stdout; logs on stderr)\n",
         "  bingle_cli register --handle <handle> --passphrase <text> --app-id <id> --asset-id <id> --price-units <n> [--node-file <file>] [--stun-servers <list>] [--stun-servers-file <file>] [--log-mode <Plain|ANSI|AWS|JS>]\n",
@@ -280,14 +280,16 @@ fn cmd_run(mut args: Vec<String>) {
     // Support subcommand help
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Usage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--echo] [--auto-migrate]"
+            "Usage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--print-listening] [--echo] [--auto-migrate]"
         );
         std::process::exit(0);
     }
 
-    // Extract and remove optional --sentinel-file <path> and --echo from args before StartOptions parsing
+    // Extract and remove optional --sentinel-file <path>, --echo and --print-listening from args
+    // before StartOptions parsing
     let mut sentinel_file: Option<String> = None;
     let mut echo_mode = false;
+    let mut print_listening = false;
     let mut i = 0usize;
     while i < args.len() {
         if args[i] == "--sentinel-file" {
@@ -307,6 +309,11 @@ fn cmd_run(mut args: Vec<String>) {
             args.remove(i);
             continue;
         }
+        if args[i] == "--print-listening" {
+            print_listening = true;
+            args.remove(i);
+            continue;
+        }
         i += 1;
     }
 
@@ -319,7 +326,7 @@ fn cmd_run(mut args: Vec<String>) {
         Ok(o) => o,
         Err(e) => {
             warn!(
-                "Error: {}\nUsage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--auto-migrate]",
+                "Error: {}\nUsage: bingle_cli run [--handle <handle>|<handle>] [--passphrase <text>] [--relay] [--static-ip <ip:port>] [--static-ip6 <ipv6-addr>] [--ip-family <auto|v4|v6>] [--stun-servers <list>] [--stun-servers-file <file>] [--node-file <file>] [--sentinel-file <path>] [--print-listening] [--auto-migrate]",
                 e
             );
             std::process::exit(2);
@@ -533,17 +540,30 @@ fn cmd_run(mut args: Vec<String>) {
             });
             api_mut.set_on_connect(Some(on_connect));
 
-            // Optional: install OnListening handler to manage a sentinel file
-            if let Some(path) = sentinel_file.clone() {
-                let p = path.clone();
+            // Optional: install an OnListening handler that manages a sentinel file and/or prints
+            // each report as a line on stdout (--print-listening, #709)
+            if sentinel_file.is_some() || print_listening {
+                let sentinel = sentinel_file.clone();
                 let on_listening: Arc<OnListeningHandler> = Arc::new(
                     move |report: &bingle_core::api::bingle_api::ListeningReport| {
+                        if print_listening {
+                            let mut out = std::io::stdout().lock();
+                            let _ = writeln!(
+                                out,
+                                "{}",
+                                bingle_cli::listening_report::listening_report_line(report)
+                            );
+                            let _ = out.flush();
+                        }
+                        let Some(p) = sentinel.as_ref() else {
+                            return;
+                        };
                         if report.listening {
                             match fs::OpenOptions::new()
                                 .create(true)
                                 .write(true)
                                 .truncate(true)
-                                .open(&p)
+                                .open(p)
                             {
                                 Ok(mut f) => {
                                     let _ = writeln!(f, "listening");
@@ -554,7 +574,7 @@ fn cmd_run(mut args: Vec<String>) {
                                 }
                             }
                         } else {
-                            match fs::remove_file(&p) {
+                            match fs::remove_file(p) {
                                 Ok(()) => tracing::info!("Removed sentinel file: {}", p),
                                 Err(e) => {
                                     tracing::warn!("Failed to remove sentinel file '{}': {}", p, e)

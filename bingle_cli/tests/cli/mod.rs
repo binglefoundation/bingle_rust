@@ -27,6 +27,8 @@ pub mod container_start;
 pub mod echo_mode;
 #[path = "gateway_start.rs"]
 pub mod gateway_start;
+#[path = "listening_report.rs"]
+pub mod listening_report;
 #[path = "logclient.rs"]
 pub mod logclient;
 #[path = "logging.rs"]

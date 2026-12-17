@@ -631,6 +631,31 @@ Use a registered TestNet account that nothing else is running as: the run moves 
 
 **In your own AWS account:** with credentials for your account and `BINGLE_NETWORK=testnet` (no inventory file needed), run `aws/test_peer.sh image` first. It builds the arm64 `bingle-relay` image of your checkout and pushes it to your account's ECR as `<version>-<commit>`; it needs Docker. Then run steps 1 to 5. `--relay-logs` finds relay logs only in your account, under `/bingle/relay/`, so without relays of your own it prints none; the client's lines and the verdict are still complete.
 
+### The network configuration matrix (`scripts/natlab_matrix.sh`, #709)
+
+`scripts/natlab_matrix.sh` runs `bingle_cli` through each network configuration that a natlab lab router offers, and through mid-session network changes, and checks what the engine reports. natlab is a Raspberry Pi Wi-Fi router whose IP configuration is a setting (maintained outside the Bingle Foundation). Its lab client is a network namespace on the Pi that gets exactly what a phone on the lab's Wi-Fi gets, so `bingle_cli` runs there with no Docker or VPN.
+
+It needs:
+- a natlab Pi with the `client` command, reachable by ssh with key login and passwordless sudo for `/usr/local/sbin/natlab`;
+- `cargo-zigbuild` on the Mac, as for `scripts/build_cli_image.sh`;
+- a registered TestNet account that nothing else is running as, and a file holding its passphrase and nothing else.
+
+It runs in this order:
+1. Builds `bingle_cli` from your checkout as a static `aarch64-unknown-linux-musl` binary, so what's tested is your branch (or pass `--binary`).
+2. Copies it to `~/natlab-bingle` on the Pi, with the TestNet node file, `stunservers.txt`, the expectations file and `scripts/natlab/matrix_remote.sh`.
+3. Passes the passphrase over ssh's standard input into `/dev/shm/natlab-bingle`. Each run reads its own copy with `--remove-passphrase-file`, and everything is deleted when the matrix ends. The phrase never appears in a command line.
+4. Runs the matrix. `bingle_cli run --print-listening` prints each listening report the engine gives the app as one line, for example `LISTENING listening=true nat_type=Restricted nat_type_v6=OpenFirewalled ip_family_in_use=V6 ipv4_via_nat64=false`.
+   - **Presets:** for each of `dual`, `v4only`, `v6only`, `nat64` and `symmetric`, it runs `bingle_cli` for `--seconds` (default 120), then compares the last report with that preset's line in the expectations file.
+   - **Scenarios:** each changes the network while `bingle_cli` runs.
+     - `v4-lost-and-back` (#707): IPv4 blocked, then restored. IPv4 must be classified again within 150 s.
+     - `network-gone` (#706): the client's link goes down. `ip_family_in_use=None` must be reported within 60 s.
+     - `v6-lost` (#689): IPv6 blocked while registered over it. The client must move to IPv4 without stopping. This is skipped if the client never registered over IPv6.
+5. Prints a `RESULT <name> PASS|FAIL|SKIP <detail>` line for each, copies the logs to `tmp/natlab_matrix/<time>/`, and exits non-zero on any failure. The lab's mode is restored at the end.
+
+The expectations depend on the lab's uplink. `scripts/natlab/expect_starlink.conf` is for Starlink: IPv4 behind carrier-grade NAT, and an IPv6 firewall that blocks unsolicited inbound, so IPv6 is `OpenFirewalled` at best. For another uplink, copy it and pass `--expect`.
+
+`scripts/natlab_matrix.sh --host <user@pi> --handle <handle> --passphrase-file <file>` runs everything, in about 20 minutes. Add `--only v4-lost-and-back,network-gone` for a subset.
+
 ### Monitoring
 
 Logs are available in CloudWatch Logs under the group `/bingle/relay`. A dashboard named `<stack-name>-Dashboard` is also created in CloudWatch.
