@@ -60,6 +60,14 @@ react {
 def enableProguardInReleaseBuilds = false
 
 /**
+ * The minified e2e build (`-PbingleE2eRelease`, from run_e2e_android.sh --release; #687): a release
+ * build with R8 on, so the e2e can check that the library's consumer rules keep the classes it
+ * calls through JNI. It stays debuggable, because the e2e writes the node file into the app's files
+ * with `run-as`; R8 still shrinks and obfuscates a debuggable release build.
+ */
+def bingleE2eRelease = project.hasProperty('bingleE2eRelease')
+
+/**
  * The preferred build flavor of JavaScriptCore (JSC)
  *
  * For example, to use the international variant, you can use:
@@ -105,8 +113,24 @@ android {
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
             signingConfig signingConfigs.debug
-            minifyEnabled enableProguardInReleaseBuilds
+            minifyEnabled enableProguardInReleaseBuilds || bingleE2eRelease
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
+            if (bingleE2eRelease) {
+                debuggable true
+                // Detox's own rules, so R8 keeps what its instrumentation drives in the app.
+                proguardFile "${rootProject.projectDir}/../node_modules/detox/android/detox/proguard-rules-app.pro"
+                // Kotlin and AndroidX, which the test APK shares with the app.
+                proguardFile 'src/e2eRelease/proguard-e2e.pro'
+            }
+        }
+    }
+    if (bingleE2eRelease) {
+        // Cleartext to localhost only, for Detox's WebSocket (src/e2eRelease/AndroidManifest.xml).
+        sourceSets {
+            release {
+                manifest.srcFile 'src/e2eRelease/AndroidManifest.xml'
+                res.srcDirs += 'src/e2eRelease/res'
+            }
         }
     }
 }

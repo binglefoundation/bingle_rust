@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The minified e2e build only (-PbingleE2eRelease, #687). Detox's instrumentation talks to its
+     server on the host over ws://localhost, which a release build's cleartext policy blocks. Allow
+     cleartext to localhost alone, and keep the release policy for every other host, so the e2e
+     sees what a release app sees (#701). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/e2e_network_security_config" />
+</manifest>

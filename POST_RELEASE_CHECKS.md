@@ -28,6 +28,7 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   1. Run the app on TestNet: `npm run run:android -- --testnet`, then import or create an account.
   2. Build a minified release: set `enableProguardInReleaseBuilds = true` in `android/app/build.gradle` (locally, not committed), then `cd android && ./gradlew installRelease`, and open the app. Until #701 is fixed, release builds fail HTTPS for a separate reason, so run this step once a release with #701's fix is available, or with `android:usesCleartextTraffic="true"` hard-coded in the app's manifest (locally).
 - **Passes when:** both builds read the account's balance from TestNet with no blockchain connection error, and `adb logcat` shows no `ClassNotFoundException` for `org.rustls.platformverifier`.
+- **Already covered before release:** the e2e-android lane's `tls_https` suite checks, on every staging push, that the verifier's classes are in the app and that it verifies certificates. `bingle_jsi/example/scripts/run_e2e_android.sh --release` checks that the classes survive a minified build and still verify certificates (`CI-E2E.md`); its TestNet case is expected to fail until #701 is fixed. What's left here is the published package in bingle_ux_rn's own build.
 
 ### #672 the MainNet email gateway runs in the relay-prod-1 task
 

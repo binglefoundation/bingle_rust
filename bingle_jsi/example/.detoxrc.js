@@ -39,7 +39,19 @@ module.exports = {
         'cd android && ./gradlew :app:assembleDebug :app:assembleAndroidTest -DtestBuildType=debug && cd ..',
       // 8081 = Metro. 4001/8980 = algod/indexer: the Android emulator's localhost is the emulator,
       // not the host, so adb-reverse the localnet ports the app connects to (localhost:4001/8980).
-      reversePorts: [8081, 4001, 8980],
+      // 18443 = the untrusted HTTPS server in tls_https.test.ts (#687).
+      reversePorts: [8081, 4001, 8980, 18443],
+    },
+    // A minified (R8) release build, for tls_https.test.ts (#687): `run_e2e_android.sh --release`.
+    // Its JavaScript is bundled into the APK, so it needs no Metro.
+    'android.release': {
+      type: 'android.apk',
+      binaryPath: 'android/app/build/outputs/apk/release/app-release.apk',
+      testBinaryPath:
+        'android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk',
+      build:
+        'cd android && ./gradlew :app:assembleRelease :app:assembleAndroidTest -DtestBuildType=release -PbingleE2eRelease && cd ..',
+      reversePorts: [4001, 8980, 18443],
     },
   },
   devices: {
@@ -76,6 +88,10 @@ module.exports = {
     'android.emu.debug': {
       device: 'emulator',
       app: 'android.debug',
+    },
+    'android.emu.release': {
+      device: 'emulator',
+      app: 'android.release',
     },
   },
 };
