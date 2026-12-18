@@ -25,8 +25,10 @@
 #                      one they are skipped.
 #
 # It builds bingle_cli from this checkout as a static aarch64-unknown-linux-musl binary (cargo
-# zigbuild), copies it to ~/natlab-bingle on the Pi with the node file, the expectations and scripts/natlab/matrix_remote.sh, and runs that. The passphrase goes to the Pi on
-# ssh's standard input, into /dev/shm/natlab-bingle, and is deleted when the run ends; it is never
+# zigbuild), copies it to ~/natlab-bingle on the Pi with the node file, the expectations and
+# scripts/natlab/matrix_remote.sh, and runs that. bingle_cli uses its built-in STUN list, as the app
+# does, so the run also checks that list in each configuration (#695). The passphrase goes to the
+# Pi on ssh's standard input, into /dev/shm/natlab-bingle, and is deleted when the run ends; it is never
 # on a command line. Prints one RESULT line per preset and scenario, copies the logs to
 # tmp/natlab_matrix/<time>/, and exits non-zero if anything failed. Takes about 20 minutes for all,
 # and about 35 with --aws.
