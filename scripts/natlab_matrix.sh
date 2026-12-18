@@ -7,7 +7,7 @@
 # Pi that gets exactly what a phone on the lab's Wi-Fi gets, so bingle_cli needs no Docker or VPN.
 #
 # Usage:
-#   scripts/natlab_matrix.sh --host <user@pi> --handle <handle> --passphrase-file <file> [--expect <file>] [--seconds <n>] [--only <name,...>] [--binary <path>] [--node-file <file>]
+#   scripts/natlab_matrix.sh --host <user@pi> --handle <handle> --passphrase-file <file> [--expect <file>] [--seconds <n>] [--only <name,...>] [--binary <path>] [--node-file <file>] [--aws <natlab checkout>]
 #
 #   --host             the natlab Pi, for ssh (key login, with passwordless sudo for natlab)
 #   --handle           a TestNet account used only for this test (one account on two devices
@@ -15,23 +15,29 @@
 #   --expect           what each preset should give on this uplink (default scripts/natlab/expect_starlink.conf)
 #   --seconds          how long bingle_cli runs in each preset (default 120)
 #   --only             a comma-separated subset of: dual v4only v6only nat64 symmetric
+#                      aws-open aws-restricted aws-portrestricted aws-symmetric
 #                      v4-lost-and-back (#707) network-gone (#706) v6-lost (#689)
 #   --binary           an aarch64 Linux bingle_cli to use instead of building this checkout
 #   --node-file        the Algorand node file (default nodely_staging_testnet_node.json); TestNet only
+#   --aws              a natlab checkout: bring its AWS entry node up first (aws/natlab_aws.sh up, about
+#                      5 minutes, using the shell's AWS credentials) and take it down when the run ends,
+#                      however it ends. The aws-* presets run only when an entry node is attached; without
+#                      one they are skipped.
 #
 # It builds bingle_cli from this checkout as a static aarch64-unknown-linux-musl binary (cargo
 # zigbuild), copies it to ~/natlab-bingle on the Pi with the node file, stunservers.txt, the
 # expectations and scripts/natlab/matrix_remote.sh, and runs that. The passphrase goes to the Pi on
 # ssh's standard input, into /dev/shm/natlab-bingle, and is deleted when the run ends; it is never
 # on a command line. Prints one RESULT line per preset and scenario, copies the logs to
-# tmp/natlab_matrix/<time>/, and exits non-zero if anything failed. Takes about 20 minutes for all.
+# tmp/natlab_matrix/<time>/, and exits non-zero if anything failed. Takes about 20 minutes for all,
+# and about 35 with --aws.
 
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TARGET=aarch64-unknown-linux-musl
 REMOTE_DIR=natlab-bingle
-HOST="" HANDLE="" PASSPHRASE_FILE="" BINARY=""
+HOST="" HANDLE="" PASSPHRASE_FILE="" BINARY="" AWS_NATLAB=""
 EXPECT_FILE=$REPO_ROOT/scripts/natlab/expect_starlink.conf
 NODE_FILE=$REPO_ROOT/nodely_staging_testnet_node.json
 SECS=120
@@ -50,6 +56,7 @@ while [[ $# -gt 0 ]]; do
     --only) ONLY=${2:-}; shift 2 ;;
     --binary) BINARY=${2:-}; shift 2 ;;
     --node-file) NODE_FILE=${2:-}; shift 2 ;;
+    --aws) AWS_NATLAB=${2:-}; shift 2 ;;
     -h | --help) usage 0 ;;
     *) usage 1 ;;
   esac
@@ -64,8 +71,14 @@ grep -qi testnet <<<"$(basename "$NODE_FILE")" || die "the node file must be a T
 [[ $SECS =~ ^[0-9]+$ && $SECS -ge 60 ]] || die "--seconds is a whole number, at least 60 (STUN and the triangle test take about 30 s)"
 if [[ $ONLY != all ]]; then
   for name in ${ONLY//,/ }; do
-    [[ " dual v4only v6only nat64 symmetric v4-lost-and-back network-gone v6-lost " == *" $name "* ]] || die "unknown --only name: $name"
+    [[ " dual v4only v6only nat64 symmetric aws-open aws-restricted aws-portrestricted aws-symmetric v4-lost-and-back network-gone v6-lost " == *" $name "* ]] || die "unknown --only name: $name"
   done
+fi
+AWS_SCRIPT=""
+if [[ -n $AWS_NATLAB ]]; then
+  AWS_SCRIPT=$AWS_NATLAB/aws/natlab_aws.sh
+  [[ -x $AWS_SCRIPT ]] || die "--aws: no aws/natlab_aws.sh in $AWS_NATLAB"
+  aws sts get-caller-identity >/dev/null 2>&1 || die "--aws: no AWS credentials in this shell (for example, set AWS_PROFILE and run aws sso login)"
 fi
 
 ssh -o BatchMode=yes "$HOST" 'sudo -n /usr/local/sbin/natlab help 2>/dev/null | grep -q "natlab client"' || die "$HOST has no natlab with the client command, or no passwordless sudo for it"
@@ -85,10 +98,24 @@ scp -q "$REPO_ROOT/stunservers.txt" "$HOST:$REMOTE_DIR/stunservers.txt"
 scp -q "$EXPECT_FILE" "$HOST:$REMOTE_DIR/expect.conf"
 scp -q "$REPO_ROOT/scripts/natlab/matrix_remote.sh" "$HOST:$REMOTE_DIR/matrix_remote.sh"
 
+AWS_UP=0
 # shellcheck disable=SC2329 # invoked by the EXIT trap
-cleanup() { ssh -o BatchMode=yes "$HOST" 'rm -rf /dev/shm/natlab-bingle' 2>/dev/null || true; }
+cleanup() {
+  ssh -o BatchMode=yes "$HOST" 'rm -rf /dev/shm/natlab-bingle' 2>/dev/null || true
+  if [[ $AWS_UP == 1 ]]; then
+    echo "==> taking the AWS entry node down"
+    "$AWS_SCRIPT" down --host "$HOST" || echo "natlab_matrix: the AWS entry node did not come down: run $AWS_SCRIPT down --host $HOST" >&2
+  fi
+}
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 ssh -o BatchMode=yes "$HOST" 'umask 077 && mkdir -p /dev/shm/natlab-bingle && cat > /dev/shm/natlab-bingle/phrase.master' <"$PASSPHRASE_FILE"
+
+if [[ -n $AWS_SCRIPT ]]; then
+  echo "==> bringing the AWS entry node up (about 5 minutes)"
+  AWS_UP=1
+  "$AWS_SCRIPT" up --host "$HOST"
+fi
 
 echo "==> running the matrix as $HANDLE, ${SECS} s per preset, names: $ONLY"
 status=0

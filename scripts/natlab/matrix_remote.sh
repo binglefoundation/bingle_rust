@@ -23,6 +23,9 @@ SHM=/dev/shm/natlab-bingle
 LOGS=$DIR/logs
 EXPECT=$DIR/expect.conf
 PRESETS=(dual v4only v6only nat64 symmetric)
+# Through natlab's AWS entry node: a public IPv4 address behind a chosen NAT type and a public IPv6
+# address no home router filters. They run only when the Pi is attached to an entry node.
+AWS_PRESETS=(aws-open aws-restricted aws-portrestricted aws-symmetric)
 SCENARIOS=(v4-lost-and-back network-gone v6-lost)
 # A STUN round is about a minute; the waits below allow one round plus a margin.
 CLASSIFY_SECS=180
@@ -51,7 +54,14 @@ save_mode() {
   local line
   line=$(natlab status | grep '^Mode:')
   SAVED_MODE=(--ipv4 "$(sed -E 's/.*ipv4=([a-z]+).*/\1/' <<<"$line")" --ipv6 "$(sed -E 's/.*ipv6=([a-z]+).*/\1/' <<<"$line")" --nat64 "$(sed -E 's/.*nat64=([a-z]+).*/\1/' <<<"$line")")
+  # The uplink first, as it decides which IPv4 modes are allowed.
+  if [[ $line == *uplink=* ]]; then
+    SAVED_MODE=(--uplink "$(sed -E 's/.*uplink=([a-z]+).*/\1/' <<<"$line")" "${SAVED_MODE[@]}")
+  fi
 }
+
+# Whether the Pi is attached to natlab's AWS entry node, which the aws-* presets need.
+aws_attached() { grep -q '^AWS entry node:' <<<"$(natlab status)"; }
 
 cleanup() {
   stop_cli
@@ -225,6 +235,18 @@ main() {
   local p s
   for p in "${PRESETS[@]}"; do
     wanted "$p" && run_preset "$p"
+  done
+  local attached=0
+  aws_attached && attached=1
+  for p in "${AWS_PRESETS[@]}"; do
+    wanted "$p" || continue
+    if [[ $attached == 1 ]]; then
+      run_preset "$p"
+    elif [[ $ONLY == all ]]; then
+      result "$p" SKIP "no AWS entry node attached (scripts/natlab_matrix.sh --aws brings one up)"
+    else
+      result "$p" FAIL "asked for, but no AWS entry node is attached"
+    fi
   done
   for s in "${SCENARIOS[@]}"; do
     if wanted "$s"; then
