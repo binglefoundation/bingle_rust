@@ -5,28 +5,33 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::util::message_mocks::unknown_endpoint;
+use crate::util::message_mocks::{engine_with_ipv4_triangle_run, tagged_test3, unknown_endpoint};
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth};
-use bingle_core::engine::EngineState;
-use bingle_core::messages::types::RelayTriangleTest3;
+use bingle_core::engine::{Engine, EngineState};
 use bingle_core::messages::{Message, RelayMessage};
 
-// Mock internal that simulates registering our discovered IP and records state transitions
+// Mock internal that simulates registering our discovered IP and records state transitions. It
+// hands the handler a real engine with an IPv4 triangle run, which the test 3 must match (#705).
 struct MockInternal {
     last_public_addr4: SocketAddr,
     register_called: AtomicBool,
     set_registered: AtomicBool,
+    engine: Arc<Engine>,
 }
 impl MockInternal {
-    fn new(addr: SocketAddr) -> Self {
+    fn new(addr: SocketAddr, engine: Arc<Engine>) -> Self {
         Self {
             last_public_addr4: addr,
             register_called: AtomicBool::new(false),
             set_registered: AtomicBool::new(false),
+            engine,
         }
     }
 }
 impl InnerBingleApiInternal for MockInternal {
+    fn with_engine(&self, f: &mut dyn FnMut(&Engine)) {
+        f(&self.engine)
+    }
     fn set_state(&self, state: EngineState) {
         if state == EngineState::Registered {
             self.set_registered.store(true, Ordering::SeqCst);
@@ -56,20 +61,17 @@ impl InnerBingleApiInternal for MockInternal {
 pub fn triangle_test3_triggers_ddb_register_and_sets_registered() {
     // Arrange: router with MockApi and MockInternal
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 45000);
-    let internal = Arc::new(MockInternal::new(addr));
+    let (engine, tag) = engine_with_ipv4_triangle_run();
+    let internal = Arc::new(MockInternal::new(addr, engine));
     let router = std::sync::Arc::new(bingle_core::messages::router::Router::new(
         crate::util::reusable_mock_api::to_weak_api_both(MockApiBoth::new_with_internal_override(
             internal.clone(),
         )),
     ));
-    // router.set_bingle_api_internal(Some(internal.clone() as Arc<dyn bingle_core::api::bingle_api::BingleApiInternal>));
 
-    // Act: route TriangleTest3 through DefaultPrintingHandler
+    // Act: route the run's TriangleTest3 through DefaultPrintingHandler
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
-    let msg = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
-        app: None,
-        test_tag: None,
-    }));
+    let msg = Message::Relay(RelayMessage::TriangleTest3(tagged_test3(&tag)));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
         router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });
@@ -94,12 +96,15 @@ pub fn triangle_test3_triggers_ddb_register_and_sets_registered() {
 #[cfg(not(target_os = "ios"))]
 pub fn triangle_test3_triggers_relay_registration_sequence() {
     // Mock that records call order
-    #[derive(Default)]
     struct RelayMockInternal {
         calls: Mutex<Vec<(String, bool)>>,
         set_registered: AtomicBool,
+        engine: Arc<Engine>,
     }
     impl InnerBingleApiInternal for RelayMockInternal {
+        fn with_engine(&self, f: &mut dyn FnMut(&Engine)) {
+            f(&self.engine)
+        }
         fn is_relay(&self) -> bool {
             true
         }
@@ -127,7 +132,12 @@ pub fn triangle_test3_triggers_relay_registration_sequence() {
         }
     }
 
-    let internal = Arc::new(RelayMockInternal::default());
+    let (engine, tag) = engine_with_ipv4_triangle_run();
+    let internal = Arc::new(RelayMockInternal {
+        calls: Mutex::new(Vec::new()),
+        set_registered: AtomicBool::new(false),
+        engine,
+    });
     let router = std::sync::Arc::new(bingle_core::messages::router::Router::new(
         crate::util::reusable_mock_api::to_weak_api_both(MockApiBoth::new_with_internal_override(
             internal.clone(),
@@ -135,10 +145,7 @@ pub fn triangle_test3_triggers_relay_registration_sequence() {
     ));
 
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
-    let msg = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
-        app: None,
-        test_tag: None,
-    }));
+    let msg = Message::Relay(RelayMessage::TriangleTest3(tagged_test3(&tag)));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
         router.route(&handler, &msg, "FROMID", &unknown_endpoint());
     });

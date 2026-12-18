@@ -1717,6 +1717,19 @@ impl MessageHandler for DefaultPrintingHandler {
             );
             return;
         }
+        // On the IPv4 path too, only a test 3 for the run waiting, from an address this node
+        // hasn't sent to, proves the public IPv4 address is reachable unsolicited (#705). Without
+        // an engine to check against, nothing is proven.
+        let mut ipv4 = crate::engine::triangle_v4::Ipv4Test3::Ignored;
+        api.with_engine(&mut |e| ipv4 = e.on_ipv4_triangle_test3(source, test_tag));
+        if ipv4 != crate::engine::triangle_v4::Ipv4Test3::Accepted {
+            tracing::info!(
+                "[handlers::on_triangle_test3] from {:?}: IPv4 test 3 {:?}",
+                source,
+                ipv4
+            );
+            return;
+        }
         // Use the combined API (BingleApi + BingleApiInternal) instead of Router::get_bingle_api_internal
         api.set_state(crate::engine::EngineState::EndpointAvailable);
         api.set_nat_type(crate::engine::NatType::FullCone);
@@ -1990,7 +2003,7 @@ impl DefaultPrintingHandler {
     /// from before a STUN public-address change reset the node (nat_type back to Unknown, not
     /// listening) must NOT suppress re-classification; otherwise a client that can't complete the
     /// triangle test (no corner node) stays Unknown forever (issue #41).
-    fn post_triangle_relay_register(api_for_thread: Arc<dyn BingleApiBoth>) {
+    pub(crate) fn post_triangle_relay_register(api_for_thread: Arc<dyn BingleApiBoth>) {
         let cur = api_for_thread.get_state();
         let settled = matches!(
             cur,

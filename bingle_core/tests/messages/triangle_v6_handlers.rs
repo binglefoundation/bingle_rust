@@ -128,13 +128,17 @@ pub fn ipv6_test3_sets_ipv6_open_and_never_ipv4_full_cone() {
 #[cfg(not(target_os = "ios"))]
 pub fn ipv4_test3_still_sets_full_cone() {
     let (api, rec, _tag) = setup();
+    // An IPv4 test 3 must carry the IPv4 run's tag (#705).
+    let tag4 = rec
+        .engine
+        .test_begin_ipv4_triangle("198.51.100.7:40000".parse().unwrap());
     let corner4: SocketAddr = "8.8.4.4:7000".parse().unwrap();
     DefaultPrintingHandler.on_triangle_test3(
         api.clone(),
         &from(&api, corner4),
         &RelayTriangleTest3 {
             app: None,
-            test_tag: None,
+            test_tag: Some(tag4),
         },
     );
     assert_eq!(*rec.nat_types.lock().unwrap(), vec![NatType::FullCone]);
