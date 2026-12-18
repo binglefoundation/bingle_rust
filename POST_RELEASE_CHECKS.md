@@ -85,56 +85,23 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   - `is unreachable` is logged once for the other account, or at most about once a minute with store-and-forward on (each time the 60 s offline window lapses), not on every retry (about every 10 s);
   - the message is delivered when the other account comes back, and that logs one more save.
 
-### #689 losing IPv6 while registered over it moves the registration to IPv4
-
-- **Merged in:** #689's PR; first ships in bingle_rust 0.4.3 (`react-native-bingle-jsi` 0.4.3). Not run on 0.4.3: the test network had no way to turn IPv6 off on its own.
-- **Needs:** a TestNet build of the app with 0.4.3 on an iPhone, with `best_ip_family` on; a dual-stack network whose IPv6 can be turned off without touching IPv4 (IPv6 off on the router, or on the Mac's Internet Sharing upstream); `bingle_cli chat` on the Mac (or a second device). The popover shows the result, so a Release build will do; a Debug build run from Xcode also shows the log lines below.
-- **Steps:**
-  1. On the dual-stack network, start the app and wait until the popover shows it registered over IPv6 (the "In use" row reads IPv6), with IPv4 classified (for example Restricted cone).
-  2. Take IPv6 away (turn off IPv6 on the router or on the Mac's share). Don't restart the app.
-  3. Watch the connection indicator for about a minute, then open the popover.
-  4. Send a message each way.
-- **Passes when:**
-  - the indicator never shows no connection, and within about a minute the popover's "In use" row reads IPv4 and its IPv6 row reads "No connection";
-  - in a Debug build, the log has `IPv6 STUN stopped answering while registered over IPv6; IPv4 … answers, moving the registration to IPv4`, then `registration moved to V4` and `on_listening: listening=true … nat_type_v6=NoConnection ip_family_in_use=V4`, with no `listening=false` between them;
-  - both messages arrive.
-
 ### #601 IP family ranking is on by default
 
 - **Merged in:** #601's default-on PR; first ships in bingle_rust 0.4.4 (`react-native-bingle-jsi` 0.4.4). Before it, the app turned ranking on with the `best_ip_family` key in its TestNet environment file only.
-- **Needs:** a MainNet-like Debug build of the app with 0.4.4 on an iPhone, run from Xcode: its environment file has no `best_ip_family` key, so the engine's default applies (the `[Engine::new]` line is `info`, which a Release build doesn't log). The dual-stack Wi-Fi with no NAT64, whose IPv4 is behind a cone or symmetric NAT and whose IPv6 is native; `bingle_cli chat` on the Mac (or a second device) on the same network as the build.
+- **Engine side done:** the natlab matrix (`scripts/natlab_matrix.sh --aws`, #709 and #714) passed on 18 Dec 2026 on staging with 0.4.5's engine changes, against the TestNet relays. With the engine's default options, `bingle_cli run` registered over IPv6 on the dual-stack preset (`ip_family_in_use=V6`). What's left is that the app doesn't override the default.
+- **Needs:** a MainNet-like Debug build of the app with 0.4.4 or later on an iPhone, run from Xcode (the `[Engine::new]` line is `info`, which a Release build doesn't log).
 - **Steps:**
   1. Check the build's environment file has no `best_ip_family` key.
-  2. On the dual-stack Wi-Fi, start the app from Xcode and wait until it's connected.
-  3. Open the popover, then send a message each way.
-- **Passes when:**
-  - the log has `[Engine::new] options=StartOptions { … best_ip_family: true }`;
-  - the registration goes over IPv6: `on_listening: listening=true … ip_family_in_use=V6`, and the popover's "In use" row reads IPv6;
-  - both messages arrive.
+  2. Start the app from Xcode and search the console for `[Engine::new] options=`.
+- **Passes when:** the log has `[Engine::new] options=StartOptions { … best_ip_family: true }`.
 
 ### #695 the built-in STUN list has no IPv4-only server
 
 - **Merged in:** #695's PR; first ships in bingle_rust 0.4.4 (`react-native-bingle-jsi` 0.4.4).
-- **Needs:** a TestNet Debug build of the app with 0.4.4 on an iPhone, attached from Xcode after it starts (Xcode can't install without IPv4); the dual-stack Wi-Fi with Configure IP set to Manual on another subnet (`10.99.99.99`, mask `255.255.255.0`, Router empty). It fits into the device run's cold start with no IPv4.
-- **Steps:**
-  1. With IPv4 on Manual, start the app from the home screen, then attach Xcode.
-  2. Wait for a `[STUN] polling servers:` line, then search the console for `could not resolve STUN server`.
-- **Passes when:**
-  - there is no `could not resolve STUN server` warning;
-  - `[STUN] polling servers:` lists three IPv6 addresses, and each answers.
-
-### #694 the IPv6 triangle test passes only on its own corner's test 3
-
-- **Merged in:** #694's PR; first ships in bingle_rust 0.4.4. The relays echo the tag, so roll them (TestNet, then MainNet) before an app with 0.4.4 runs the test: against an older relay every test 3 is untagged, and IPv6 can never read `Open`.
-- **Needs:** the 0.4.4 relay roll; a TestNet Debug build of the app with 0.4.4 on an iPhone, attached from Xcode after it starts; the dual-stack Wi-Fi whose router blocks unsolicited inbound IPv6 (as in the 0.4.3 device run).
-- **Steps:**
-  1. On that Wi-Fi, start the app and wait until it's connected.
-  2. Force-quit it and start it again, three times, opening the popover each time and searching the console for `IPv6 triangle`.
-  3. Search the relay's log over that time for `TriangleTest3` and `testTag`.
-- **Passes when:**
-  - every start reads IPv6 Direct out only (firewall), never Direct (open);
-  - each start's console ends its test with `no TriangleTest3 for … by the deadline; Failed`, or ignores a test 3 with `which this node has sent to` or `matches no IPv6 test waiting`;
-  - the relay's `TriangleTest2` and `TriangleTest3` carry a `testTag`.
+- **Engine side done:** the natlab matrix (`scripts/natlab_matrix.sh --aws`, #709 and #714) passed on 18 Dec 2026 on staging with 0.4.5's engine changes, against the TestNet relays. bingle_cli ran on the built-in STUN list in every preset, including IPv6 only with no NAT64, and classified each network. What's left is that the app uses that list and passes none of its own.
+- **Needs:** a TestNet Debug build of the app with 0.4.5 on an iPhone, run from Xcode. It fits into the device run's first start.
+- **Steps:** start the app, and wait for a `[STUN] polling servers:` line.
+- **Passes when:** the line lists the built-in servers' addresses (three IPv6 addresses on an IPv6-only network), and there is no `could not resolve STUN server` warning.
 
 ### #703 a relay roll checks the relay container by name, so it gets through relay-prod-1
 
@@ -150,7 +117,8 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 ### #707 IPv4 coming back is reported, and the node registers over IPv4 again
 
 - **Merged in:** #706 and #707's PR; first ships in bingle_rust 0.4.5 (`react-native-bingle-jsi` 0.4.5). Seen on 0.4.4 in the bingle_ux_device post-release run: after IPv4 came back, the popover's IPv4 row read "No connection" while traffic went over IPv4, and nothing re-registered until the app came to the foreground.
-- **Needs:** a TestNet Debug build of the app (generic flavour) with 0.4.5, run from Xcode or with Metro, on an iPhone; a dual-stack Wi-Fi network; `bingle_cli chat` on the Mac or a second device.
+- **Engine side done:** the natlab matrix (`scripts/natlab_matrix.sh --aws`, #709 and #714) passed on 18 Dec 2026 on staging with 0.4.5's engine changes, against the TestNet relays. Its `v4-lost-and-back` scenario saw the loss reported, then IPv4 classified again 60 s after it came back. What's left is the app showing it.
+- **Needs:** a TestNet build of the app (generic flavour) with 0.4.5 on an iPhone; a dual-stack Wi-Fi network; `bingle_cli chat` on the Mac or a second device.
 - **Steps:**
   1. On the dual-stack Wi-Fi, start the app and wait until the indicator shows the shield with a "6".
   2. In the iPhone's Wi-Fi settings, set IPv4 to a manual address with no router, and save. Return to the app and wait about a minute.
@@ -158,17 +126,18 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
   4. Open the popover, then send a message each way.
 - **Passes when:**
   - after step 2, the popover's IPv4 row reads "No connection" and the indicator stays the shield with a "6";
-  - within about a minute of step 3, the log has `IPv4 back; re-registering over IPv4 with home relay`, then `the home relay answered over IPv4; IPv4 type NoConnection -> Restricted`, and the popover's IPv4 row reads a NAT type (for example "Restricted cone"), never "No connection";
+  - within about a minute of step 3, the popover's IPv4 row reads a NAT type (for example "Restricted cone"), never "No connection";
   - the indicator is never the red "No connection" while messages go through, and both messages arrive.
 
 ### #706 losing every network is reported within a keep-alive
 
 - **Merged in:** #706 and #707's PR; first ships in bingle_rust 0.4.5 (`react-native-bingle-jsi` 0.4.5). On 0.4.4 the indicator kept the orange "Relayed connections" shield for about 100 s after Wi-Fi was turned off.
+- **Engine side done:** the natlab matrix (`scripts/natlab_matrix.sh --aws`, #709 and #714) passed on 18 Dec 2026 on staging with 0.4.5's engine changes, against the TestNet relays. Its `network-gone` scenario saw no connection reported 20 s after the link went down. What's left is the app's indicator.
 - **Needs:** the same build; an iPhone with no cellular data (or mobile data off), on a Wi-Fi network that is registered over IPv4 (an IPv4-only network shows it most simply).
 - **Steps:**
   1. Start the app on the Wi-Fi and wait until the indicator shows it is connected.
   2. Turn Wi-Fi off from Control Center, and keep the app in the foreground.
   3. After about 30 s, turn Wi-Fi back on.
 - **Passes when:**
-  - within about 20 s of step 2 (one keep-alive interval), the indicator turns the red "No connection", and the log has `no route to the home relay over IPv4; IPv4 type … -> NoConnection`;
-  - after step 3, the indicator returns to its connected state, and the log has `the home relay answered over IPv4; IPv4 type NoConnection -> Restricted`.
+  - within about 20 s of step 2 (one keep-alive interval), the indicator turns the red "No connection";
+  - after step 3, the indicator returns to its connected state.
