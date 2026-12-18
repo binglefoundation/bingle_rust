@@ -153,6 +153,30 @@ grows materially.
   keeps only `info` lines containing the match, so the log flood of issue #131 doesn't return.
   Launch arguments don't reach the props on iOS, so the log checks skip there.
 
+### HTTPS through the platform verifier (issue #687)
+
+- **tls_https** is Android only; it skips on iOS, which verifies certificates through the Security
+  framework. Algorand HTTPS goes through rustls and `rustls-platform-verifier`, which calls its
+  Kotlin classes (`org.rustls.platformverifier.*`) through the Java Native Interface (JNI).
+- **In CI (no internet):** the suite starts an HTTPS server on the host with a self-signed
+  certificate, on port 18443 (adb-reversed, so the app reaches it at `localhost`). The app's
+  `handleLookup` against it must fail, without sending an HTTP request, and the server must see the
+  app's TLS client reject the certificate with an alert. Only a verifier that ran and consulted
+  Android's trust store does that. If the classes are missing, `init` fails first, naming the class.
+- **On the testnet backend (local runs):** it also reads a handle from TestNet over HTTPS.
+- **Minified, local only:** `run_e2e_android.sh --release` builds the app as a minified (R8)
+  release APK (the `android.emu.release` configuration, debuggable so the suite can use `run-as`)
+  and runs this suite against it. That checks the library's consumer rules keep the verifier's
+  classes. CI doesn't build it, to keep the lane's run time down.
+  - The build allows cleartext to `localhost` only (`src/e2eRelease`), which Detox's WebSocket
+    needs, and keeps the release policy for every other host. It also keeps Kotlin and AndroidX,
+    which the test APK shares with the app; R8 shrinks everything else.
+  - Until #701 is fixed, the TestNet case is expected to fail on this build (`it.failing`), as a
+    release build's cleartext policy breaks HTTPS to TestNet. When it starts to pass, Jest reports
+    a failure: remove the expectation then.
+
+      bash bingle_jsi/example/scripts/run_e2e_android.sh --release
+
 ### Sealed state file (issue #478)
 
 - **sealed_state** is iOS-simulator only, and local only like every iOS suite. It skips on Android,

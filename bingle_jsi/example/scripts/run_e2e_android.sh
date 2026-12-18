@@ -10,6 +10,12 @@ set -euo pipefail
 # Usage (from anywhere in the repo):
 #   bash bingle_jsi/example/scripts/run_e2e_android.sh              # full: build everything, then test
 #   bash bingle_jsi/example/scripts/run_e2e_android.sh --test-only  # fast: skip setup, just run the e2e
+#   bash bingle_jsi/example/scripts/run_e2e_android.sh --release    # minified release build, HTTPS suite only
+#
+# --release (#687) builds the app as a minified (R8) release APK (the android.emu.release Detox
+# configuration) and runs only e2e/tls_https.test.ts against it: on the testnet backend that checks a
+# minified app keeps rustls-platform-verifier's classes and reads TestNet over HTTPS. It needs no
+# Metro, as the JavaScript is bundled into the APK. Combine it with --test-only to reuse the build.
 #
 # Backend (BINGLE_E2E_BACKEND), same selector as iOS:
 #   testnet (default): the smoke suite needs nothing; the messaging/failure suites need a funded,
@@ -39,7 +45,14 @@ JSI_DIR="$(cd "$EXAMPLE_DIR/.." && pwd)"
 ROOT_DIR="$(cd "$JSI_DIR/.." && pwd)"
 
 TEST_ONLY=false
-[[ "${1:-}" == "--test-only" ]] && TEST_ONLY=true
+RELEASE=false
+for arg in "$@"; do
+  case "$arg" in
+    --test-only) TEST_ONLY=true ;;
+    --release) RELEASE=true ;;
+    *) echo "Error: unknown option $arg (expected --test-only and/or --release)" >&2; exit 1 ;;
+  esac
+done
 
 # RN 0.84 needs a JDK 17. Honor an existing JAVA_HOME; otherwise try to locate one (macOS).
 if [[ -z "${JAVA_HOME:-}" ]] && command -v /usr/libexec/java_home >/dev/null 2>&1; then
@@ -138,8 +151,13 @@ if ! $TEST_ONLY; then
   echo "==> Installing JS dependencies"
   npm install --legacy-peer-deps
 
-  echo "==> Building the app + androidTest APKs (Detox debug configuration)"
-  npm run e2e:build:android
+  if $RELEASE; then
+    echo "==> Building the minified release app + androidTest APKs (Detox release configuration)"
+    npx detox build --configuration android.emu.release
+  else
+    echo "==> Building the app + androidTest APKs (Detox debug configuration)"
+    npm run e2e:build:android
+  fi
 fi
 
 # Boot + harden the emulator ourselves, then let Detox reuse it (it attaches to a running AVD that
@@ -187,6 +205,14 @@ wait_for_metro() {
   echo "Error: Metro did not come up on :8081" >&2
   exit 1
 }
+
+if $RELEASE; then
+  echo "==> Running the HTTPS suite against the minified release build (no Metro needed)"
+  # Tells the suite it is on the release build, where the TestNet case is expected to fail (#701).
+  export BINGLE_E2E_ANDROID_RELEASE=1
+  npx detox test --configuration android.emu.release e2e/tls_https.test.ts
+  exit $?
+fi
 
 if lsof -iTCP:8081 -sTCP:LISTEN -n >/dev/null 2>&1; then
   echo "==> Reusing the Metro instance already listening on 8081"
