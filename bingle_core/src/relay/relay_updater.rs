@@ -32,12 +32,35 @@ const RELAY_STATUS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// the engine's send backoff.
 pub const RELAY_SELECTION_BUDGET: Duration = Duration::from_secs(12);
 
-/// How long selection waits on a candidate before also probing the next-ranked one (issue #122).
-/// A reachable relay answers well inside this, so a live preferred relay is the only one
-/// contacted, while each dead one ahead of a live one costs this much rather than a connect
-/// timeout. Probing one candidate at a time matters: a client's triangle test needs a corner
-/// relay it has not sent to, so selection must not contact more relays than it needs.
-pub const RELAY_PREFERENCE_GRACE: Duration = Duration::from_millis(1500);
+/// How long selection waits for a candidate's connection before also probing the next-ranked one
+/// (issue #122). Probing one candidate at a time matters: a client's triangle test needs a corner
+/// relay it has not sent to, so selection must not contact more relays than it needs (#711).
+///
+/// A first probe includes a DTLS handshake, several round trips, before the request is even
+/// delivered: about a second at a 200 ms round trip. So the grace allows for the connection, and a
+/// candidate whose connection is up by then isn't raced at all: it's alive, and its answer is on
+/// the way, bounded by the status response timeout. Only a candidate still unconnected after the
+/// grace, normally a dead one, costs this much before the next is tried, rather than a connect
+/// timeout.
+pub const RELAY_PREFERENCE_GRACE: Duration = Duration::from_millis(3000);
+
+/// Whether this node has a working connection to an address: a send to it has succeeded, which for
+/// a first contact means the DTLS handshake is done and the request delivered. Selection doesn't
+/// race a candidate for which this holds (#711).
+pub type ConnectionCheck = Arc<dyn Fn(&std::net::SocketAddr) -> bool + Send + Sync>;
+
+/// The engine's view of `api`'s connections ([`crate::engine::Engine::has_connection`]).
+fn engine_connection_check(api: BingleApiBothType) -> ConnectionCheck {
+    Arc::new(move |addr| {
+        let Some(api) = api.upgrade() else {
+            return false;
+        };
+        let endpoint = NetworkEndpoint::new_direct(*addr);
+        let mut connected = false;
+        api.with_engine(&mut |engine| connected = engine.has_connection(&endpoint));
+        connected
+    })
+}
 
 /// Why a candidate was not selected, which sets the `fail_type` of the failure report sent to
 /// the selected relay (#554).
@@ -105,6 +128,7 @@ pub struct RelayUpdater {
     probe_failures: Arc<RelayProbeFailures>,
     selection_budget: Duration,
     preference_grace: Duration,
+    connection_check: ConnectionCheck,
 }
 
 impl RelayUpdater {
@@ -120,6 +144,7 @@ impl RelayUpdater {
             probe_failures: Arc::new(RelayProbeFailures::new()),
             selection_budget: RELAY_SELECTION_BUDGET,
             preference_grace: RELAY_PREFERENCE_GRACE,
+            connection_check: Arc::new(|_| false),
         }
     }
 
@@ -130,13 +155,20 @@ impl RelayUpdater {
     ) -> Self {
         Self {
             my_id,
-            api: Some(api),
+            api: Some(api.clone()),
             relay_info_cache: Arc::new(RelayInfoCache::new(Vec::new())),
             discover_roots,
             probe_failures: Arc::new(RelayProbeFailures::new()),
             selection_budget: RELAY_SELECTION_BUDGET,
             preference_grace: RELAY_PREFERENCE_GRACE,
+            connection_check: engine_connection_check(api),
         }
+    }
+
+    /// Replace how selection tells that a candidate's connection is up (tests; #711).
+    pub fn with_connection_check(mut self, connection_check: ConnectionCheck) -> Self {
+        self.connection_check = connection_check;
+        self
     }
 
     /// Share a negative cache of unreachable relays with other updaters (issue #122).
@@ -238,10 +270,12 @@ impl RelayUpdater {
     ///
     /// Candidates are ranked by this node's id (preferred, then alternate, then the rest), so
     /// load spreads across relays. The next-ranked candidate is probed as soon as the latest one
-    /// fails, or once it has not answered within `preference_grace`, so a dead relay costs at
-    /// most the grace rather than a connect timeout. A candidate that recently could not be
-    /// reached is skipped for a cooldown, unless every candidate is cooling down. Selection
-    /// gives up after `selection_budget`.
+    /// fails, or once it has neither answered nor got its connection up within `preference_grace`,
+    /// so a dead relay costs at most the grace rather than a connect timeout. A candidate whose
+    /// connection is up is alive and isn't raced: probing another relay would spend it as the
+    /// triangle test's corner for nothing (#711). A candidate that recently could not be reached is
+    /// skipped for a cooldown, unless every candidate is cooling down. Selection gives up after
+    /// `selection_budget`.
     pub fn relay_select_and_query(&self, exclude_ids: &[String]) -> Option<RelayInfo> {
         let my_id_norm = self.my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
         // Over IPv6, only a relay with a usable IPv6 endpoint can be reached (issue #551).
@@ -286,15 +320,36 @@ impl RelayUpdater {
         let mut resolved = 0usize;
         let mut next_start_at = Instant::now();
         let mut failed_relays: Vec<(String, ProbeFailure)> = Vec::new();
+        let mut pending = vec![false; probed.len()];
 
         loop {
             let now = Instant::now();
             // Start the next candidate when every started one has failed, or the latest has
-            // not answered within the grace.
+            // neither answered nor connected within the grace.
             if started < probed.len() && (resolved == started || now >= next_start_at) {
-                self.spawn_probe(started, &probed[started], family, &sender);
-                started += 1;
-                next_start_at = now + self.preference_grace;
+                let latest = started.checked_sub(1);
+                let latest_connected = resolved < started
+                    && latest.is_some_and(|rank| {
+                        pending[rank]
+                            && probed[rank]
+                                .address_for(family)
+                                .is_some_and(|addr| (self.connection_check)(&addr))
+                    });
+                if latest_connected {
+                    // Its request is delivered and its answer is on the way, bounded by the status
+                    // response timeout; a failure starts the next candidate then.
+                    tracing::info!(
+                        "[RelayUpdater::relay_select_and_query] relay {} is connected but hasn't answered within {:?}; waiting for it rather than probing another",
+                        probed[started - 1].id(),
+                        self.preference_grace
+                    );
+                    next_start_at = deadline;
+                } else {
+                    self.spawn_probe(started, &probed[started], family, &sender);
+                    pending[started] = true;
+                    started += 1;
+                    next_start_at = now + self.preference_grace;
+                }
             }
             if resolved == started {
                 // Every candidate has been probed and none answered Available.
@@ -318,6 +373,9 @@ impl RelayUpdater {
                     Err(_) => continue,
                 };
             resolved += 1;
+            if let Some(flag) = pending.get_mut(rank) {
+                *flag = false;
+            }
             let candidate = &probed[rank];
             match result {
                 Ok(status) if status.responder_state == RelayState::Available => {

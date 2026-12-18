@@ -629,6 +629,16 @@ Use a registered TestNet account that nothing else is running as: the run moves 
 
 `triangle` uses the newest version tag in ECR, which the TestNet relay roll pushes; `--tag` picks another. The image must be 0.4.1 or later, for `--passphrase-file` (#628); with an older one the run stops with `RESULT image-too-old`.
 
+#### Corners and relay selection (#711)
+
+A triangle test needs a corner relay the client hasn't sent to over that family (#347): `TriangleTest1` lists every endpoint the client has sent to in the last 10 minutes, and the home relay skips them. Relay selection is therefore careful not to contact more relays than it needs.
+
+- **One candidate at a time:** selection probes the preferred relay first. It probes the next one only if the first fails, or if the first's connection isn't up within the preference grace (`RELAY_PREFERENCE_GRACE`, 3 s).
+- **A connected candidate isn't raced:** if its DTLS connection is up by then, it's alive, and selection waits for its answer. That answer is bounded by the 5 s status response timeout.
+- **Why it matters:** on a slow path (a 200 ms round trip takes about a second just for the handshake), racing would spend the second relay as the IPv4 corner for nothing. With two relays, that leaves `noCornerNode` and IPv4 classified `Restricted` however open the NAT is.
+
+On a natlab lab with an AWS full-cone uplink (`aws-open`), the client should report `nat_type=FullCone`.
+
 **In your own AWS account:** with credentials for your account and `BINGLE_NETWORK=testnet` (no inventory file needed), run `aws/test_peer.sh image` first. It builds the arm64 `bingle-relay` image of your checkout and pushes it to your account's ECR as `<version>-<commit>`; it needs Docker. Then run steps 1 to 5. `--relay-logs` finds relay logs only in your account, under `/bingle/relay/`, so without relays of your own it prints none; the client's lines and the verdict are still complete.
 
 ### The network configuration matrix (`scripts/natlab_matrix.sh`, #709)
