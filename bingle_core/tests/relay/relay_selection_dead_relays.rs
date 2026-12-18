@@ -2,6 +2,7 @@
 // concurrently, selection is bounded by one short budget, and an unreachable relay is skipped by
 // the next pass for a cooldown.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use bingle_core::messages::marshal::to_json_value;
 use bingle_core::messages::types::{DdbMessage, DdbRelaysStatusResponse, Message};
 use bingle_core::relay::relay_finder::{RelayFinder, RelayFinderTestTrait, RelayInfo};
 use bingle_core::relay::relay_probe_failures::RelayProbeFailures;
-use bingle_core::relay::relay_updater::RelayUpdater;
+use bingle_core::relay::relay_updater::{ConnectionCheck, RelayUpdater};
 
 use crate::util::reusable_mock_api::{InnerBingleApi, MockApiBoth, to_weak_api_both};
 
@@ -38,6 +39,8 @@ struct ScriptedRelays {
     relays: Vec<(String, SocketAddr)>,
     behaviour: Arc<dyn Fn(&str) -> Behaviour + Send + Sync>,
     probed: Arc<Mutex<Vec<String>>>,
+    /// When each address was first probed, for a test's connection check (#711).
+    probe_started: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
 }
 
 impl ScriptedRelays {
@@ -77,13 +80,20 @@ impl ScriptedRelays {
 impl InnerBingleApi for ScriptedRelays {
     fn send_message_to_network_with_response_timeout(
         &self,
-        _nsk: &NetworkEndpoint,
+        nsk: &NetworkEndpoint,
         user_id: &UserId,
         _message: serde_json::Value,
         _progress: Option<Arc<ProgressCallback>>,
         _timeout: Duration,
     ) -> Result<serde_json::Value, BingleError> {
         self.probed.lock().unwrap().push(user_id.clone());
+        if let Some(addr) = nsk.inet_socket_address() {
+            self.probe_started
+                .lock()
+                .unwrap()
+                .entry(addr)
+                .or_insert_with(Instant::now);
+        }
         match (self.behaviour)(user_id) {
             Behaviour::Live(delay) => {
                 std::thread::sleep(delay);
@@ -110,12 +120,28 @@ fn updater(
     base_port: u16,
     behaviour: Arc<dyn Fn(&str) -> Behaviour + Send + Sync>,
 ) -> (RelayUpdater, Arc<Mutex<Vec<String>>>) {
+    let (updater, probed, _) = updater_with_probe_starts(base_port, behaviour);
+    (updater, probed)
+}
+
+/// As [`updater`], also returning when each relay address was first probed.
+#[allow(clippy::type_complexity)]
+fn updater_with_probe_starts(
+    base_port: u16,
+    behaviour: Arc<dyn Fn(&str) -> Behaviour + Send + Sync>,
+) -> (
+    RelayUpdater,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+) {
     let relays = relay_list(base_port);
     let probed = Arc::new(Mutex::new(Vec::new()));
+    let probe_started = Arc::new(Mutex::new(HashMap::new()));
     let api: Arc<dyn InnerBingleApi + Send + Sync> = Arc::new(ScriptedRelays {
         relays: relays.clone(),
         behaviour,
         probed: probed.clone(),
+        probe_started: probe_started.clone(),
     });
     let roots: Vec<RelayInfo> = relays
         .iter()
@@ -127,7 +153,22 @@ fn updater(
         Arc::new(move || roots.clone()),
     );
     updater.init_from_blockchain();
-    (updater, probed)
+    (updater, probed, probe_started)
+}
+
+/// A connection check that reports an address connected `after` its first probe started, as a
+/// relay's connection comes up once its DTLS handshake is done.
+fn connected_after(
+    probe_started: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+    after: Duration,
+) -> ConnectionCheck {
+    Arc::new(move |addr| {
+        probe_started
+            .lock()
+            .unwrap()
+            .get(addr)
+            .is_some_and(|started| started.elapsed() >= after)
+    })
 }
 
 /// The relay this node prefers, using the same ranking as relay selection.
@@ -140,6 +181,7 @@ fn preferred_relay_id(base_port: u16) -> String {
         relays: relay_list(base_port),
         behaviour: Arc::new(|_| Behaviour::Live(Duration::ZERO)),
         probed: Arc::new(Mutex::new(Vec::new())),
+        probe_started: Arc::new(Mutex::new(HashMap::new())),
     });
     let finder = RelayFinder::new(
         to_weak_api_both(MockApiBoth::new_with_api_override(api)),
@@ -151,6 +193,81 @@ fn preferred_relay_id(base_port: u16) -> String {
 
 /// Grace used where a test steps through dead relays, so it runs quickly.
 const TEST_GRACE: Duration = Duration::from_millis(300);
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn a_connected_preferred_relay_is_not_raced_while_it_answers() {
+    // #711: on a slow path the preferred relay's connection is up within the grace, but its answer
+    // comes after it. Probing the next relay too would spend it as the triangle test's IPv4 corner.
+    let preferred = preferred_relay_id(57400);
+    let (updater, probed, probe_started) = updater_with_probe_starts(
+        57400,
+        Arc::new(|_: &str| Behaviour::Live(Duration::from_millis(1200))),
+    );
+    let updater = updater
+        .with_selection_timing(Duration::from_secs(12), TEST_GRACE)
+        .with_connection_check(connected_after(probe_started, Duration::from_millis(150)));
+    let selected = updater
+        .relay_select_and_query(&[])
+        .expect("a relay should be selected");
+    assert_eq!(selected.id(), preferred);
+    assert_eq!(*probed.lock().unwrap(), vec![preferred]);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn an_unconnected_candidate_is_raced_after_the_grace() {
+    // A candidate whose connection isn't up by the grace may be dead, so the next one is probed
+    // too, as before #711.
+    let (updater, probed, probe_started) = updater_with_probe_starts(
+        57450,
+        Arc::new(|_: &str| Behaviour::Live(Duration::from_millis(1200))),
+    );
+    let updater = updater
+        .with_selection_timing(Duration::from_secs(12), TEST_GRACE)
+        .with_connection_check(connected_after(probe_started, Duration::from_secs(60)));
+    updater
+        .relay_select_and_query(&[])
+        .expect("a relay should be selected");
+    assert!(
+        probed.lock().unwrap().len() >= 2,
+        "the next candidate should be probed once the grace passes unconnected: {:?}",
+        probed.lock().unwrap()
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn a_connected_relay_that_then_fails_hands_over_to_the_next() {
+    // Waiting on a connected candidate doesn't strand selection: when its probe fails, the next
+    // candidate is probed and selected.
+    let preferred = preferred_relay_id(57500);
+    let dead = preferred.clone();
+    let (updater, probed, probe_started) = updater_with_probe_starts(
+        57500,
+        Arc::new(move |id: &str| {
+            if id == dead {
+                Behaviour::Dead(Duration::from_millis(900))
+            } else {
+                Behaviour::Live(Duration::from_millis(20))
+            }
+        }),
+    );
+    let updater = updater
+        .with_selection_timing(Duration::from_secs(12), TEST_GRACE)
+        .with_connection_check(connected_after(probe_started, Duration::from_millis(100)));
+    let started = Instant::now();
+    let selected = updater
+        .relay_select_and_query(&[])
+        .expect("the next relay should be selected");
+    assert_ne!(selected.id(), preferred);
+    assert_eq!(probed.lock().unwrap().len(), 2);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "handover took {:?}",
+        started.elapsed()
+    );
+}
 
 #[test]
 #[cfg(not(target_os = "ios"))]
