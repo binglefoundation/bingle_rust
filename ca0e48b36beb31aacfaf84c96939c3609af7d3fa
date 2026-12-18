@@ -1,0 +1,37 @@
+v0.4.5 changes how the engine reports and classifies network connections, and fixes two Android bugs in the app bridge. Nothing breaks, and relays already running 0.4.4 need no update. The main changes are that Hypertext Transfer Protocol Secure (HTTPS) requests now work on Android, and that the connection indicator now updates when Internet Protocol version 4 or 6 (IPv4, IPv6) connectivity changes.
+
+## What changed
+
+App builders, integrators and CLI users will notice five of these changes; the rest are test and release tooling.
+
+| Area | Change | Issue |
+|---|---|---|
+| App bridge (bingle_jsi) | On Android, HTTPS no longer fails with `ClassNotFoundException`. The package now ships the certificate verifier's classes and keeps them in minified builds. If those classes are missing, `init` now fails with an error that names the missing class. On Android, `registerKeypair` now returns `null`, as on iOS, so the app no longer shows a render error after a successful registration. | [#687](https://github.com/binglefoundation/bingle_rust/issues/687), [#690](https://github.com/binglefoundation/bingle_rust/issues/690) |
+| CLI | `bingle_cli run --print-listening` prints each listening report as one line. Each line gives the IPv4 and IPv6 network address translation (NAT) types and the address family in use. Scripts and tests can read it. | [#709](https://github.com/binglefoundation/bingle_rust/issues/709) |
+| Core library | The engine now also reports a change in either address family's NAT type, not only a switch to another family. When IPv4 returns, the engine re-registers over IPv4 immediately and reports a real type instead of `NoConnection`. When every network is lost, the engine reports no connection within one keep-alive (about 20 s) instead of after about 100 s. | [#706](https://github.com/binglefoundation/bingle_rust/issues/706), [#707](https://github.com/binglefoundation/bingle_rust/issues/707) |
+| Core library | Relay selection now waits for a relay that is connected but slow to answer, instead of contacting the next one too. It also waits 3 s instead of 1.5 s before trying the next relay. This keeps an IPv4 corner relay for the triangle test. Full-cone clients on high-latency links (relay round trips around 200 ms) are now classified `FullCone` instead of `Restricted`. | [#711](https://github.com/binglefoundation/bingle_rust/issues/711) |
+| Core library | The IPv4 triangle test now tags each run. Test 3 counts only if it carries that run's tag and comes from an address the client hasn't sent to. A client behind a restricted NAT is no longer classified `FullCone` and wrongly advertised as directly reachable. Untagged responses from relays older than 0.4.4 are handled as before. | [#705](https://github.com/binglefoundation/bingle_rust/issues/705) |
+| Tests | The new `scripts/natlab_matrix.sh` script runs `bingle_cli` through each natlab network configuration and through network changes during a session. It checks each listening report against an expectations file. With `--aws`, it also tests through natlab's Amazon Web Services (AWS) entry node and shuts that node down when the run ends. | [#709](https://github.com/binglefoundation/bingle_rust/issues/709), [#714](https://github.com/binglefoundation/bingle_rust/issues/714) |
+| Tests | The Android end-to-end (e2e) lane now checks that the app's HTTPS requests go through the platform certificate verifier. It fails if the verifier's classes are missing. `run_e2e_android.sh --release` runs the suite on a minified build, locally only. | [#715](https://github.com/binglefoundation/bingle_rust/issues/715) |
+| Release process | After a relay deploy, the image check now finds the relay container by name instead of by its position in the list. This stops a false failure on relays that also run the email gateway, which stopped the 0.4.4 MainNet roll. | [#703](https://github.com/binglefoundation/bingle_rust/issues/703) |
+| Release process | The post-release checklist drops two IPv6 checks that the natlab matrix passed. Four other checks now keep only the steps that need a device run. | [#716](https://github.com/binglefoundation/bingle_rust/issues/716) |
+
+## Upgrading
+
+No code changes are needed.
+
+- **App (React Native):** update `react-native-bingle-jsi` to 0.4.5. The package now provides the certificate verifier's classes, so the app no longer needs its own Gradle workaround for them. Android release builds, minified or not, still fail HTTPS unless the app allows cleartext traffic. This is tracked in [#701](https://github.com/binglefoundation/bingle_rust/issues/701).
+
+## Pull requests
+
+* fix(jsi/android): ship the TLS verifier's classes, resolve registerKeypair with null (#687, #690) by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/702
+* Check the relay container by name after a relay deploy (#703) by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/704
+* Report connection changes as they happen: IPv4 back and every network gone (#706, #707) by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/708
+* Run bingle_cli through each natlab network configuration automatically by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/710
+* Don't race a connected relay during selection, so the triangle test keeps its IPv4 corner by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/712
+* Tag the IPv4 triangle test and check test 3's tag and sender by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/713
+* Run the natlab matrix through the AWS entry node, and take it down when the run ends by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/714
+* Test Android HTTPS through the platform verifier in the e2e lane, and minified locally by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/715
+* Post-release checks: drop #689 and #694, which the natlab matrix passed, and trim four to their app steps by @bingle-claude in https://github.com/binglefoundation/bingle_rust/pull/716
+
+**Full Changelog**: https://github.com/binglefoundation/bingle_rust/compare/v0.4.4...v0.4.5
