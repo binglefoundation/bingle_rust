@@ -31,6 +31,8 @@ pub mod nat_v6;
 pub mod register_v6;
 mod relay_init_mutex;
 pub mod seen_endpoints;
+/// The client side of the IPv4 triangle test's tagged runs (issue #705).
+pub mod triangle_v4;
 /// The client side of the IPv6 triangle test (issue #499).
 pub mod triangle_v6;
 use crate::packet_transport::{DtlsReliablePacketTransport, PacketTransport};
@@ -359,6 +361,9 @@ pub struct Engine {
     // The IPv6 triangle test run for last_public_addr6 (#499), if one was sent; forgotten when
     // that address changes.
     ipv6_triangle_run: Mutex<Option<triangle_v6::Ipv6TriangleRun>>,
+    // The IPv4 triangle test run in flight (#705), whose tag a test 3 must carry; forgotten when
+    // the public IPv4 address changes.
+    ipv4_triangle_run: Mutex<Option<triangle_v4::Ipv4TriangleRun>>,
     // The relay the IPv4 triangle test was last sent to. A full-cone client never registers with a
     // relay, so the IPv6 triangle test falls back to this one (#499).
     triangle_relay: Mutex<Option<RelayInfo>>,
@@ -859,6 +864,7 @@ impl Engine {
             ipv4_settle_grace: Mutex::new(register_v6::IPV4_SETTLE_GRACE),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
             ipv6_triangle_run: Mutex::new(None),
+            ipv4_triangle_run: Mutex::new(None),
             triangle_relay: Mutex::new(None),
             local_addrs: Mutex::new(Arc::new(crate::util::local_addrs::SystemLocalAddrs)),
             listening: std::sync::atomic::AtomicBool::new(false),
@@ -2868,6 +2874,8 @@ impl Engine {
             if let Ok(mut conns) = self.connections.lock() {
                 conns.clear();
             }
+            // A triangle test 3 for the old address says nothing about the new one (#705).
+            self.forget_ipv4_triangle();
         }
 
         // Commit the observed public address — except while an IP change is still being debounced,
@@ -3078,26 +3086,32 @@ impl Engine {
             let to_addr = target.address();
             let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
             let seen = self.current_seen_endpoints();
-            let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
-                app: None,
-                checking_endpoint: checking_ep.into(),
-                do_not_use_endpoints: seen,
-                tag: None,
-            }));
             let nsk = NetworkEndpoint::new_direct(to_addr);
-            // Build JSON value for the message
-            let json_val = crate::messages::marshal::to_json_value(&msg);
             if let Some(cb) = self.send_via_bingle.lock().unwrap().clone() {
+                // A tagged run (#705): only a test 3 carrying this tag, from an address this node
+                // hasn't sent to, sets FullCone. Start it before sending so a fast test 3 finds it.
+                let tag = self.begin_ipv4_triangle(checking_ep);
+                let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
+                    app: None,
+                    checking_endpoint: checking_ep.into(),
+                    do_not_use_endpoints: seen,
+                    tag: Some(tag.to_string()),
+                }));
+                let json_val = crate::messages::marshal::to_json_value(&msg);
                 // Use the relay's actual Algorand address (base32) as the user id.
                 let uid = target.id().to_string();
                 let ok = cb(&nsk, &uid, json_val);
                 tracing::info!(
-                    "[Engine] TriangleTest1 send_via_bingle to {} (uid=base32 relay id) -> {}",
+                    "[Engine] TriangleTest1 send_via_bingle to {} (uid=base32 relay id, tag={}) -> {}",
                     to_addr,
+                    tag,
                     ok
                 );
-                #[allow(unused)]
-                {}
+                if ok {
+                    self.await_ipv4_triangle_response(tag);
+                } else {
+                    self.remove_pending(&tag);
+                }
             } else {
                 tracing::info!(
                     "[Engine][WARN] send_via_bingle not installed; cannot send TriangleTest1 to {}",

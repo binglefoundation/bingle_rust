@@ -21,6 +21,29 @@ pub fn unknown_endpoint() -> NetworkEndpoint {
     NetworkEndpoint::new_direct(std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
 }
 
+/// A real engine with an IPv4 triangle test run waiting for its test 3, and the run's tag (#705).
+/// An IPv4 `TriangleTest3` sets FullCone only when it carries that tag and the handler can check it
+/// against an engine, so a mock API that should accept one hands this engine to `with_engine`.
+pub fn engine_with_ipv4_triangle_run() -> (std::sync::Arc<bingle_core::engine::Engine>, String) {
+    let opts = bingle_core::api::bingle_api::StartOptions::new("".into());
+    let engine = std::sync::Arc::new(bingle_core::engine::Engine::new(
+        &opts,
+        crate::util::reusable_mock_api::to_weak_api_both(
+            crate::util::reusable_mock_api::MockApiBoth::new(),
+        ),
+    ));
+    let tag = engine.test_begin_ipv4_triangle("198.51.100.7:40000".parse().unwrap());
+    (engine, tag)
+}
+
+/// A `TriangleTest3` for the IPv4 run tagged `tag`.
+pub fn tagged_test3(tag: &str) -> RelayTriangleTest3 {
+    RelayTriangleTest3 {
+        app: None,
+        test_tag: Some(tag.to_string()),
+    }
+}
+
 fn sample_advert_record() -> AdvertRecord {
     AdvertRecord::new_unsigned(
         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAY5HFKQ".to_string(),

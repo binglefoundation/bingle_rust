@@ -111,6 +111,9 @@ pub mod nat_v6;
 #[path = "stun_per_family.rs"]
 pub mod stun_per_family;
 
+#[path = "triangle_v4.rs"]
+pub mod triangle_v4;
+
 #[path = "triangle_v6.rs"]
 pub mod triangle_v6;
 

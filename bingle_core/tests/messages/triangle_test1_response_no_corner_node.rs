@@ -1,28 +1,40 @@
 use std::sync::Arc;
 
-use crate::util::message_mocks::unknown_endpoint;
-use bingle_core::engine::EngineState;
+use crate::util::message_mocks::{engine_with_ipv4_triangle_run, tagged_test3, unknown_endpoint};
+use bingle_core::engine::{Engine, EngineState};
 use bingle_core::messages::marshal::{from_json_str, to_json_value};
-use bingle_core::messages::types::{
-    Message, RelayMessage, RelayTriangleTest1Response, RelayTriangleTest3,
-};
+use bingle_core::messages::types::{Message, RelayMessage, RelayTriangleTest1Response};
 
 use crate::util::reusable_mock_api::{InnerBingleApiInternal, MockApiBoth};
 
-// Mock internal API that tracks state and nat_type changes.
+// Mock internal API that tracks state and nat_type changes. A test that sends a TriangleTest3
+// gives it a real engine with an IPv4 triangle run (#705).
 struct MockInternal {
     state: std::sync::Mutex<Option<EngineState>>,
     nat_type: std::sync::Mutex<Option<bingle_core::engine::NatType>>,
+    engine: Option<Arc<Engine>>,
 }
 impl MockInternal {
     fn new() -> Self {
         Self {
             state: std::sync::Mutex::new(None),
             nat_type: std::sync::Mutex::new(None),
+            engine: None,
+        }
+    }
+    fn with_ipv4_triangle_run(engine: Arc<Engine>) -> Self {
+        Self {
+            engine: Some(engine),
+            ..Self::new()
         }
     }
 }
 impl InnerBingleApiInternal for MockInternal {
+    fn with_engine(&self, f: &mut dyn FnMut(&Engine)) {
+        if let Some(engine) = &self.engine {
+            f(engine)
+        }
+    }
     fn set_state(&self, state: EngineState) {
         if let Ok(mut g) = self.state.lock() {
             if matches!(*g, Some(EngineState::EndpointAvailable))
@@ -260,18 +272,16 @@ pub fn no_corner_node_does_not_downgrade_registered_with_concrete_nat() {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn no_corner_node_does_not_override_endpoint_available() {
-    let mock_internal = Arc::new(MockInternal::new());
+    let (engine, tag) = engine_with_ipv4_triangle_run();
+    let mock_internal = Arc::new(MockInternal::with_ipv4_triangle_run(engine));
     let mock = MockApiBoth::new_with_internal_override(mock_internal.clone());
     let router = std::sync::Arc::new(bingle_core::messages::router::Router::new(
         crate::util::reusable_mock_api::to_weak_api_both(mock),
     ));
 
-    // First set EndpointAvailable via TriangleTest3
+    // First set EndpointAvailable via the run's TriangleTest3
     let handler = bingle_core::messages::handlers::DefaultPrintingHandler;
-    let t3 = Message::Relay(RelayMessage::TriangleTest3(RelayTriangleTest3 {
-        app: None,
-        test_tag: None,
-    }));
+    let t3 = Message::Relay(RelayMessage::TriangleTest3(tagged_test3(&tag)));
     bingle_core::messages::router::Router::with_current_router(router.clone(), || {
         router.route(&handler, &t3, "FROMID", &unknown_endpoint());
     });

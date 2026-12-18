@@ -52,10 +52,10 @@ fn client_reset_by_an_outage() -> Client {
     client
 }
 
-/// A relay answers the IPv4 TriangleTest1 (the one without a tag; the IPv6 test carries one) with
-/// a TriangleTest1Response saying it has no corner node, as a relay alone on its network would. The
-/// client's handler then falls back to Restricted and registers with a relay at once, as it does
-/// after its 10 s wait for a TriangleTest3 when there is a corner.
+/// A relay answers the IPv4 TriangleTest1 (the one checking an IPv4 endpoint) with an untagged
+/// TriangleTest1Response saying it has no corner node, as a relay alone on its network, older than
+/// 0.4.4, would. The client's handler then falls back to Restricted and registers with a relay at
+/// once, as it does after its 10 s wait for a TriangleTest3 when there is a corner.
 pub fn relays_answer_the_triangle_test(client: &Client) {
     let router = Arc::new(Router::new(client.api.clone()));
     client
@@ -65,7 +65,9 @@ pub fn relays_answer_the_triangle_test(client: &Client) {
             else {
                 return true;
             };
-            if test.tag.is_some() {
+            let checks_ipv4 = std::net::SocketAddr::try_from(test.checking_endpoint.clone())
+                .is_ok_and(|a| a.is_ipv4());
+            if !checks_ipv4 {
                 return true;
             }
             let response = Message::Relay(RelayMessage::TriangleTest1Response(
