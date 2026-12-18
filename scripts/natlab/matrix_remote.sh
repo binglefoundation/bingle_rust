@@ -7,7 +7,8 @@
 # it to the Pi with the binary and runs it; run that, not this.
 #
 # Usage (on the Pi): matrix_remote.sh <dir> <handle> <seconds per preset> <comma-separated names, or all>
-#   <dir> holds bingle_cli, node.json, stunservers.txt and expect.conf. The account's passphrase is
+#   <dir> holds bingle_cli, node.json and expect.conf. bingle_cli uses its built-in STUN list, as the
+#   app does, so a STUN server that fails in a configuration fails the run. The account's passphrase is
 #   in /dev/shm/natlab-bingle/phrase.master, which this script deletes when it ends.
 #
 # Prints one `RESULT <name> PASS|FAIL|SKIP <detail>` line per preset and scenario, and leaves each
@@ -23,6 +24,9 @@ SHM=/dev/shm/natlab-bingle
 LOGS=$DIR/logs
 EXPECT=$DIR/expect.conf
 PRESETS=(dual v4only v6only nat64 symmetric)
+# Through natlab's AWS entry node: a public IPv4 address behind a chosen NAT type and a public IPv6
+# address no home router filters. They run only when the Pi is attached to an entry node.
+AWS_PRESETS=(aws-open aws-restricted aws-portrestricted aws-symmetric)
 SCENARIOS=(v4-lost-and-back network-gone v6-lost)
 # A STUN round is about a minute; the waits below allow one round plus a margin.
 CLASSIFY_SECS=180
@@ -35,9 +39,34 @@ SAVED_MODE=()
 
 natlab() { sudo -n /usr/local/sbin/natlab "$@"; }
 
+# What each preset and scenario checks, printed as it starts and in the summary.
+describe() {
+  case $1 in
+    dual) echo "home uplink, IPv4 behind the lab's NAT and IPv6 behind the home firewall: registers over IPv6" ;;
+    v4only) echo "home uplink, IPv4 only: registers over IPv4, IPv6 reads None" ;;
+    v6only) echo "home uplink, IPv6 only with no NAT64: registers over IPv6, IPv4 reads NoConnection" ;;
+    nat64) echo "home uplink, IPv6 with NAT64 and no IPv4: IPv4 classified through NAT64" ;;
+    symmetric) echo "home uplink, IPv4 behind a symmetric NAT: reads Symmetric" ;;
+    aws-open) echo "AWS entry node, full cone IPv4 and open IPv6: IPv4 FullCone and IPv6 Open (#705, #711, #694)" ;;
+    aws-restricted) echo "AWS entry node, restricted cone IPv4, firewalled IPv6: Restricted, and IPv6 not Open (#694)" ;;
+    aws-portrestricted) echo "AWS entry node, port-restricted cone IPv4, firewalled IPv6: Restricted" ;;
+    aws-symmetric) echo "AWS entry node, symmetric IPv4, firewalled IPv6: Symmetric" ;;
+    v4-lost-and-back) echo "IPv4 taken away mid-session, then back: loss reported, then IPv4 classified again (#707)" ;;
+    network-gone) echo "every network taken away mid-session: no connection reported within a keep-alive (#706)" ;;
+    v6-lost) echo "IPv6 taken away while registered over it: moves to IPv4 without stopping (#689)" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+SUMMARY=()
+
+# Announces a preset or scenario as it starts.
+announce() { echo "--- $1: $(describe "$1")"; }
+
 result() {
   local name=$1 verdict=$2 detail=$3
   echo "RESULT $name $verdict $detail"
+  SUMMARY+=("$(printf '%-4s %-19s %s' "$verdict" "$name" "$(describe "$name")")")
   [[ $verdict == FAIL ]] && FAILS=$((FAILS + 1))
   return 0
 }
@@ -51,7 +80,14 @@ save_mode() {
   local line
   line=$(natlab status | grep '^Mode:')
   SAVED_MODE=(--ipv4 "$(sed -E 's/.*ipv4=([a-z]+).*/\1/' <<<"$line")" --ipv6 "$(sed -E 's/.*ipv6=([a-z]+).*/\1/' <<<"$line")" --nat64 "$(sed -E 's/.*nat64=([a-z]+).*/\1/' <<<"$line")")
+  # The uplink first, as it decides which IPv4 modes are allowed.
+  if [[ $line == *uplink=* ]]; then
+    SAVED_MODE=(--uplink "$(sed -E 's/.*uplink=([a-z]+).*/\1/' <<<"$line")" "${SAVED_MODE[@]}")
+  fi
 }
+
+# Whether the Pi is attached to natlab's AWS entry node, which the aws-* presets need.
+aws_attached() { grep -q '^AWS entry node:' <<<"$(natlab status)"; }
 
 cleanup() {
   stop_cli
@@ -68,7 +104,7 @@ start_cli() {
   local name=$1
   CLI_LOG=$LOGS/$name.log
   install -m 0600 "$SHM/phrase.master" "$SHM/phrase.$name"
-  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --stun-servers-file "$DIR/stunservers.txt" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info >"$CLI_LOG" 2>&1 &
+  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info >"$CLI_LOG" 2>&1 &
 }
 
 stop_cli() {
@@ -131,6 +167,7 @@ join_lab() {
 
 run_preset() {
   local preset=$1 detail last
+  announce "$preset"
   join_lab "$preset"
   start_cli "$preset"
   sleep "$SECS"
@@ -149,6 +186,7 @@ run_preset() {
 # #707: IPv4 lost and back while listening; the final report must classify IPv4 again.
 scenario_v4_lost_and_back() {
   local name=v4-lost-and-back t mark lost
+  announce "$name"
   join_lab dual
   start_cli "$name"
   if ! t=$(wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS"); then
@@ -172,6 +210,7 @@ scenario_v4_lost_and_back() {
 # #706: every network gone (the client's link down); the loss must be reported promptly.
 scenario_network_gone() {
   local name=network-gone t mark
+  announce "$name"
   join_lab dual
   start_cli "$name"
   if ! wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS" >/dev/null; then
@@ -193,6 +232,7 @@ scenario_network_gone() {
 # #689: IPv6 lost while registered over it; the client must move to IPv4 without a reset.
 scenario_v6_lost() {
   local name=v6-lost t mark
+  announce "$name"
   join_lab dual
   start_cli "$name"
   if ! wait_report 'listening=true .*ip_family_in_use=(V6|Both)' "$CLASSIFY_SECS" >/dev/null; then
@@ -226,12 +266,27 @@ main() {
   for p in "${PRESETS[@]}"; do
     wanted "$p" && run_preset "$p"
   done
+  local attached=0
+  aws_attached && attached=1
+  for p in "${AWS_PRESETS[@]}"; do
+    wanted "$p" || continue
+    if [[ $attached == 1 ]]; then
+      run_preset "$p"
+    elif [[ $ONLY == all ]]; then
+      result "$p" SKIP "no AWS entry node attached (scripts/natlab_matrix.sh --aws brings one up)"
+    else
+      result "$p" FAIL "asked for, but no AWS entry node is attached"
+    fi
+  done
   for s in "${SCENARIOS[@]}"; do
     if wanted "$s"; then
       "scenario_${s//-/_}"
     fi
   done
-  echo "MATRIX done, $FAILS failed"
+  echo
+  echo "SUMMARY: what each test checked"
+  printf '%s\n' "${SUMMARY[@]}"
+  echo "MATRIX done, ${#SUMMARY[@]} run, $FAILS failed"
   [[ $FAILS -eq 0 ]]
 }
 
