@@ -215,7 +215,10 @@ This changes only the relay stack's `GatewayImageUri`, and applies `aws/relay_ex
 
 A MainNet release does this for you: list the gateway in the MainNet relay inventory as
 `GATEWAY=<gateway stack> <relay stack> <region>`, and `scripts/roll_relays.sh` deploys it onto the
-release after the relays (#489, `RELEASING.md`).
+release with its relay (#489, `RELEASING.md`). The roll doesn't run this script: it passes
+`aws/deploy_relay.sh --gateway-tag`, which changes `ImageUri` and `GatewayImageUri` in one change
+set, so the relay restarts once, not twice (#718). Use `--redeploy-only` here for a gateway-only
+change between releases.
 
 To change `--to`, `--from`, `--spam-limit`, `--poll-interval` or `--alarm-email`, run a full deploy
 (without the phrase), giving only what changes. The old task stops first, and `logclient` saves its

@@ -1,0 +1,29 @@
+{
+  "Parameters": [
+    {
+      "ParameterKey": "ImageUri",
+      "ParameterType": "String",
+      "NoEcho": false
+    },
+    {
+      "ParameterKey": "Handle",
+      "ParameterType": "String",
+      "NoEcho": false
+    },
+    {
+      "ParameterKey": "GatewayImageUri",
+      "DefaultValue": "",
+      "ParameterType": "String",
+      "NoEcho": false
+    },
+    {
+      "ParameterKey": "GatewayToEmail",
+      "DefaultValue": "",
+      "ParameterType": "String",
+      "NoEcho": false
+    }
+  ],
+  "Capabilities": [
+    "CAPABILITY_IAM"
+  ]
+}

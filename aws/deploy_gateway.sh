@@ -49,7 +49,10 @@
 #                              then executed without asking when it only replaces the task
 #                              definition and updates the service, and otherwise only after a y/N
 #                              prompt. The gateway stack is not changed: a change to
-#                              aws/gateway_stack.yaml needs a full deploy
+#                              aws/gateway_stack.yaml needs a full deploy. A roll doesn't use
+#                              it: aws/deploy_relay.sh --gateway-tag changes both images in the
+#                              relay's own change set, so the relay restarts once (#718). It is
+#                              for a gateway-only redeploy
 #   --yes                      With --redeploy-only, execute the change set without asking
 #   --dry-run                  With --redeploy-only, create and print the change set, then delete
 #                              it: nothing is built, pushed or changed
@@ -287,7 +290,7 @@ ECR_URL="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 if [[ $DRY_RUN -eq 1 ]]; then
   IMAGE_REF=$(changeset_preview_image_ref "$ECR_URL" "$REPO_NAME" "$TAG" "$REGION")
   echo "[gateway] Dry run: the change set uses image $IMAGE_REF"
-  changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml GatewayImageUri "$IMAGE_REF" "$YES" 1 || exit 1
+  changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml "$YES" 1 "GatewayImageUri=$IMAGE_REF" || exit 1
   exit 0
 fi
 echo "[gateway] Ensuring ECR repository '$REPO_NAME' exists..."
@@ -334,7 +337,7 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
   # Apply the checked-out relay template with the new gateway image through a change set, keeping
   # every other parameter (#528), the relay's image included. An empty change set leaves the
   # service as it is; the restart below covers it.
-  if ! changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml GatewayImageUri "$IMAGE_REF" "$YES" 0; then
+  if ! changeset_apply "$RELAY_STACK" "$REGION" aws/relay_express.yaml "$YES" 0 "GatewayImageUri=$IMAGE_REF"; then
     [[ "$CS_RESULT" == update-failed ]] && show_failure_logs
     exit 1
   fi

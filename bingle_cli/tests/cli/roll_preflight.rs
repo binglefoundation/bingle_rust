@@ -48,15 +48,17 @@ exit 0
 
 /// A stand-in for aws/deploy_relay.sh: the real changeset_apply, with aws served from fixtures.
 /// STUB_<stack>_preview and STUB_<stack>_roll (dashes as underscores) name each phase's change set;
-/// the roll falls back to the preview's, and both default to image_only.json.
+/// the roll falls back to the preview's, and both default to image_only.json. With --gateway-tag
+/// (#718) the change set carries GatewayImageUri too, and the log line ends "with gateway <tag>".
 const STUB_DEPLOY: &str = r#"#!/usr/bin/env bash
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/lib/changeset.sh"
-stack="" yes=0 dry=0
+stack="" yes=0 dry=0 gw=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stack-name) stack=$2; shift 2 ;;
+    --gateway-tag) gw=$2; shift 2 ;;
     --handle|--region|--tag|--relay-stack) shift 2 ;;
     --yes) yes=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -69,19 +71,24 @@ phase=roll
 var="STUB_${key}_${phase}"
 fixture=${!var:-}
 if [[ -z "$fixture" ]]; then var="STUB_${key}_preview"; fixture=${!var:-image_only.json}; fi
+summary=template_summary.json stack_json=stack.json images=(ImageUri=image)
+if [[ -n "$gw" ]]; then
+  summary=template_summary_gateway.json stack_json=stack_gateway.json
+  images+=("GatewayImageUri=gateway-$gw")
+fi
 aws() {
   case "$1 $2" in
-    "cloudformation get-template-summary") cat "$STUB_FIXTURES/template_summary.json" ;;
-    "cloudformation describe-stacks") cat "$STUB_FIXTURES/stack.json" ;;
+    "cloudformation get-template-summary") cat "$STUB_FIXTURES/$summary" ;;
+    "cloudformation describe-stacks") cat "$STUB_FIXTURES/$stack_json" ;;
     "cloudformation describe-change-set") cat "$STUB_FIXTURES/$fixture" ;;
     "cloudformation execute-change-set") echo "execute $stack" >>"$STUB_LOG" ;;
     "cloudformation wait") [[ "$3" != change-set-create-complete ]] || [[ "$fixture" != empty.json ]] ;;
   esac
 }
 CS_PREFIX="[deploy]"
-changeset_apply "$stack" us-east-1 template.yaml ImageUri image "$yes" "$dry"
+changeset_apply "$stack" us-east-1 template.yaml "$yes" "$dry" "${images[@]}"
 rc=$?
-echo "$phase $stack $CS_RESULT" >>"$STUB_LOG"
+echo "$phase $stack $CS_RESULT${gw:+ with gateway $gw}" >>"$STUB_LOG"
 exit $rc
 "#;
 
@@ -114,12 +121,27 @@ fn write_exe(path: &Path, body: &str) {
 struct Roll {
     dir: TempDir,
     sha: String,
+    /// "testnet", or "mainnet" for a roll with the email gateway.
+    network: &'static str,
     /// Fixture names per stack and phase, as (env var, fixture).
     fixtures: Vec<(String, String)>,
 }
 
+/// The gateway stack of a MainNet roll, on relay-1 (#718).
+const GATEWAY: &str = "gw-1";
+
 impl Roll {
+    /// A TestNet roll of the two relays.
     fn new() -> Roll {
+        Roll::build(false)
+    }
+
+    /// A MainNet roll of the two relays, with the email gateway on relay-1's stack.
+    fn with_gateway() -> Roll {
+        Roll::build(true)
+    }
+
+    fn build(gateway: bool) -> Roll {
         let dir = tempfile::tempdir().expect("tempdir");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let origin = dir.path().join("origin.git");
@@ -163,6 +185,11 @@ impl Roll {
             &work,
             &["push", "-q", "origin", "staging", "staging:deployed"],
         );
+        // MainNet rolls only a tagged release.
+        if gateway {
+            git(&work, &["tag", "v0.1.1"]);
+            git(&work, &["push", "-q", "origin", "v0.1.1"]);
+        }
         let sha = git(&work, &["rev-parse", "HEAD"]);
 
         let stubs = dir.path().join("stubs");
@@ -170,17 +197,22 @@ impl Roll {
         write_exe(&stubs.join("aws"), STUB_AWS);
         write_exe(&stubs.join("gh"), "#!/usr/bin/env bash\nexit 0\n");
         write_exe(&stubs.join("docker"), "#!/usr/bin/env bash\nexit 0\n");
-        let mut inventory = format!("NETWORK=testnet\nACCOUNT_ID={ACCOUNT}\n");
+        let network = if gateway { "mainnet" } else { "testnet" };
+        let mut inventory = format!("NETWORK={network}\nACCOUNT_ID={ACCOUNT}\n");
         for stack in RELAYS {
             inventory.push_str(&format!(
                 "RELAY=h-{stack} {stack} us-east-1 express /app/node.json\n"
             ));
+        }
+        if gateway {
+            inventory.push_str(&format!("GATEWAY={GATEWAY} {} us-east-1\n", RELAYS[0]));
         }
         fs::write(dir.path().join("relays.env"), inventory).expect("write inventory");
         fs::write(dir.path().join("log"), "").expect("write log");
         Roll {
             dir,
             sha,
+            network,
             fixtures: Vec::new(),
         }
     }
@@ -232,7 +264,7 @@ impl Roll {
         );
         cmd.current_dir(self.dir.path())
             .env("PATH", path)
-            .env("BINGLE_NETWORK", "testnet")
+            .env("BINGLE_NETWORK", self.network)
             .env("BINGLE_RELAYS_FILE", self.dir.path().join("relays.env"))
             .env("BINGLE_NO_RECORD", "1")
             .env("START_TIMEOUT", "5")
@@ -460,6 +492,63 @@ pub fn with_no_terminal_a_stack_that_needs_review_stops_before_any_change() {
         vec!["preview relay-1 dry-run", "preview relay-2 dry-run"],
         "log at {}",
         roll.log_path().display()
+    );
+}
+
+#[test]
+pub fn a_relay_with_the_gateway_rolls_both_images_in_one_change_set() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&[], None);
+    let text = printed(&out);
+    assert!(out.status.success(), "the roll failed: {text}");
+    assert_eq!(
+        roll.log(),
+        vec![
+            "preview relay-1 dry-run with gateway 0.1.1",
+            "preview relay-2 dry-run",
+            "build",
+            "build",
+            "execute relay-1",
+            "roll relay-1 executed with gateway 0.1.1",
+            "execute relay-2",
+            "roll relay-2 executed",
+        ],
+        "relay-1 and its gateway share one change set, executed once (#718)"
+    );
+    assert!(
+        text.contains(&format!("gateway {GATEWAY} is running")),
+        "the gateway is health-gated with its relay: {text}"
+    );
+    assert!(
+        !text.contains("deploy_gateway.sh"),
+        "no separate gateway step: {text}"
+    );
+}
+
+#[test]
+pub fn a_dry_run_names_the_combined_step() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&["--dry-run"], None);
+    let text = printed(&out);
+    assert!(out.status.success(), "the dry run failed: {text}");
+    assert!(
+        text.contains(
+            "--stack-name relay-1 --region us-east-1 --tag 0.1.1 --express --gateway-tag 0.1.1"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "(one change set for the relay and gateway {GATEWAY})"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        roll.log(),
+        vec![
+            "preview relay-1 dry-run with gateway 0.1.1",
+            "preview relay-2 dry-run"
+        ]
     );
 }
 

@@ -1,11 +1,12 @@
 # aws/lib/changeset.sh: apply the checked-out CloudFormation template to an existing stack through
-# a change set, changing only the image parameter (issue #528). Sourced by aws/deploy_relay.sh and
+# a change set, changing only its image parameters (issue #528): the relay's ImageUri, and on a relay
+# stack that runs the email gateway, its GatewayImageUri too, in the same change set (#718). Sourced by aws/deploy_relay.sh and
 # aws/deploy_gateway.sh on their --redeploy-only path, which scripts/roll_relays.sh uses.
 #
 # A redeploy used to run `update-stack --use-previous-template`, so a template change never reached
 # a running stack through a roll. Now each redeploy:
 #   1. creates a change set from the template in this checkout, keeping every stack parameter the
-#      template still has (UsePreviousValue) except the image;
+#      template still has (UsePreviousValue) except the images;
 #   2. prints its resource changes and classifies them (changeset_classify);
 #   3. executes it without asking when every change is in the expected set (the task definition,
 #      the service picking it up), and otherwise asks y/N, unless --yes was given.
@@ -145,9 +146,10 @@ for c in changes:
 PY
 }
 
-# changeset_parameters <template summary json> <describe-stacks json> <image key> <image value> <out file>
-# Writes the --parameters JSON for the change set: the image key gets the new value, every other
-# parameter the template declares keeps the stack's value (UsePreviousValue). A parameter the stack
+# changeset_parameters <template summary json> <describe-stacks json> <out file> <key=value>...
+# Writes the --parameters JSON for the change set: each key given gets its new value (one or more:
+# a relay stack with the gateway changes ImageUri and GatewayImageUri together, #718), and every
+# other parameter the template declares keeps the stack's value (UsePreviousValue). A parameter the stack
 # has but the template dropped is left out (CloudFormation rejects it); one the template adds takes
 # its default, and is reported. Exits 2, naming it, when a new parameter has no default: a roll
 # cannot choose its value, so that stack needs a full deploy.
@@ -155,7 +157,17 @@ changeset_parameters() {
   python3 - "$@" <<'PY'
 import json, sys
 
-summary_file, stack_file, image_key, image_value, out_file = sys.argv[1:]
+summary_file, stack_file, out_file = sys.argv[1:4]
+images = {}
+for arg in sys.argv[4:]:
+    key, sep, value = arg.partition("=")
+    if not sep or not key or not value:
+        print(f"an image parameter is key=value, not '{arg}'", file=sys.stderr)
+        sys.exit(2)
+    images[key] = value
+if not images:
+    print("no image parameter given", file=sys.stderr)
+    sys.exit(2)
 with open(summary_file) as f:
     template_params = json.load(f).get("Parameters") or []
 with open(stack_file) as f:
@@ -166,8 +178,8 @@ existing = {p["ParameterKey"] for p in stack.get("Parameters") or []}
 params, missing = [], []
 for p in template_params:
     key = p["ParameterKey"]
-    if key == image_key:
-        params.append({"ParameterKey": key, "ParameterValue": image_value})
+    if key in images:
+        params.append({"ParameterKey": key, "ParameterValue": images[key]})
     elif key in existing:
         params.append({"ParameterKey": key, "UsePreviousValue": True})
     elif "DefaultValue" in p:
@@ -176,8 +188,9 @@ for p in template_params:
         missing.append(key)
 for key in sorted(existing - {p["ParameterKey"] for p in template_params}):
     print(f"parameter {key} is no longer in the template and is dropped", file=sys.stderr)
-if image_key not in {p["ParameterKey"] for p in template_params}:
-    print(f"the template has no {image_key} parameter", file=sys.stderr)
+absent = sorted(set(images) - {p["ParameterKey"] for p in template_params})
+if absent:
+    print(f"the template has no {', '.join(absent)} parameter", file=sys.stderr)
     sys.exit(2)
 if missing:
     print(f"the template adds parameter(s) with no default: {', '.join(missing)}; "
@@ -222,8 +235,8 @@ _cs_delete() { # <stack> <change set name> <region>
   aws cloudformation delete-change-set --stack-name "$1" --change-set-name "$2" --region "$3" >/dev/null 2>&1 || true
 }
 
-# changeset_apply <stack> <region> <template file> <image key> <image value> <yes 0|1> <dry run 0|1>
-# Creates, shows and (unless a dry run, or declined) executes the change set, waiting for the stack
+# changeset_apply <stack> <region> <template file> <yes 0|1> <dry run 0|1> <key=value>...
+# The key=value arguments are the image parameters to change, one or more (#718). Creates, shows and (unless a dry run, or declined) executes the change set, waiting for the stack
 # update. Sets CS_RESULT:
 #   empty          nothing to change; the change set was deleted
 #   dry-run        shown and deleted
@@ -233,7 +246,8 @@ _cs_delete() { # <stack> <change set name> <region>
 #   update-failed  the stack update failed (the caller shows the container logs)
 # Returns 0 for empty, dry-run and executed, 1 otherwise.
 changeset_apply() {
-  local stack=$1 region=$2 template=$3 image_key=$4 image_value=$5 yes=$6 dry_run=$7
+  local stack=$1 region=$2 template=$3 yes=$4 dry_run=$5
+  shift 5
   local tmp name verdict answer line rc=0
   CS_RESULT=failed
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/changeset.XXXXXX")
@@ -244,7 +258,7 @@ changeset_apply() {
     echo "$CS_PREFIX ✗ could not read the template $template or the stack $stack" >&2
     rm -rf "$tmp"; return 1
   fi
-  changeset_parameters "$tmp/summary.json" "$tmp/stack.json" "$image_key" "$image_value" "$tmp/params.json" 2>"$tmp/params.log" || rc=$?
+  changeset_parameters "$tmp/summary.json" "$tmp/stack.json" "$tmp/params.json" "$@" 2>"$tmp/params.log" || rc=$?
   while IFS= read -r line; do echo "$CS_PREFIX   $line"; done <"$tmp/params.log"
   if [[ $rc -ne 0 ]]; then
     echo "$CS_PREFIX ✗ could not build the parameters for stack '$stack' from $template" >&2
@@ -271,7 +285,7 @@ changeset_apply() {
 
   case "$verdict" in
     empty)
-      echo "$CS_PREFIX Stack '$stack' already matches the template and image: nothing to change."
+      echo "$CS_PREFIX Stack '$stack' already matches the template and images: nothing to change."
       _cs_delete "$stack" "$name" "$region"; CS_RESULT=empty; rm -rf "$tmp"; return 0 ;;
     failed)
       echo "$CS_PREFIX ✗ change set on stack '$stack' failed: $(sed -n 2p "$tmp/verdict")" >&2
