@@ -23,6 +23,17 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 Every check for 0.4.5 and earlier has run. #687's minified release build check moved to #701, whose fix adds its own entry.
 
+### #718 A MainNet roll restarts the gateway's relay once
+
+- **Merged in:** the PR for #718, first used by the MainNet roll of 0.4.6.
+- **Needs:** that roll, from the release tag (`RELEASING.md`), and read access to the MainNet AWS account.
+- **Steps:**
+  1. Run the roll's dry run, and check the relay stack that carries the gateway shows one change set, with `--gateway-tag` on its `deploy_relay.sh` line and no separate `deploy_gateway.sh` step.
+  2. Run the roll, and note its start time.
+  3. List the relay stack's updates since then: `aws cloudformation describe-stack-events --stack-name <relay stack> --region <region> --query "StackEvents[?ResourceType=='AWS::CloudFormation::Stack' && ResourceStatus=='UPDATE_COMPLETE'].Timestamp"`
+  4. List its service's deployments: `aws ecs describe-services --cluster <relay stack>-Cluster --services <relay service> --region <region> --query 'services[0].events[:6].[createdAt,message]'`
+- **Passes when:** the roll logs "gateway <stack> is running <commit>" right after its relay, the relay stack has one update since the roll started, and the service started one deployment for it, not two.
+
 ### #724 Gateway keeps only a message's ID once it has emailed it
 
 - **Merged in:** the PR for #724, first released in 0.4.6.
