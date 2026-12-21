@@ -94,6 +94,9 @@ pub enum Ipv6Registration {
 impl Engine {
     /// Record the IPv4 STUN state, which decides whether registering over IPv6 is wanted.
     pub(crate) fn note_stun_v4_state(&self, state: StunState) {
+        // Each IPv4 report ends a wait to confirm a new public IP (issue #721).
+        self.ipv4_report_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self.stun_v4_state.lock() {
             Ok(mut g) => *g = state,
             Err(_) => tracing::error!("[Engine] stun_v4_state lock poisoned; IPv4 state not noted"),

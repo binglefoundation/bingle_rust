@@ -103,6 +103,14 @@ pub const NAT64_RECHECK_DELAY: Duration = Duration::from_secs(10);
 /// issue #40.
 pub const PENDING_IP_CHANGE_POLLS: u32 = 3;
 
+/// How long a new public IPv4 address must go unchanged, with no other IPv4 STUN report, before
+/// the engine confirms it without waiting for more polls (issue #721). The STUN finder reports
+/// only a change of state or endpoint, so a stable new address is reported once: counting
+/// reports alone never reached [`PENDING_IP_CHANGE_POLLS`] behind a NAT that keeps its port, and
+/// a device that moved networks kept its old classification until a restart. No report in this
+/// time means the finder's repolls still map to that address.
+pub const PENDING_IP_CONFIRM_DELAY: Duration = Duration::from_secs(20);
+
 /// How a newly observed STUN public address relates to the one the engine is committed to.
 /// Drives whether we tear down and whether we commit the new address. See issue #40.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +297,11 @@ pub struct Engine {
     // whenever a poll matches the committed IP (flap resolved) or a port-only change arrives.
     // See stun_consistent_process / issue #40.
     pending_ip_change: Mutex<Option<(Ipv4Addr, u32)>>,
+    // Counts IPv4 STUN reports, so a scheduled confirmation of a pending IP change can tell
+    // whether another report came first (issue #721).
+    ipv4_report_generation: std::sync::atomic::AtomicU64,
+    // How long a pending IP change waits for confirmation (PENDING_IP_CONFIRM_DELAY; tests).
+    pending_ip_confirm_delay: Mutex<Duration>,
     stun: Mutex<Option<SharedStunFinder>>, // background STUN
     relay_finder: Mutex<Option<Arc<RelayFinder>>>, // used to locate peer relay
     // Relays that recently could not be reached, skipped by relay selection for a cooldown.
@@ -365,6 +378,9 @@ pub struct Engine {
     // The IPv6 triangle test run for last_public_addr6 (#499), if one was sent; forgotten when
     // that address changes.
     ipv6_triangle_run: Mutex<Option<triangle_v6::Ipv6TriangleRun>>,
+    // The IPv6 mapped address and reason last logged for not sending its triangle test, so each
+    // is logged once (issue #721).
+    ipv6_triangle_skip_logged: Mutex<Option<(SocketAddr, String)>>,
     // The IPv4 triangle test run in flight (#705), whose tag a test 3 must carry; forgotten when
     // the public IPv4 address changes.
     ipv4_triangle_run: Mutex<Option<triangle_v4::Ipv4TriangleRun>>,
@@ -869,6 +885,7 @@ impl Engine {
             ipv4_settle_grace: Mutex::new(register_v6::IPV4_SETTLE_GRACE),
             ipv6_triangle: Mutex::new(Ipv6Triangle::Untested),
             ipv6_triangle_run: Mutex::new(None),
+            ipv6_triangle_skip_logged: Mutex::new(None),
             ipv4_triangle_run: Mutex::new(None),
             triangle_relay: Mutex::new(None),
             local_addrs: Mutex::new(Arc::new(crate::util::local_addrs::SystemLocalAddrs)),
@@ -902,6 +919,8 @@ impl Engine {
             }),
             on_listening_cb: Arc::new(Mutex::new(None)),
             pending_ip_change: Mutex::new(None),
+            ipv4_report_generation: std::sync::atomic::AtomicU64::new(0),
+            pending_ip_confirm_delay: Mutex::new(PENDING_IP_CONFIRM_DELAY),
             peer_ddb_records: Mutex::new(None),
             signon_complete: Arc::new((Mutex::new(false), Condvar::new())),
             seen_endpoints: Arc::new(Mutex::new(seen_endpoints::SeenEndpoints::new())),
@@ -2810,6 +2829,7 @@ impl Engine {
                     PublicAddrChange::Reset
                 } else {
                     *g = Some((*new.ip(), count));
+                    drop(g);
                     tracing::info!(
                         "[Engine] STUN IP change candidate {:?} -> {:?} ({}/{} polls); waiting for stability before reset",
                         prev,
@@ -2817,9 +2837,76 @@ impl Engine {
                         count,
                         PENDING_IP_CHANGE_POLLS
                     );
+                    self.schedule_pending_ip_confirm(new);
                     PublicAddrChange::PendingIpDebounce
                 }
             }
+        }
+    }
+
+    /// Confirm the pending public IP change to `new` after [`PENDING_IP_CONFIRM_DELAY`], unless
+    /// another IPv4 STUN report comes first (issue #721). The finder reports only changes, so no
+    /// report means its repolls still map to `new`.
+    fn schedule_pending_ip_confirm(&self, new: SocketAddrV4) {
+        use std::sync::atomic::Ordering;
+        let generation = self.ipv4_report_generation.load(Ordering::SeqCst);
+        let delay = self
+            .pending_ip_confirm_delay
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(PENDING_IP_CONFIRM_DELAY);
+        let api_weak = self.bingle_api.clone();
+        let span = self.span();
+        std::thread::spawn(move || {
+            let _guard = span.enter();
+            std::thread::sleep(delay);
+            let Some(api) = api_weak.upgrade() else {
+                return;
+            };
+            api.with_engine(&mut |e| e.confirm_pending_ip_change(new, generation));
+        });
+    }
+
+    /// Commit the pending public IP change to `new` when it is still pending, no IPv4 STUN report
+    /// has come since `generation`, and IPv4 STUN still agrees on an address (issue #721): as if
+    /// the remaining polls had been reported, which resets and re-registers on the new address.
+    fn confirm_pending_ip_change(&self, new: SocketAddrV4, generation: u64) {
+        use std::sync::atomic::Ordering;
+        if self.ipv4_report_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if !matches!(
+            self.stun_v4_state(),
+            crate::stun::StunState::Consistent | crate::stun::StunState::Single
+        ) {
+            return;
+        }
+        {
+            let Ok(mut g) = self.pending_ip_change.lock() else {
+                return;
+            };
+            match *g {
+                Some((ip, _)) if ip == *new.ip() => {
+                    *g = Some((ip, PENDING_IP_CHANGE_POLLS - 1));
+                }
+                _ => return,
+            }
+        }
+        tracing::info!(
+            "[Engine] STUN IP change to {} unchanged for {:?}; confirming",
+            new,
+            self.pending_ip_confirm_delay
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(PENDING_IP_CONFIRM_DELAY)
+        );
+        self.stun_consistent_process(Some(SocketAddr::V4(new)));
+    }
+
+    /// Test helper: shorten the wait before a pending public IP change is confirmed.
+    pub fn test_set_pending_ip_confirm_delay(&self, delay: Duration) {
+        if let Ok(mut g) = self.pending_ip_confirm_delay.lock() {
+            *g = delay;
         }
     }
 
@@ -2904,6 +2991,10 @@ impl Engine {
                     relay.id()
                 );
                 if self.reregister_or_switch(relay) {
+                    // The registration says nothing about the new address's NAT: test it, or a
+                    // device that moved networks keeps the old network's type until a restart
+                    // (issue #721).
+                    self.retest_ipv4_after_move(public_addr);
                     return;
                 }
             }
@@ -3088,43 +3179,7 @@ impl Engine {
             // IPv6 address is published as early as possible (#643; a no-op unless the option is
             // on or the IPv6 mapping isn't consistent yet).
             self.maybe_start_ipv6_triangle();
-            let to_addr = target.address();
-            let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
-            let seen = self.current_seen_endpoints();
-            let nsk = NetworkEndpoint::new_direct(to_addr);
-            if let Some(cb) = self.send_via_bingle.lock().unwrap().clone() {
-                // A tagged run (#705): only a test 3 carrying this tag, from an address this node
-                // hasn't sent to, sets FullCone. Start it before sending so a fast test 3 finds it.
-                let tag = self.begin_ipv4_triangle(checking_ep);
-                let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
-                    app: None,
-                    checking_endpoint: checking_ep.into(),
-                    do_not_use_endpoints: seen,
-                    tag: Some(tag.to_string()),
-                }));
-                let json_val = crate::messages::marshal::to_json_value(&msg);
-                // Use the relay's actual Algorand address (base32) as the user id.
-                let uid = target.id().to_string();
-                let ok = cb(&nsk, &uid, json_val);
-                tracing::info!(
-                    "[Engine] TriangleTest1 send_via_bingle to {} (uid=base32 relay id, tag={}) -> {}",
-                    to_addr,
-                    tag,
-                    ok
-                );
-                if ok {
-                    self.await_ipv4_triangle_response(tag);
-                } else {
-                    self.remove_pending(&tag);
-                }
-            } else {
-                tracing::info!(
-                    "[Engine][WARN] send_via_bingle not installed; cannot send TriangleTest1 to {}",
-                    to_addr
-                );
-                #[allow(unused)]
-                {}
-            }
+            self.send_ipv4_triangle_test1(&target, public_addr);
         } else {
             tracing::warn!(
                 "[Engine][WARN] TrianglePing path active but no destination to send TriangleTest1; setting NoConnection"
@@ -3134,6 +3189,84 @@ impl Engine {
             self.notify_listening(false);
             self.reset_stun_finder();
         }
+    }
+
+    /// Send `TriangleTest1` for the public IPv4 endpoint `public_addr` to `target`, over IPv4, and
+    /// wait for the response on a thread. Without a public address, the relay's own address is
+    /// sent as the endpoint to check, as before.
+    fn send_ipv4_triangle_test1(&self, target: &RelayInfo, public_addr: Option<SocketAddrV4>) {
+        let to_addr = target.address();
+        let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
+        let seen = self.current_seen_endpoints();
+        let nsk = NetworkEndpoint::new_direct(to_addr);
+        let Some(cb) = self.send_via_bingle.lock().ok().and_then(|g| g.clone()) else {
+            tracing::info!(
+                "[Engine][WARN] send_via_bingle not installed; cannot send TriangleTest1 to {}",
+                to_addr
+            );
+            return;
+        };
+        // A tagged run (#705): only a test 3 carrying this tag, from an address this node hasn't
+        // sent to, sets FullCone. Start it before sending so a fast test 3 finds it.
+        let tag = self.begin_ipv4_triangle(checking_ep);
+        let msg = Message::Relay(RelayMessage::TriangleTest1(RelayTriangleTest1 {
+            app: None,
+            checking_endpoint: checking_ep.into(),
+            do_not_use_endpoints: seen,
+            tag: Some(tag.to_string()),
+        }));
+        let json_val = crate::messages::marshal::to_json_value(&msg);
+        // Use the relay's actual Algorand address (base32) as the user id.
+        let uid = target.id().to_string();
+        let ok = cb(&nsk, &uid, json_val);
+        tracing::info!(
+            "[Engine] TriangleTest1 send_via_bingle to {} (uid=base32 relay id, tag={}) -> {}",
+            to_addr,
+            tag,
+            ok
+        );
+        if ok {
+            self.await_ipv4_triangle_response(tag);
+        } else {
+            self.remove_pending(&tag);
+        }
+    }
+
+    /// After a committed public IPv4 address change re-registered with the home relay, run the
+    /// IPv4 triangle test for the new address through that relay (issue #721). The registration
+    /// stored `Restricted` (or kept `Symmetric`), so the test's registration fallback has nothing
+    /// to do; a test 3 for the new address makes it `FullCone`. Not run while registered over
+    /// IPv6, or with no public IPv4 address, saying why in the log.
+    fn retest_ipv4_after_move(&self, public_addr: Option<SocketAddrV4>) {
+        let Some(public_addr) = public_addr else {
+            tracing::info!("[Engine] IPv4 triangle after a move: no public IPv4 address; not run");
+            return;
+        };
+        if self.relay_family() != crate::stun::AddrFamily::V4 {
+            tracing::info!(
+                "[Engine] IPv4 triangle after a move: registered over {:?}; not run",
+                self.relay_family()
+            );
+            return;
+        }
+        let Some(relay) = self
+            .last_registered_relay
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+        else {
+            tracing::info!("[Engine] IPv4 triangle after a move: no home relay; not run");
+            return;
+        };
+        tracing::info!(
+            "[Engine] IPv4 triangle after a move: testing {} through home relay {}",
+            public_addr,
+            relay.id()
+        );
+        if let Ok(mut g) = self.triangle_relay.lock() {
+            *g = Some(relay.clone());
+        }
+        self.send_ipv4_triangle_test1(&relay, Some(public_addr));
     }
 
     /// Reset the STUN finder's state to None, so its next answers are reported as state changes

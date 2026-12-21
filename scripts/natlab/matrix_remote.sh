@@ -27,10 +27,13 @@ PRESETS=(dual v4only v6only nat64 symmetric)
 # Through natlab's AWS entry node: a public IPv4 address behind a chosen NAT type and a public IPv6
 # address no home router filters. They run only when the Pi is attached to an entry node.
 AWS_PRESETS=(aws-open aws-restricted aws-portrestricted aws-symmetric)
-SCENARIOS=(v4-lost-and-back network-gone network-gone-v6 v6-lost)
+SCENARIOS=(v4-lost-and-back network-gone network-gone-v6 v6-lost move-to-aws-open)
 # How long after the link goes down both families must read no connection: one 20 s keep-alive,
 # the failed send, and a margin. Waiting for the STUN check to give up takes about a minute (#720).
 GONE_SECS=45
+# How long after moving networks the new network must be classified: a STUN round, the wait to
+# confirm a new public address (PENDING_IP_CONFIRM_DELAY, 20 s), and both triangle tests (#721).
+MOVE_SECS=240
 # A STUN round is about a minute; the waits below allow one round plus a margin.
 CLASSIFY_SECS=180
 CHANGE_SECS=150
@@ -58,6 +61,7 @@ describe() {
     network-gone) echo "every network taken away while registered over IPv4: no connection on both families within a keep-alive (#706)" ;;
     network-gone-v6) echo "every network taken away while registered over IPv6: no connection on both families within a keep-alive (#720)" ;;
     v6-lost) echo "IPv6 taken away while registered over it: moves to IPv4 without stopping (#689)" ;;
+    move-to-aws-open) echo "moved from the home network to the AWS entry node's open preset mid-session: FullCone and Open without a restart (#721)" ;;
     *) echo "$1" ;;
   esac
 }
@@ -272,6 +276,38 @@ scenario_v6_lost() {
     result "$name" FAIL "not on IPv4 ${CHANGE_SECS} s after IPv6 was blocked; last: $(last_report)"
   fi
   natlab mode --ipv6 open >/dev/null
+  stop_cli
+}
+
+# #721: a move to another network mid-session, as a phone that changes Wi-Fi networks: from the
+# home network (dual) to the AWS entry node's open preset, with a new public IPv4 address and a new
+# IPv6 /64. Without a restart, the client must test both families again and reach FullCone and
+# Open. Needs the AWS entry node.
+scenario_move_to_aws_open() {
+  local name=move-to-aws-open t mark
+  if ! aws_attached; then
+    if [[ $ONLY == all ]]; then
+      result "$name" SKIP "no AWS entry node attached (scripts/natlab_matrix.sh --aws brings one up)"
+    else
+      result "$name" FAIL "asked for, but no AWS entry node is attached"
+    fi
+    return
+  fi
+  announce "$name"
+  join_lab dual
+  start_cli "$name"
+  if ! wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS" >/dev/null; then
+    stop_cli
+    result "$name" FAIL "never classified on the home network; last: $(last_report)"
+    return
+  fi
+  mark=$(report_count)
+  join_lab aws-open
+  if t=$(wait_report 'listening=true nat_type=FullCone nat_type_v6=Open' "$MOVE_SECS" "$mark"); then
+    result "$name" PASS "FullCone and Open ${t} s after the move"
+  else
+    result "$name" FAIL "not FullCone and Open ${MOVE_SECS} s after the move; last: $(last_report)"
+  fi
   stop_cli
 }
 

@@ -674,6 +674,7 @@ It runs in this order:
      - `v4-lost-and-back` (#707): IPv4 blocked, then restored. IPv4 must be classified again within 150 s.
      - `network-gone` (#706) and `network-gone-v6` (#720): the client's link goes down while registered over IPv4 (`--ip-family v4`) or over IPv6 (`--ip-family v6`). Both families must read no connection (`nat_type=NoConnection` with `nat_type_v6` `None` or `NoConnection`, or `listening=false`) within 45 s, about one keep-alive. `ip_family_in_use=None` alone doesn't count, as it was reported at once while the types still showed a connection.
      - `v6-lost` (#689): IPv6 blocked while registered over it. The client must move to IPv4 without stopping. This is skipped if the client never registered over IPv6.
+     - `move-to-aws-open` (#721): the client starts on `dual`, then the lab switches to `aws-open` and the client rejoins, as a phone moving networks does. Without a restart it must report `nat_type=FullCone nat_type_v6=Open` within 240 s. It needs the AWS entry node (`--aws`), and is skipped without one.
 5. Prints a `RESULT <name> PASS|FAIL|SKIP <detail>` line for each, copies the logs to `tmp/natlab_matrix/<time>/`, and exits non-zero on any failure. The lab's mode is restored at the end.
 
 The expectations depend on the lab's uplink. `scripts/natlab/expect_starlink.conf` is for Starlink: IPv4 behind carrier-grade NAT, and an IPv6 firewall that blocks unsolicited inbound, so IPv6 is `OpenFirewalled` at best. For another uplink, copy it and pass `--expect`.

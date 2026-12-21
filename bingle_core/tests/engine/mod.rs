@@ -161,3 +161,6 @@ pub mod reregister_after_reset;
 
 #[path = "nat64_switch.rs"]
 pub mod nat64_switch;
+
+#[path = "network_move_retest.rs"]
+pub mod network_move_retest;
