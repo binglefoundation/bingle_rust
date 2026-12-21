@@ -146,25 +146,57 @@ impl Engine {
             );
             self.set_nat_type(NatType::Restricted);
         }
+        // An answer over IPv6 shows IPv6 has a route again, and restores its classification
+        // (issue #720).
+        if ok && family == AddrFamily::V6 {
+            self.clear_ipv6_no_route();
+        }
         self.report_listening_change();
         self.maybe_schedule_rerank();
     }
 
     /// Note that an exchange with the home relay over `family` failed because this device has no
-    /// route to that family at all (issue #706), as when every network is gone. IPv4 then has no
-    /// connection, unless IPv4 goes through NAT64, which carries it over IPv6; that is reported at
-    /// once, rather than after the next STUN round. Call it before `note_relay_exchange` for the
-    /// same failure, which reports it. IPv6 is left to its own classification.
+    /// route to that family at all, as when every network is gone. That family then has no
+    /// connection, reported at once rather than after its next STUN round: IPv4 (issue #706)
+    /// unless IPv4 goes through NAT64, which carries it over IPv6, and IPv6 (issue #720).
+    ///
+    /// Registered over IPv6, the keep-alive never tries IPv4, so on an IPv6 no-route IPv4 is
+    /// also set to `NoConnection` when the device has no IPv4 address at all (and IPv4 doesn't go
+    /// through NAT64): without it the IPv4 type stayed at its last value, and the app showed a
+    /// connection, until the IPv4 STUN check gave up about a minute later. Call it before
+    /// `note_relay_exchange` for the same failure, which reports it.
     pub fn note_relay_no_route(&self, family: AddrFamily) {
-        if family != AddrFamily::V4 || self.nat64().ipv4_through_nat64() {
+        match family {
+            AddrFamily::V4 => self.mark_ipv4_no_connection("no route to the home relay over IPv4"),
+            AddrFamily::V6 => {
+                self.mark_ipv6_no_route();
+                if self.device_has_no_ipv4_address() {
+                    self.mark_ipv4_no_connection("no route over IPv6, and no IPv4 address");
+                }
+            }
+        }
+    }
+
+    /// Set IPv4 to `NoConnection`, logging `why`, unless IPv4 goes through NAT64.
+    fn mark_ipv4_no_connection(&self, why: &str) {
+        if self.nat64().ipv4_through_nat64() || self.nat_type() == NatType::NoConnection {
             return;
         }
-        if self.nat_type() != NatType::NoConnection {
-            tracing::info!(
-                "[Engine] no route to the home relay over IPv4; IPv4 type {:?} -> NoConnection",
-                self.nat_type()
-            );
-            self.set_nat_type(NatType::NoConnection);
+        tracing::info!(
+            "[Engine] {why}; IPv4 type {:?} -> NoConnection",
+            self.nat_type()
+        );
+        self.set_nat_type(NatType::NoConnection);
+    }
+
+    /// Whether the device has no IPv4 address on its active interface.
+    fn device_has_no_ipv4_address(&self) -> bool {
+        match self.local_addrs.lock() {
+            Ok(source) => source.local_ipv4().is_none(),
+            Err(_) => {
+                tracing::error!("[Engine] local_addrs lock poisoned; IPv4 address not checked");
+                false
+            }
         }
     }
 

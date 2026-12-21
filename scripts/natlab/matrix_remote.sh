@@ -27,7 +27,10 @@ PRESETS=(dual v4only v6only nat64 symmetric)
 # Through natlab's AWS entry node: a public IPv4 address behind a chosen NAT type and a public IPv6
 # address no home router filters. They run only when the Pi is attached to an entry node.
 AWS_PRESETS=(aws-open aws-restricted aws-portrestricted aws-symmetric)
-SCENARIOS=(v4-lost-and-back network-gone v6-lost)
+SCENARIOS=(v4-lost-and-back network-gone network-gone-v6 v6-lost)
+# How long after the link goes down both families must read no connection: one 20 s keep-alive,
+# the failed send, and a margin. Waiting for the STUN check to give up takes about a minute (#720).
+GONE_SECS=45
 # A STUN round is about a minute; the waits below allow one round plus a margin.
 CLASSIFY_SECS=180
 CHANGE_SECS=150
@@ -52,7 +55,8 @@ describe() {
     aws-portrestricted) echo "AWS entry node, port-restricted cone IPv4, firewalled IPv6: Restricted" ;;
     aws-symmetric) echo "AWS entry node, symmetric IPv4, firewalled IPv6: Symmetric" ;;
     v4-lost-and-back) echo "IPv4 taken away mid-session, then back: loss reported, then IPv4 classified again (#707)" ;;
-    network-gone) echo "every network taken away mid-session: no connection reported within a keep-alive (#706)" ;;
+    network-gone) echo "every network taken away while registered over IPv4: no connection on both families within a keep-alive (#706)" ;;
+    network-gone-v6) echo "every network taken away while registered over IPv6: no connection on both families within a keep-alive (#720)" ;;
     v6-lost) echo "IPv6 taken away while registered over it: moves to IPv4 without stopping (#689)" ;;
     *) echo "$1" ;;
   esac
@@ -98,13 +102,15 @@ cleanup() {
   fi
 }
 
-# Starts bingle_cli in the lab, logging to <dir>/logs/<name>.log. Each run reads its own copy of
-# the passphrase, which bingle_cli deletes once read; the phrase is never on a command line.
+# Starts bingle_cli in the lab, logging to <dir>/logs/<name>.log, with any further arguments
+# passed on to `bingle_cli run`. Each run reads its own copy of the passphrase, which bingle_cli
+# deletes once read; the phrase is never on a command line.
 start_cli() {
   local name=$1
+  shift
   CLI_LOG=$LOGS/$name.log
   install -m 0600 "$SHM/phrase.master" "$SHM/phrase.$name"
-  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info >"$CLI_LOG" 2>&1 &
+  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info "$@" >"$CLI_LOG" 2>&1 &
 }
 
 stop_cli() {
@@ -207,27 +213,41 @@ scenario_v4_lost_and_back() {
   stop_cli
 }
 
-# #706: every network gone (the client's link down); the loss must be reported promptly.
-scenario_network_gone() {
-  local name=network-gone t mark
+# Every network gone (the client's link down) while registered over <family> (v4 or v6): both
+# families must read no connection, which is what turns the app's indicator red, within a
+# keep-alive. `ip_family_in_use=None` alone isn't enough: it was reported at once while the types
+# still showed a connection for about a minute (#720).
+network_gone() {
+  local name=$1 family=$2 t mark registered
   announce "$name"
   join_lab dual
-  start_cli "$name"
-  if ! wait_report "listening=true .*$CLASSIFIED" "$CLASSIFY_SECS" >/dev/null; then
+  start_cli "$name" --ip-family "$family"
+  if [[ $family == v6 ]]; then
+    registered='listening=true .*ip_family_in_use=(V6|Both)'
+  else
+    registered="listening=true .*$CLASSIFIED.*ip_family_in_use=(V4|Both)"
+  fi
+  if ! wait_report "$registered" "$CLASSIFY_SECS" >/dev/null; then
     stop_cli
-    result "$name" FAIL "IPv4 never classified before the change"
+    result "$name" FAIL "never registered over $family before the change; last: $(last_report)"
     return
   fi
   mark=$(report_count)
   natlab client exec -- ip link set dev natlab-t1 down
-  if t=$(wait_report 'ip_family_in_use=None' 60 "$mark"); then
+  if t=$(wait_report 'listening=false|nat_type=NoConnection nat_type_v6=(None|NoConnection)' "$GONE_SECS" "$mark"); then
     result "$name" PASS "no connection reported ${t} s after the link went down"
   else
-    result "$name" FAIL "no connection not reported within 60 s of the link going down; last: $(last_report)"
+    result "$name" FAIL "no connection on both families within ${GONE_SECS} s of the link going down; last: $(last_report)"
   fi
   natlab client rejoin >/dev/null
   stop_cli
 }
+
+# #706: every network gone while registered over IPv4.
+scenario_network_gone() { network_gone network-gone v4; }
+
+# #720: every network gone while registered over IPv6.
+scenario_network_gone_v6() { network_gone network-gone-v6 v6; }
 
 # #689: IPv6 lost while registered over it; the client must move to IPv4 without a reset.
 scenario_v6_lost() {

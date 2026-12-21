@@ -147,6 +147,9 @@ pub mod stun_lookup_ipv4;
 #[path = "ipv4_translator.rs"]
 pub mod ipv4_translator;
 
+#[path = "ipv6_no_route.rs"]
+pub mod ipv6_no_route;
+
 #[path = "ipv6_settle.rs"]
 pub mod ipv6_settle;
 

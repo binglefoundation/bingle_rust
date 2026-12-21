@@ -16,7 +16,8 @@
 #   --seconds          how long bingle_cli runs in each preset (default 120)
 #   --only             a comma-separated subset of: dual v4only v6only nat64 symmetric
 #                      aws-open aws-restricted aws-portrestricted aws-symmetric
-#                      v4-lost-and-back (#707) network-gone (#706) v6-lost (#689)
+#                      v4-lost-and-back (#707) network-gone (#706) network-gone-v6 (#720)
+#                      v6-lost (#689)
 #   --binary           an aarch64 Linux bingle_cli to use instead of building this checkout
 #   --node-file        the Algorand node file (default nodely_staging_testnet_node.json); TestNet only
 #   --aws              a natlab checkout: bring its AWS entry node up first (aws/natlab_aws.sh up, about
@@ -72,7 +73,7 @@ grep -qi testnet <<<"$(basename "$NODE_FILE")" || die "the node file must be a T
 [[ $SECS =~ ^[0-9]+$ && $SECS -ge 60 ]] || die "--seconds is a whole number, at least 60 (STUN and the triangle test take about 30 s)"
 if [[ $ONLY != all ]]; then
   for name in ${ONLY//,/ }; do
-    [[ " dual v4only v6only nat64 symmetric aws-open aws-restricted aws-portrestricted aws-symmetric v4-lost-and-back network-gone v6-lost " == *" $name "* ]] || die "unknown --only name: $name"
+    [[ " dual v4only v6only nat64 symmetric aws-open aws-restricted aws-portrestricted aws-symmetric v4-lost-and-back network-gone network-gone-v6 v6-lost " == *" $name "* ]] || die "unknown --only name: $name"
   done
 fi
 AWS_SCRIPT=""

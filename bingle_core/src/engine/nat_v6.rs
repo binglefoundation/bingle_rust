@@ -103,3 +103,15 @@ pub fn settle_nat_v6(classified: NatTypeV6, state: StunState, round_unanswered: 
         classified
     }
 }
+
+/// Apply a no-route finding to `classified` (issue #720): with `no_route`, an exchange with the
+/// home relay over IPv6 failed because the device has no route to it, so IPv6 has no connection
+/// whatever the last STUN answer said. `None` (no IPv6 route on the host at all) is kept, as it
+/// says more.
+pub fn no_route_nat_v6(classified: NatTypeV6, no_route: bool) -> NatTypeV6 {
+    if no_route && classified != NatTypeV6::None {
+        NatTypeV6::NoConnection
+    } else {
+        classified
+    }
+}

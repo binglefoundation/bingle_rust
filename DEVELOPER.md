@@ -672,7 +672,7 @@ It runs in this order:
    - **Presets:** for each of `dual`, `v4only`, `v6only`, `nat64` and `symmetric`, it runs `bingle_cli` for `--seconds` (default 120), then compares the last report with that preset's line in the expectations file.
    - **Scenarios:** each changes the network while `bingle_cli` runs.
      - `v4-lost-and-back` (#707): IPv4 blocked, then restored. IPv4 must be classified again within 150 s.
-     - `network-gone` (#706): the client's link goes down. `ip_family_in_use=None` must be reported within 60 s.
+     - `network-gone` (#706) and `network-gone-v6` (#720): the client's link goes down while registered over IPv4 (`--ip-family v4`) or over IPv6 (`--ip-family v6`). Both families must read no connection (`nat_type=NoConnection` with `nat_type_v6` `None` or `NoConnection`, or `listening=false`) within 45 s, about one keep-alive. `ip_family_in_use=None` alone doesn't count, as it was reported at once while the types still showed a connection.
      - `v6-lost` (#689): IPv6 blocked while registered over it. The client must move to IPv4 without stopping. This is skipped if the client never registered over IPv6.
 5. Prints a `RESULT <name> PASS|FAIL|SKIP <detail>` line for each, copies the logs to `tmp/natlab_matrix/<time>/`, and exits non-zero on any failure. The lab's mode is restored at the end.
 
