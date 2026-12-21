@@ -277,12 +277,20 @@ impl UdpNetworkMux {
         self.mode
     }
 
-    /// Use `nat64` to reach IPv4 peers when the network has no IPv4 route (issue #496). Has no
-    /// effect on an IPv4 socket. Set once, before the mux starts; a later call is ignored.
+    /// Use `nat64` to reach IPv4 peers when the network has no IPv4 route (issue #496), and to
+    /// record sends that fail for lack of any local route, which the engine reads (issues #659,
+    /// #706). An IPv4 socket can't send through a translator, so on one it only records: without
+    /// it, losing every network while IPv4-only was reported only when the relay timed out. Set
+    /// once, before the mux starts; a later call is ignored.
     pub fn set_nat64(&self, nat64: Arc<crate::util::nat64::Nat64>) {
-        if self.mode != SocketMode::V4 && self.nat64.set(nat64).is_err() {
+        if self.nat64.set(nat64).is_err() {
             debug!("[UdpNetworkMux] NAT64 already set; ignoring");
         }
+    }
+
+    /// Whether this socket can send through a NAT64 translator: only one that can send IPv6.
+    fn can_translate(&self) -> bool {
+        self.mode != SocketMode::V4
     }
 
     /// The peer address as the layers above the socket know it: IPv4-mapped and NAT64-synthesised
@@ -306,6 +314,7 @@ impl UdpNetworkMux {
         }
         let nat64 = self.nat64.get();
         if let Some(n) = nat64
+            && self.can_translate()
             && to.is_ipv4()
             && (self.mode == SocketMode::V6Only || n.no_ipv4_route())
         {
@@ -331,7 +340,7 @@ impl UdpNetworkMux {
                     && to.is_ipv4()
                     && crate::util::nat64::is_no_route_error(&e)
                 {
-                    if n.mark_no_ipv4_route() {
+                    if self.can_translate() && n.mark_no_ipv4_route() {
                         return self.send_synthesised(sock, buf, to, n);
                     }
                     if crate::util::nat64::is_network_unreachable_error(&e) {
