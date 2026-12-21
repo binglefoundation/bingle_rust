@@ -63,13 +63,6 @@ pub fn family_in_use(
     )
 }
 
-/// Whether IPv4 traffic to the home relay goes through NAT64: the last relay exchange went over
-/// IPv4 while IPv4 sends go through NAT64, by the engine's own synthesis or by the device's
-/// IPv4-to-IPv6 translator (issue #676).
-pub fn ipv4_via_nat64(relay_exchange: Option<AddrFamily>, ipv4_through_nat64: bool) -> bool {
-    relay_exchange == Some(AddrFamily::V4) && ipv4_through_nat64
-}
-
 /// The engine's record of relay exchanges, and what was last reported.
 #[derive(Default)]
 pub(crate) struct FamilyInUseState {
@@ -95,12 +88,15 @@ impl Engine {
         )
     }
 
-    /// Whether IPv4 traffic to the home relay is going through NAT64 (issue #601).
+    /// Whether this device's IPv4 traffic goes through NAT64 (issue #601): the engine sends IPv4
+    /// through a NAT64 prefix, or the device's own IPv4-to-IPv6 translator carries it (issue #676).
+    ///
+    /// It doesn't depend on the family the home relay is reached over (issue #723). It used to
+    /// count only while the relay was reached over IPv4, so on joining an IPv6-only network while
+    /// registered over IPv6 the app was told only once the registration moved to IPv4, about a
+    /// minute later.
     pub fn ipv4_via_nat64(&self) -> bool {
-        ipv4_via_nat64(
-            self.relay_exchange_family(),
-            self.nat64().ipv4_through_nat64(),
-        )
+        self.nat64().ipv4_through_nat64()
     }
 
     /// Read the device's IPv4 address on its active interface and note whether it is the

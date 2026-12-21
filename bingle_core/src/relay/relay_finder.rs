@@ -259,11 +259,29 @@ impl RelayFinderTrait for RelayFinder {
                 .get()
                 .and_then(|u| u.relay_info_cache().lookup_root_id(id_norm)),
             // Over IPv6 the root is reached at its IPv6 endpoint, when it has one (issue #551).
-            AddrFamily::V6 => roots
-                .into_iter()
-                .find(|relay| relay.id() == id_norm)
-                .and_then(|relay| relay.address_for(AddrFamily::V6))
-                .map(NetworkEndpoint::new_direct),
+            AddrFamily::V6 => {
+                let ipv6_of = |relays: Vec<RelayInfo>| {
+                    relays
+                        .into_iter()
+                        .find(|relay| relay.id() == id_norm)
+                        .map(|relay| relay.address_for(AddrFamily::V6))
+                };
+                match ipv6_of(roots) {
+                    Some(Some(addr)) => Some(NetworkEndpoint::new_direct(addr)),
+                    // Cached without an IPv6 endpoint, as a relay first cached from a status row
+                    // is: ask discovery for it (issue #723).
+                    Some(None) => {
+                        let updater = self.relay_updater.get()?;
+                        if !updater.fill_missing_endpoint6() {
+                            return None;
+                        }
+                        ipv6_of(updater.relay_info_cache().list_root_relays(id_norm, true))
+                            .flatten()
+                            .map(NetworkEndpoint::new_direct)
+                    }
+                    None => None,
+                }
+            }
         }
     }
 

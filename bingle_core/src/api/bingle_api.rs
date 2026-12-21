@@ -533,7 +533,8 @@ pub struct ListeningReport {
     pub nat_type_v6: crate::engine::NatTypeV6,
     /// The IP families the node can be reached over now (issue #601).
     pub ip_family_in_use: crate::engine::IpFamilyInUse,
-    /// Whether IPv4 traffic to the home relay goes through NAT64 (issue #601).
+    /// Whether this device's IPv4 traffic goes through NAT64 (issue #601), whichever family the
+    /// home relay is reached over (issue #723).
     pub ipv4_via_nat64: bool,
 }
 

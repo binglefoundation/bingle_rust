@@ -3,7 +3,7 @@
 // from STUN, and each family published as open counts too.
 
 use bingle_core::api::bingle_api::ListeningReport;
-use bingle_core::engine::family_in_use::{family_in_use, ipv4_via_nat64};
+use bingle_core::engine::family_in_use::family_in_use;
 use bingle_core::engine::{IpFamilyInUse, NatType, NatTypeV6};
 use bingle_core::stun::AddrFamily;
 use std::sync::{Arc, Mutex};
@@ -79,14 +79,6 @@ pub fn nothing_is_in_use_when_the_relay_stops_answering_and_no_family_is_open() 
         family_in_use(true, None, NatType::Restricted, NatTypeV6::OpenFirewalled),
         IpFamilyInUse::None
     );
-}
-
-#[test]
-pub fn ipv4_goes_through_nat64_only_when_the_relay_is_reached_that_way() {
-    assert!(ipv4_via_nat64(Some(AddrFamily::V4), true));
-    assert!(!ipv4_via_nat64(Some(AddrFamily::V4), false));
-    assert!(!ipv4_via_nat64(Some(AddrFamily::V6), true));
-    assert!(!ipv4_via_nat64(None, true));
 }
 
 type Reports = Arc<Mutex<Vec<ListeningReport>>>;
