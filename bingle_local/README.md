@@ -30,7 +30,7 @@ or add it to your `Cargo.toml` directly:
 
 ```toml
 [dependencies]
-bingle_local = "0.4.6"
+bingle_local = "0.4.7"
 ```
 
 Building the crate requires the Rust stable toolchain (2024 edition, Rust 1.85 or newer) via
