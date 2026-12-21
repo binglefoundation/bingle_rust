@@ -350,6 +350,10 @@ pub struct Engine {
     // no IPv6 answer: IPv6 is then settled as NoConnection, not still Unknown (issue #676).
     // Cleared by any other IPv6 state, and on stop.
     ipv6_round_unanswered: std::sync::atomic::AtomicBool,
+    // Set when an exchange with the home relay over IPv6 failed because the device has no route
+    // to it (issue #720): IPv6 is then NoConnection at once, not when its STUN check gives up.
+    // Cleared when the home relay answers over IPv6, when an IPv6 STUN server answers, and on stop.
+    ipv6_no_route: std::sync::atomic::AtomicBool,
     // The latest IPv4 STUN state; None until an IPv4 server answers (issue #551).
     stun_v4_state: Mutex<crate::stun::StunState>,
     // Set while a check for registering over IPv6 is scheduled, so only one runs (issue #551).
@@ -859,6 +863,7 @@ impl Engine {
             last_public_addr6: Mutex::new(None),
             stun_v6: Mutex::new((crate::stun::StunState::None, None)),
             ipv6_round_unanswered: std::sync::atomic::AtomicBool::new(false),
+            ipv6_no_route: std::sync::atomic::AtomicBool::new(false),
             stun_v4_state: Mutex::new(crate::stun::StunState::None),
             ipv6_register_pending: std::sync::atomic::AtomicBool::new(false),
             ipv4_settle_grace: Mutex::new(register_v6::IPV4_SETTLE_GRACE),
@@ -4575,12 +4580,43 @@ impl Engine {
             state == StunState::None,
             std::sync::atomic::Ordering::SeqCst,
         );
+        // A STUN server answered over IPv6, so IPv6 has a route again (issue #720).
+        if matches!(
+            state,
+            StunState::Single | StunState::Consistent | StunState::Inconsistent
+        ) {
+            self.clear_ipv6_no_route();
+        }
         self.reclassify_nat_v6();
         // A new mapping is tested again (a no-op unless the option is on).
         self.maybe_start_ipv6_triangle();
         // With no IPv4 answer, IPv6 carries registration (issue #551), until it too is lost.
         self.on_ipv6_lost();
         self.maybe_schedule_ipv6_registration();
+    }
+
+    /// Note that an exchange with the home relay over IPv6 failed for lack of any route
+    /// (issue #720), and reclassify IPv6, which reports it. Returns whether it was new.
+    pub(crate) fn mark_ipv6_no_route(&self) -> bool {
+        let new = !self
+            .ipv6_no_route
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        if new {
+            tracing::info!("[Engine] no route to the home relay over IPv6; IPv6 -> NoConnection");
+            self.reclassify_nat_v6();
+        }
+        new
+    }
+
+    /// Forget a no-route finding over IPv6 (issue #720) and reclassify IPv6 when there was one.
+    pub(crate) fn clear_ipv6_no_route(&self) {
+        if self
+            .ipv6_no_route
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            tracing::info!("[Engine] IPv6 has a route again; reclassifying IPv6");
+            self.reclassify_nat_v6();
+        }
     }
 
     /// Recompute the IPv6 classification and report it to the app when it changed.
@@ -4600,10 +4636,13 @@ impl Engine {
         };
         let local = source.local_ipv6();
         let round_unanswered = self.ipv6_round_unanswered.load(Ordering::SeqCst);
-        let new = nat_v6::settle_nat_v6(
-            nat_v6::classify_nat_v6(state, ep, &local, triangle),
-            state,
-            round_unanswered,
+        let new = nat_v6::no_route_nat_v6(
+            nat_v6::settle_nat_v6(
+                nat_v6::classify_nat_v6(state, ep, &local, triangle),
+                state,
+                round_unanswered,
+            ),
+            self.ipv6_no_route.load(Ordering::SeqCst),
         );
         let old = NatTypeV6::from_u8(self.nat_type_v6.swap(new as u8, Ordering::SeqCst));
         if new != old {
@@ -4647,6 +4686,7 @@ impl Engine {
             *g = (crate::stun::StunState::None, None);
         }
         self.ipv6_round_unanswered.store(false, Ordering::SeqCst);
+        self.ipv6_no_route.store(false, Ordering::SeqCst);
         if let Ok(mut g) = self.ipv6_triangle.lock() {
             *g = Ipv6Triangle::Untested;
         }

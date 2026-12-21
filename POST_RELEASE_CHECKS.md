@@ -50,3 +50,10 @@ Every check for 0.4.5 and earlier has run. #687's minified release build check m
 - **Needs:** a Debug build of the app (bingle_ux_rn) on 0.4.6 on an iPhone with an account, mobile data off; the natlab lab Wi-Fi presets `dual`, `nat64` and `v4only` (Wi-Fi off and on after each); a second account on a different relay from the phone, run with `bingle_cli chat` (compare its `registered relay` line with the phone's).
 - **Steps:** on each preset, wait for the connection indicator to settle, tap it, then send three messages each way with the second account.
 - **Passes when:** no message shows as failed and each arrives promptly (no 3-minute IPv6 cross-relay failure, and no `has no IPv6 endpoint` in the app's log), and on `nat64` the IPv4 row reads "Through NAT64 (IPv6-only network)" within a few seconds of settling, not a minute later.
+
+### #720 No connection shown at once when every network goes while registered over IPv6
+
+- **Merged in:** the PR for #720, first released in 0.4.6. The natlab matrix's `network-gone-v6` scenario covers the engine side; this is the app's side.
+- **Needs:** a build of the app (bingle_ux_rn) on 0.4.6 on an iPhone with an account, mobile data off; the natlab lab Wi-Fi on `dual`. Can share the device run for #723.
+- **Steps:** join `dual`, wait for the connection indicator to settle, and tap it to check the registration is over IPv6 (IPv6 in use). Turn Wi-Fi off and time how long the indicator takes to turn red. Turn Wi-Fi on again.
+- **Passes when:** the indicator turns red within about 20 s of Wi-Fi going off (it took 57 s on 0.4.5), and returns to its earlier reading after Wi-Fi comes back.
