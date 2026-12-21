@@ -30,6 +30,8 @@ pub mod chat_state;
 #[doc(hidden)]
 pub mod checkrelays;
 #[doc(hidden)]
+pub mod delivered_log;
+#[doc(hidden)]
 pub mod listening_report;
 #[doc(hidden)]
 pub mod logclient;

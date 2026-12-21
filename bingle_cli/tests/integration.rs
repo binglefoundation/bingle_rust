@@ -685,21 +685,24 @@ mod localnet {
             "{email}"
         );
 
-        // The message is also durable in the state file.
+        // Once emailed, the state file keeps the message's id but not its text (issue #724).
         let state_json = std::fs::read_to_string(&support_state).expect("read support state file");
         let state: serde_json::Value =
             serde_json::from_str(&state_json).expect("parse support state file as JSON");
-        let messages = state
-            .get("messages")
-            .and_then(|m| m.as_array())
-            .expect("state file should have a messages array");
         assert!(
-            messages.iter().any(|m| {
-                m.get("sender_handle").and_then(|v| v.as_str()) == Some("peer")
-                    && m.get("text").and_then(|v| v.as_str()) == Some("help please\nsecond line")
-            }),
-            "the message should be stored in the --state_file; messages were:\n{messages:#?}"
+            !state_json.contains("help please"),
+            "the message text should not stay in the --state_file:\n{state_json}"
         );
+        let record = state
+            .get("app_records")
+            .and_then(|r| r.get(bingle_cli::delivered_log::DELIVERED_RECORD))
+            .and_then(|r| r.as_str())
+            .expect("state file should have the delivered-message record");
+        let record: serde_json::Value =
+            serde_json::from_str(record).expect("parse the delivered-message record");
+        let entries = record["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 1, "one message delivered: {record}");
+        assert!(entries[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
     }
 
     /// Run `bingle_cli checkrelays --once` (plus `extra` args) and return its exit code and combined

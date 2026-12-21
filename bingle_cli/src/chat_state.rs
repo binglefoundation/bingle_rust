@@ -287,6 +287,14 @@ impl ChatState {
             .map_err(|e| e.to_string())
     }
 
+    /// Remove the messages with these ids from the history (issue #724), returning how many were
+    /// removed. The caller persists via [`save_state`](ChatState::save_state).
+    pub fn remove_messages(&mut self, ids: &[String]) -> Result<usize, String> {
+        self.local
+            .remove_messages_shared(ids)
+            .map_err(|e| e.to_string())
+    }
+
     /// The stored message history, in send-time order (issue #69).
     pub fn messages(&self) -> Result<Vec<Message>, String> {
         self.local.get_messages().map_err(|e| e.to_string())

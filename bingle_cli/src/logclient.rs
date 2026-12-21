@@ -11,13 +11,21 @@
 //! (issue #65, see [`crate::maildir`]); otherwise it is written to stdout as a JSON line.
 //!
 //! With `--spam-limit <n>` at most `n` messages a UTC day from each sender are handed on (issue #66,
-//! see [`crate::spam_limit`]); the rest stay in the state-file history only.
+//! see [`crate::spam_limit`]); the rest are dropped and logged.
+//!
+//! **Keep only the id once handed on** (issue #724). Once the sink has a message, or the spam limit
+//! has dropped it, `logclient` removes it from the state file's history and keeps only its id, the
+//! time and a copy key in the [`DeliveredLog`], so a second copy is still dropped without the text
+//! being kept. A message the sink couldn't take stays in the history, text and all, and is handed on
+//! again after the next message the sink takes. On the first start after upgrading, the history
+//! already in the state file is moved into the [`DeliveredLog`] the same way.
 //!
 //! **Hand on, then save.** A message is handed to the sink *before* the state file is saved, so a
-//! crash can never leave a message in the saved history that the sink did not get: the sink side is
-//! at-least-once. (The real-time sender and the Mailbox both treat a message as delivered once this
-//! client has it in memory, so a crash before the sink writes it still loses it; that window is the
-//! time between receipt and the sink's write.)
+//! crash can never leave a message in the saved history that the sink did not get, or record it as
+//! handed on when the sink did not get it: the sink side is at-least-once. The save that records a
+//! message as handed on is the one that removes its text. (The real-time sender and the Mailbox both
+//! treat a message as delivered once this client has it in memory, so a crash before the sink
+//! writes it still loses it; that window is the time between receipt and the sink's write.)
 //!
 //! The engine wiring and process exit live in `main.rs`; this module holds the pure parts so they can
 //! be unit tested from the test tree.
@@ -28,13 +36,15 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use bingle_local::api::bingle_local_api::Message;
+use bingle_local::api::bingle_local_api_impl::APP_RECORD_VALUE_MAX;
 use serde_json::{Value, json};
 
 use crate::chat::{ChatArgs, StoreForwardMode, parse_chat_args};
 use crate::chat_receive::accept_message;
 use crate::chat_state::ChatState;
+use crate::delivered_log::{DELIVERED_RECORD, DeliveredLog};
 use crate::maildir::{Maildir, format_email, validate_from_address};
-use crate::spam_limit::{Admission, SPAM_LIMIT_RECORD, SpamLimiter};
+use crate::spam_limit::{Admission, Clock, SPAM_LIMIT_RECORD, SpamLimiter, SystemClock};
 
 /// Chat flags `logclient` refuses: they only affect sending or the interactive prompt, so accepting
 /// them would suggest they do something.
@@ -240,7 +250,8 @@ pub fn heartbeat_line(delivered: u64) -> String {
 /// Where `logclient` hands each received message.
 pub trait MessageSink: Send {
     /// Deliver one received message, from the sender with Bingle id `sender_id` when it is known.
-    /// An error is logged by the caller; the message stays in the state-file history either way.
+    /// An error is logged by the caller, and the message stays in the state-file history to be
+    /// handed on again later (issue #724).
     fn deliver(&mut self, message: &Message, sender_id: Option<&str>) -> Result<(), String>;
 }
 
@@ -305,8 +316,8 @@ impl MessageSink for MaildirSink {
     }
 }
 
-/// The receive side of a `logclient` session: the account state, the sink messages go to and the
-/// optional spam limit.
+/// The receive side of a `logclient` session: the account state, the sink messages go to, the
+/// record of what has been handed on and the optional spam limit.
 ///
 /// Shared (behind a mutex) between the engine's `on_message` callback and the Mailbox poller.
 pub struct LogClient {
@@ -317,19 +328,94 @@ pub struct LogClient {
     suppressed: u64,
     /// Whether a failure to store the limiter's counts has been logged, so it is logged once.
     record_error_logged: bool,
+    /// The messages handed on or suppressed, kept in place of their text (issue #724).
+    delivered_log: DeliveredLog,
+    /// The ids of messages the sink couldn't take, still in the history to be handed on again.
+    undelivered: Vec<String>,
+    /// Where the time for the [`DeliveredLog`] comes from.
+    clock: Box<dyn Clock>,
 }
 
 impl LogClient {
-    /// A client over a ready account's `state`, delivering to `sink`.
+    /// A client over a ready account's `state`, delivering to `sink`. See
+    /// [`with_clock`](LogClient::with_clock).
     pub fn new(state: ChatState, sink: Box<dyn MessageSink>) -> Self {
-        Self {
+        Self::with_clock(state, sink, Box::new(SystemClock))
+    }
+
+    /// A client over a ready account's `state`, delivering to `sink` and reading the time from
+    /// `clock`.
+    ///
+    /// Reads the [`DeliveredLog`] from the state file. A state file without one was written before
+    /// issue #724, or is new: every message in its history is taken as handed on, moved into the
+    /// log and removed from the history, and the state file is saved. Otherwise the messages left in
+    /// the history are ones the sink couldn't take, to be handed on again.
+    pub fn with_clock(state: ChatState, sink: Box<dyn MessageSink>, clock: Box<dyn Clock>) -> Self {
+        let (delivered_log, upgrade) = match state.app_record(DELIVERED_RECORD) {
+            Ok(Some(record)) => match DeliveredLog::restore(&record) {
+                Ok(log) => (log, false),
+                Err(e) => {
+                    tracing::warn!("logclient: ignoring the stored delivered-message record ({e})");
+                    (DeliveredLog::new(), false)
+                }
+            },
+            Ok(None) => (DeliveredLog::new(), true),
+            Err(e) => {
+                tracing::warn!("logclient: could not read the delivered-message record: {e}");
+                (DeliveredLog::new(), false)
+            }
+        };
+        let mut client = Self {
             state,
             sink,
             delivered: 0,
             limiter: None,
             suppressed: 0,
             record_error_logged: false,
+            delivered_log,
+            undelivered: Vec::new(),
+            clock,
+        };
+        if upgrade {
+            client.retire_history();
+        } else {
+            let own_handle = client.state.opts.handle.clone();
+            client.undelivered = client
+                .history()
+                .into_iter()
+                .filter(|m| m.sender_handle != own_handle)
+                .map(|m| m.id)
+                .collect();
         }
+        client
+    }
+
+    /// Move every message in the history into the [`DeliveredLog`], timed by when it was stored,
+    /// and save: the upgrade from a state file written before issue #724.
+    fn retire_history(&mut self) {
+        let history = self.history();
+        for message in &history {
+            self.delivered_log.add(message, message.timestamp);
+        }
+        let ids: Vec<String> = history.into_iter().map(|m| m.id).collect();
+        if let Err(e) = self.state.remove_messages(&ids) {
+            tracing::warn!("logclient: could not remove the history's text: {e}");
+        }
+        if !ids.is_empty() {
+            tracing::info!(
+                "logclient: removed the text of {} message(s) handed on before this version",
+                ids.len()
+            );
+        }
+        self.finish(false);
+    }
+
+    /// The history, or empty (logged) when it can't be read.
+    fn history(&self) -> Vec<Message> {
+        self.state.messages().unwrap_or_else(|e| {
+            tracing::warn!("logclient: could not read the history: {e}");
+            Vec::new()
+        })
     }
 
     /// Apply `limiter` to every message, starting from the counts kept in the state file by an
@@ -368,6 +454,11 @@ impl LogClient {
         self.limiter.as_ref()
     }
 
+    /// The record of messages handed on or suppressed (issue #724).
+    pub fn delivered_log(&self) -> &DeliveredLog {
+        &self.delivered_log
+    }
+
     /// Handle a message from the engine's `on_message` callback: accept it through the `chat`
     /// receive path and, when that takes it as a new text message, deliver it, then save the state
     /// file. Returns whether the sink accepted a message.
@@ -377,7 +468,7 @@ impl LogClient {
             return false;
         };
         let delivered = self.deliver(&stored, Some(sender_id));
-        self.save();
+        self.finish(delivered);
         delivered
     }
 
@@ -396,7 +487,7 @@ impl LogClient {
             }
         }
         if !read.is_empty() {
-            self.save();
+            self.finish(delivered > 0);
         }
         delivered
     }
@@ -408,22 +499,123 @@ impl LogClient {
         }
     }
 
+    /// End a receive: when the sink took a message, hand on the ones it couldn't take earlier; then
+    /// expire old [`DeliveredLog`] entries, store the log and save, so the save that records a
+    /// message as handed on is the one that drops its text.
+    fn finish(&mut self, sink_took_one: bool) {
+        if sink_took_one {
+            self.retry_undelivered();
+        }
+        let now = self.clock.now_millis();
+        self.delivered_log.expire(now);
+        let trimmed = self.delivered_log.trim_to(APP_RECORD_VALUE_MAX);
+        if trimmed > 0 {
+            tracing::warn!(
+                "logclient: dropped the {trimmed} oldest delivered-message entries to fit the state file's record limit; a copy of one of them would be handed on again"
+            );
+        }
+        if let Err(e) = self
+            .state
+            .set_app_record(DELIVERED_RECORD, self.delivered_log.record())
+        {
+            tracing::warn!("logclient: could not store the delivered-message record: {e}");
+        }
+        self.save();
+    }
+
+    /// Hand on the messages the sink couldn't take before, oldest first, stopping at the first it
+    /// still can't take. They have passed the spam limit already.
+    fn retry_undelivered(&mut self) {
+        if self.undelivered.is_empty() {
+            return;
+        }
+        let waiting: Vec<Message> = self
+            .history()
+            .into_iter()
+            .filter(|m| self.undelivered.contains(&m.id))
+            .collect();
+        // Forget ids no longer in the history.
+        self.undelivered
+            .retain(|id| waiting.iter().any(|m| &m.id == id));
+        for message in waiting {
+            let sender_id = self
+                .state
+                .resolve_recipient(&message.sender_handle)
+                .map(str::to_string);
+            match self.sink.deliver(&message, sender_id.as_deref()) {
+                Ok(()) => {
+                    self.delivered += 1;
+                    self.undelivered.retain(|id| id != &message.id);
+                    self.retire(&message);
+                    tracing::info!(
+                        "logclient: delivered message {} from {} after an earlier failure",
+                        message.id,
+                        message.sender_handle
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "logclient: still could not deliver message {} from {}: {e}",
+                        message.id,
+                        message.sender_handle
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Record `message` in the [`DeliveredLog`] and remove it, text and all, from the history.
+    fn retire(&mut self, message: &Message) {
+        let now = self.clock.now_millis();
+        self.delivered_log.add(message, now);
+        self.drop_from_history(message);
+    }
+
+    fn drop_from_history(&mut self, message: &Message) {
+        if let Err(e) = self
+            .state
+            .remove_messages(std::slice::from_ref(&message.id))
+        {
+            tracing::warn!(
+                "logclient: could not remove message {} from the history: {e}",
+                message.id
+            );
+        }
+    }
+
     fn deliver(&mut self, message: &Message, sender_id: Option<&str>) -> bool {
+        // A copy of a message already handed on, whose text is no longer in the history.
+        if self
+            .delivered_log
+            .holds_copy_of(message, self.clock.now_millis())
+        {
+            tracing::debug!(
+                "logclient: dropping a copy of a message from {} already delivered",
+                message.sender_handle
+            );
+            self.drop_from_history(message);
+            return false;
+        }
         if !self.admit(message, sender_id) {
+            // Suppressed: keep only its id, so its text doesn't stay in the state file.
+            self.retire(message);
             return false;
         }
         match self.sink.deliver(message, sender_id) {
             Ok(()) => {
                 self.delivered += 1;
+                self.retire(message);
                 true
             }
             Err(e) => {
-                // The message is kept in the history but will not be forwarded.
+                // Kept in the history, to be handed on after the sink next takes a message.
                 tracing::error!(
                     "logclient: could not deliver message {} from {}: {e}",
                     message.id,
                     message.sender_handle
                 );
+                self.undelivered.push(message.id.clone());
                 false
             }
         }

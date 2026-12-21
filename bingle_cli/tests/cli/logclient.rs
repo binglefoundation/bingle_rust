@@ -1,16 +1,18 @@
 // Unit tests for the `logclient` subcommand (bingle_cli::logclient, issue #64).
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bingle_cli::chat::{StoreForwardMode, parse_chat_args};
 use bingle_cli::chat_receive::receive_message;
 use bingle_cli::chat_state::ChatState;
+use bingle_cli::delivered_log::{DELIVERED_EXPIRY_MILLIS, DELIVERED_RECORD};
 use bingle_cli::logclient::{
     Heartbeat, JsonLinesSink, LogClient, MaildirSink, MessageSink, heartbeat_line, lock_within,
     parse_logclient_args, with_client,
 };
 use bingle_cli::spam_limit::{SPAM_LIMIT_RECORD, SpamLimiter};
-use bingle_local::api::bingle_local_api::{BingleLocalApi, Message};
+use bingle_local::api::bingle_local_api::{BingleLocalApi, DeliveryRoute, Message};
 use bingle_local::api::bingle_local_api_impl::{BingleApiLocalImpl, LocalApiConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -39,16 +41,47 @@ fn state_registered_as(handle: &str) -> (ChatState, TempDir) {
 /// Each message a [`RecordingSink`] was given, with its sender id.
 type Recorded = Arc<Mutex<Vec<(Message, Option<String>)>>>;
 
+/// A sent time for messages that can be matched as copies.
+const SENT: i64 = 1_700_000_000_123;
+
+/// Build a `ChatState` over the state file in `dir` again, as a restart does.
+fn reopen(dir: &TempDir) -> ChatState {
+    let path = dir.path().join("state.json").to_string_lossy().into_owned();
+    let chat_args = parse_chat_args(args(&["--state_file", &path])).expect("parse");
+    ChatState::from_chat_args(&chat_args).expect("bridge")
+}
+
+/// A message as a Mailbox read stores it: the same sender, sent time and text as a live copy, but
+/// its own id and signature.
+fn mailbox_message(sender: &str, text: &str, sent_time: i64) -> Message {
+    Message {
+        id: "mailbox-copy".to_string(),
+        sender_handle: sender.to_string(),
+        recipient_handles: vec!["support-desk".to_string()],
+        timestamp: sent_time + 5_000,
+        text: text.to_string(),
+        cipher_suite: None,
+        progress: Some(1.0),
+        failure_reason: None,
+        failure_kind: None,
+        sent_time: Some(sent_time),
+        delivered_time: Some(sent_time + 5_000),
+        signature: Some("bWFpbGJveA==".to_string()),
+        delivery_route: Some(DeliveryRoute::StoreAndForward),
+        store_and_forward_failure: None,
+    }
+}
+
 /// A sink that records what it is given (with the sender id), and can be told to fail.
 #[derive(Clone, Default)]
 struct RecordingSink {
     delivered: Recorded,
-    fail: bool,
+    fail: Arc<AtomicBool>,
 }
 
 impl MessageSink for RecordingSink {
     fn deliver(&mut self, message: &Message, sender_id: Option<&str>) -> Result<(), String> {
-        if self.fail {
+        if self.fail.load(Ordering::SeqCst) {
             return Err("sink unavailable".to_string());
         }
         self.delivered
@@ -60,6 +93,26 @@ impl MessageSink for RecordingSink {
 }
 
 impl RecordingSink {
+    /// A sink that fails every delivery.
+    fn failing() -> Self {
+        let sink = Self::default();
+        sink.set_failing(true);
+        sink
+    }
+
+    fn set_failing(&self, fail: bool) {
+        self.fail.store(fail, Ordering::SeqCst);
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.delivered
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(m, _)| m.id.clone())
+            .collect()
+    }
+
     fn texts(&self) -> Vec<String> {
         self.delivered
             .lock()
@@ -189,18 +242,187 @@ pub fn json_lines_sink_writes_one_line_per_message_even_with_line_breaks() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_received_text_message_is_delivered_once_and_kept_in_history() {
+pub fn a_delivered_message_leaves_only_its_id_and_time_in_the_state_file() {
+    // Issue #724: once the sink has it, the text, sender details and signature go.
+    let (state, _dir) = state_registered_as("support-desk");
+    let state_file = state.state_file_path().expect("state file");
+    let clock = TestClock::at(utc_millis(2026, 12, 21, 12, 0, 0));
+    let sink = RecordingSink::default();
+    let mut client = LogClient::with_clock(state, Box::new(sink.clone()), Box::new(clock));
+    let message = json!({
+        "text": "a distinctive report",
+        "sent_time": 1_700_000_000_000i64,
+        "signature": "c2lnbmF0dXJlLWJ5dGVz",
+    });
+
+    assert!(client.receive("PEER_BOB", "bob", &message));
+
+    assert_eq!(sink.texts(), vec!["a distinctive report".to_string()]);
+    assert_eq!(client.delivered(), 1);
+    assert!(client.state().messages().expect("messages").is_empty());
+    let entries = client.delivered_log().entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, sink.ids()[0]);
+    assert_eq!(entries[0].time, utc_millis(2026, 12, 21, 12, 0, 0));
+
+    let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    assert!(saved.contains(&entries[0].id), "the id is kept: {saved}");
+    assert!(!saved.contains("a distinctive report"), "{saved}");
+    assert!(!saved.contains("c2lnbmF0dXJlLWJ5dGVz"), "{saved}");
+    assert!(!saved.contains("1700000000000"), "{saved}");
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_mailbox_copy_of_a_delivered_message_is_dropped() {
+    let (state, _dir) = state_registered_as("support-desk");
+    let local = state.local_handle();
+    let sink = RecordingSink::default();
+    let mut client = LogClient::new(state, Box::new(sink.clone()));
+    assert!(client.receive(
+        "PEER_BOB",
+        "bob",
+        &json!({ "text": "hi", "sent_time": SENT })
+    ));
+
+    // The Mailbox poll stores the copy in the history, which no longer holds the first.
+    let copy = mailbox_message("bob", "hi", SENT);
+    assert!(local.record_mailbox_message(copy.clone()));
+    assert_eq!(client.deliver_polled(&[copy]), 0);
+
+    assert_eq!(sink.texts(), vec!["hi".to_string()]);
+    assert!(client.state().messages().expect("messages").is_empty());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_same_text_at_another_send_time_is_a_new_message() {
     let (state, _dir) = state_registered_as("support-desk");
     let sink = RecordingSink::default();
     let mut client = LogClient::new(state, Box::new(sink.clone()));
 
-    assert!(client.receive("PEER_BOB", "bob", &json!({ "text": "help please" })));
+    assert!(client.receive(
+        "PEER_BOB",
+        "bob",
+        &json!({ "text": "hi", "sent_time": SENT })
+    ));
+    assert!(client.receive(
+        "PEER_BOB",
+        "bob",
+        &json!({ "text": "hi", "sent_time": SENT + 1 })
+    ));
+    assert!(client.receive("PEER_BOB", "bob", &json!({ "text": "hi" })));
+    assert!(client.receive("PEER_BOB", "bob", &json!({ "text": "hi" })));
 
-    assert_eq!(sink.texts(), vec!["help please".to_string()]);
-    assert_eq!(client.delivered(), 1);
-    let history = client.state().messages().expect("messages");
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].sender_handle, "bob");
+    assert_eq!(sink.texts().len(), 4);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_copy_after_the_expiry_window_is_treated_as_new() {
+    let (state, _dir) = state_registered_as("support-desk");
+    let start = utc_millis(2026, 12, 21, 12, 0, 0);
+    let clock = TestClock::at(start);
+    let sink = RecordingSink::default();
+    let mut client = LogClient::with_clock(state, Box::new(sink.clone()), Box::new(clock.clone()));
+    let message = json!({ "text": "hi", "sent_time": SENT });
+    assert!(client.receive("PEER_BOB", "bob", &message));
+
+    clock.set(start + DELIVERED_EXPIRY_MILLIS - 1);
+    assert!(
+        !client.receive("PEER_BOB", "bob", &message),
+        "within the window"
+    );
+
+    clock.set(start + DELIVERED_EXPIRY_MILLIS);
+    assert!(
+        client.receive("PEER_BOB", "bob", &message),
+        "after the window"
+    );
+    assert_eq!(sink.texts().len(), 2);
+    // The first entry has expired and gone; the second copy's entry is kept.
+    assert_eq!(client.delivered_log().entries().len(), 1);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn the_delivered_record_survives_a_restart() {
+    let (state, dir) = state_registered_as("support-desk");
+    let sink = RecordingSink::default();
+    let mut client = LogClient::new(state, Box::new(sink.clone()));
+    let message = json!({ "text": "hi", "sent_time": SENT });
+    assert!(client.receive("PEER_BOB", "bob", &message));
+    drop(client);
+
+    let state = reopen(&dir);
+    assert!(state.app_record(DELIVERED_RECORD).expect("read").is_some());
+    let mut client = LogClient::new(state, Box::new(sink.clone()));
+    assert!(!client.receive("PEER_BOB", "bob", &message));
+    assert_eq!(sink.texts().len(), 1);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn upgrading_strips_the_text_from_the_existing_history() {
+    // A state file written before issue #724, with messages received by an older logclient.
+    let (mut state, dir) = state_registered_as("support-desk");
+    let state_file = state.state_file_path().expect("state file");
+    for (text, sent_time) in [("first report", SENT), ("second report", SENT + 1)] {
+        receive_message(
+            &mut state,
+            "PEER_BOB",
+            "bob",
+            &json!({ "text": text, "sent_time": sent_time }),
+        )
+        .expect("stored");
+    }
+    drop(state);
+    let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    assert!(saved.contains("first report"));
+
+    let sink = RecordingSink::default();
+    let mut client = LogClient::new(reopen(&dir), Box::new(sink.clone()));
+
+    assert!(sink.texts().is_empty(), "nothing is handed on again");
+    assert!(client.state().messages().expect("messages").is_empty());
+    assert_eq!(client.delivered_log().entries().len(), 2);
+    let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    assert!(!saved.contains("first report"), "{saved}");
+    assert!(!saved.contains("second report"), "{saved}");
+
+    // A copy of an upgraded message is still dropped.
+    let copy = json!({ "text": "first report", "sent_time": SENT });
+    assert!(!client.receive("PEER_BOB", "bob", &copy));
+    assert!(sink.texts().is_empty());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_message_the_sink_could_not_take_is_handed_on_after_the_next_success() {
+    let (state, dir) = state_registered_as("support-desk");
+    let state_file = state.state_file_path().expect("state file");
+    let sink = RecordingSink::default();
+    sink.set_failing(true);
+    let mut client = LogClient::new(state, Box::new(sink.clone()));
+
+    assert!(!client.receive("PEER_BOB", "bob", &json!({ "text": "while full" })));
+    let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    assert!(saved.contains("while full"), "kept until written: {saved}");
+
+    // Still waiting after a restart.
+    drop(client);
+    let mut client = LogClient::new(reopen(&dir), Box::new(sink.clone()));
+    assert_eq!(client.state().messages().expect("messages").len(), 1);
+
+    sink.set_failing(false);
+    assert!(client.receive("PEER_CAROL", "carol", &json!({ "text": "after" })));
+
+    assert_eq!(sink.texts(), vec!["after", "while full"]);
+    assert_eq!(sink.sender_ids()[1].as_deref(), Some("PEER_BOB"));
+    assert_eq!(client.delivered(), 2);
+    assert!(client.state().messages().expect("messages").is_empty());
+    let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    assert!(!saved.contains("while full"), "{saved}");
 }
 
 #[test]
@@ -235,10 +457,7 @@ pub fn protocol_messages_are_not_delivered() {
 #[cfg(not(target_os = "ios"))]
 pub fn a_failed_delivery_is_not_counted_and_the_message_stays_in_history() {
     let (state, _dir) = state_registered_as("support-desk");
-    let sink = RecordingSink {
-        fail: true,
-        ..RecordingSink::default()
-    };
+    let sink = RecordingSink::failing();
     let mut client = LogClient::new(state, Box::new(sink));
 
     assert!(!client.receive("PEER_BOB", "bob", &json!({ "text": "help please" })));
@@ -396,9 +615,14 @@ pub fn a_message_is_handed_on_before_the_state_file_is_saved() {
 
     assert_eq!(*saved_before_delivery.lock().expect("lock"), vec![false]);
     let saved = std::fs::read_to_string(&state_file).expect("read state file");
+    let id = &client.delivered_log().entries()[0].id;
     assert!(
-        saved.contains("a distinctive message"),
-        "the message should be saved after delivery"
+        saved.contains(id.as_str()),
+        "the message's id should be saved after delivery"
+    );
+    assert!(
+        !saved.contains("a distinctive message"),
+        "the message's text should not be saved after delivery (issue #724)"
     );
 }
 
@@ -508,9 +732,9 @@ fn limited_client(limit: u32, sink: &RecordingSink) -> (LogClient, TempDir) {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn a_message_over_the_spam_limit_is_kept_in_history_but_not_handed_on() {
+pub fn a_message_over_the_spam_limit_is_dropped_keeping_only_its_id() {
     let sink = RecordingSink::default();
-    let (mut client, _dir) = limited_client(2, &sink);
+    let (mut client, dir) = limited_client(2, &sink);
 
     assert!(client.receive("PEER_BOB", "bob", &json!({ "text": "one" })));
     assert!(client.receive("PEER_BOB", "bob", &json!({ "text": "two" })));
@@ -520,14 +744,11 @@ pub fn a_message_over_the_spam_limit_is_kept_in_history_but_not_handed_on() {
     assert_eq!(sink.texts(), vec!["one", "two", "hello"]);
     assert_eq!(client.delivered(), 3);
     assert_eq!(client.suppressed(), 1);
-    let history: Vec<String> = client
-        .state()
-        .messages()
-        .expect("messages")
-        .into_iter()
-        .map(|m| m.text)
-        .collect();
-    assert!(history.contains(&"three".to_string()), "{history:?}");
+    // Issue #724: the suppressed message's text isn't kept either, only its id.
+    assert!(client.state().messages().expect("messages").is_empty());
+    assert_eq!(client.delivered_log().entries().len(), 4);
+    let saved = std::fs::read_to_string(dir.path().join("state.json")).expect("read state file");
+    assert!(!saved.contains("three"), "{saved}");
 }
 
 #[test]
