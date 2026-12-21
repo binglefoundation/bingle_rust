@@ -1050,15 +1050,16 @@ impl Engine {
         )
     }
 
-    /// Give `mux` the engine's NAT64 state and (re)discover the prefix in the background, unless
-    /// the node is IPv4-only.
+    /// Give `mux` the engine's NAT64 state and (re)discover the prefix in the background. An
+    /// IPv4-only node gets the state too, so its mux records sends with no local route (#706),
+    /// but discovers no prefix: it can't use one.
     fn attach_nat64(&self, mux: &UdpNetworkMux) {
         // Before discovery, so a STUN lookup it releases knows about the translator (#676).
         self.check_ipv4_translator();
+        mux.set_nat64(self.nat64.clone());
         if self.opts().ip_family == crate::dtls::network_mux_udp::IpFamily::V4 {
             return;
         }
-        mux.set_nat64(self.nat64.clone());
         // A change of prefix (a new network's, or a stale one dropped) refreshes the STUN
         // servers, so none stay synthesised under a prefix no longer in use (issue #626). On a
         // worker thread: the change can come from a send made inside the engine.
@@ -3233,22 +3234,19 @@ impl Engine {
     }
 
     /// After a committed public IPv4 address change re-registered with the home relay, run the
-    /// IPv4 triangle test for the new address through that relay (issue #721). The registration
-    /// stored `Restricted` (or kept `Symmetric`), so the test's registration fallback has nothing
-    /// to do; a test 3 for the new address makes it `FullCone`. Not run while registered over
-    /// IPv6, or with no public IPv4 address, saying why in the log.
+    /// IPv4 triangle test for the new address through that relay (issue #721), over IPv4 to the
+    /// relay's IPv4 address, as at a start. A test 3 for the new address makes it `FullCone`;
+    /// without one the registration fallback makes it `Restricted`.
+    ///
+    /// It runs whatever family the registration uses. The move reset the IPv4 type, so a
+    /// registration over IPv6 is the usual result, and skipping the test then left IPv4 at
+    /// `NoConnection` while its STUN answered at the new address. Not run with no public IPv4
+    /// address, saying so in the log.
     fn retest_ipv4_after_move(&self, public_addr: Option<SocketAddrV4>) {
         let Some(public_addr) = public_addr else {
             tracing::info!("[Engine] IPv4 triangle after a move: no public IPv4 address; not run");
             return;
         };
-        if self.relay_family() != crate::stun::AddrFamily::V4 {
-            tracing::info!(
-                "[Engine] IPv4 triangle after a move: registered over {:?}; not run",
-                self.relay_family()
-            );
-            return;
-        }
         let Some(relay) = self
             .last_registered_relay
             .lock()

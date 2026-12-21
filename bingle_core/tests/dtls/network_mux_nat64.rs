@@ -120,6 +120,58 @@ pub fn ipv4_socket_ignores_nat64() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
+pub fn ipv4_socket_records_a_send_with_no_route() {
+    // An IPv4-only node losing every network: the send fails for lack of a local route, and the
+    // mux records it, so the keep-alive reports IPv4 as no connection at once (#706). It doesn't
+    // try a translator, which an IPv4 socket can't reach.
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::V4).expect("bind");
+    let nat64 = loopback_nat64();
+    mux.set_nat64(nat64.clone());
+    mux.set_no_route_for_tests(Some(Arc::new(|_a: SocketAddr| true)));
+    let relay: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let started = Instant::now();
+
+    let err = mux
+        .write(&NetworkEndpoint::new_direct(relay), &[0])
+        .expect_err("no route");
+
+    assert!(
+        !err.contains("NAT64"),
+        "not sent through a translator: {err}"
+    );
+    assert!(
+        nat64.no_route_to_since(relay, started),
+        "the failure is recorded as no local route"
+    );
+    assert!(nat64.ipv4_unreachable(), "IPv4 is noted as unreachable");
+    assert!(
+        !nat64.no_ipv4_route(),
+        "an IPv4 socket doesn't mark the network IPv6-only"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn ipv4_socket_sends_ipv4_natively_with_nat64_attached() {
+    let mux = UdpNetworkMux::bind_all(0, IpFamily::V4).expect("bind");
+    let nat64 = loopback_nat64();
+    mux.set_nat64(nat64.clone());
+    let r = UdpSocket::bind("127.0.0.1:0").unwrap();
+    r.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+    mux.write(
+        &NetworkEndpoint::new_direct(r.local_addr().unwrap()),
+        &[0, 7],
+    )
+    .expect("native IPv4 send");
+    let mut buf = [0u8; 8];
+    let (n, _) = r.recv_from(&mut buf).expect("received over IPv4");
+    assert_eq!(&buf[..n], &[0, 7]);
+    assert!(!nat64.ipv4_unreachable());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
 pub fn socket_recovery_clears_the_no_route_finding() {
     let mux = UdpNetworkMux::bind_all(0, IpFamily::Auto).expect("bind");
     let nat64 = loopback_nat64();

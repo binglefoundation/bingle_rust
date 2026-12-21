@@ -6,14 +6,14 @@
 // unchanged for PENDING_IP_CONFIRM_DELAY is now confirmed, and the IPv4 triangle test runs again
 // through the home relay after re-registering.
 
-use bingle_core::api::bingle_api::{NetworkEndpoint, UserId};
+use bingle_core::api::bingle_api::{NetworkEndpoint, StartOptions, UserId};
 use bingle_core::relay::relay_finder::AddrFamily;
 use bingle_core::stun::StunState;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::relay_family::{Network, RELAY_A, build, engine, relay, v4};
+use super::relay_family::{Network, RELAY_A, build, build_with, engine, relay, v4, v6};
 
 const OLD: &str = "198.51.100.7:40000";
 const NEW: &str = "3.147.97.25:40000";
@@ -96,6 +96,47 @@ pub fn a_new_address_reported_once_is_confirmed_and_tested_again() {
             network.sent("Listen").len() > listens
                 && tested(&sent).iter().any(|ep| ep.contains("3.147.97.25"))
         },
+    );
+    eng.stop();
+}
+
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_move_while_registered_over_ipv6_still_tests_the_new_ipv4_address() {
+    // The 0.4.6 natlab matrix (move-to-aws-open): the move reset IPv4 to Unknown, so ranking
+    // re-registered over IPv6, which was classified, and the re-run was skipped: IPv4 stayed
+    // unclassified while its STUN answered at the new address.
+    let mut options = StartOptions::new("test_relay_family".into());
+    options.best_ip_family = true;
+    let (network, _api) = build_with(AddrFamily::V6, &options, |_| {});
+    let eng = engine(&network);
+    eng.test_stun_v6_process(
+        StunState::Consistent,
+        Some("[2001:db8::7]:40000".parse().unwrap()),
+    );
+    let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    eng.set_send_via_bingle(Some(Arc::new(
+        move |_nsk: &NetworkEndpoint, _uid: &UserId, json: serde_json::Value| {
+            sink.lock().unwrap().push(json);
+            true
+        },
+    )));
+    let home = relay(RELAY_A, v4(7000), Some(v6(7000)));
+    eng.test_set_relay_finder_for_inconsistent(vec![home.clone()]);
+    eng.test_register_with_relay_direct(home);
+    assert_eq!(eng.relay_family(), AddrFamily::V6);
+    eng.set_last_public_addr4(Some(addr(OLD)));
+    eng.test_note_stun_v4_state(StunState::Consistent);
+    eng.test_set_pending_ip_confirm_delay(Duration::from_millis(300));
+
+    eng.test_note_stun_v4_state(StunState::Consistent);
+    eng.test_stun_consistent_process_with_addr(SocketAddr::V4(addr(NEW)));
+    wait_until(
+        "a triangle test of the new address",
+        Duration::from_secs(5),
+        || tested(&sent).iter().any(|ep| ep.contains("3.147.97.25")),
     );
     eng.stop();
 }
