@@ -39,9 +39,13 @@ CS_PREFIX=${CS_PREFIX:-"[changeset]"}
 # because it reads an attribute of, or refers to, one of those two (every detail is Evaluation
 # Dynamic with that resource as its CausingEntity). CloudFormation can't know such a value until the
 # service is updated, so it lists the reader as changed even though the value comes out the same:
-# the relay dashboard's ${RelayService.Name}, on every roll. Anything else (IAM, security groups,
-# VPC, a launch template, a log group, any added or removed resource, any other replacement, a
-# direct change to any other resource) needs review.
+# the relay dashboard's ${RelayService.Name}, on every roll. A new ECS-optimised AMI is expected too:
+# an ec2 relay's launch template takes AWS's recommended image through the LatestECSAMI parameter,
+# so when AWS publishes a new one the launch template changes (only through that parameter) and the
+# auto scaling group follows its new version (only through it), which keeps the running instance.
+# Anything else (IAM, security groups, VPC, any other launch template or auto scaling group change, a
+# log group, any added or removed resource, any other replacement, a direct change to any other
+# resource) needs review.
 changeset_classify() {
   python3 - "$1" <<'PY'
 import json, sys
@@ -79,15 +83,34 @@ expected = {(c.get("ResourceChange") or {}).get("LogicalResourceId") for c in ch
             and (c.get("ResourceChange") or {}).get("ResourceType")
             in ("AWS::ECS::TaskDefinition", "AWS::ECS::Service")}
 
-def dynamic_only(rc):
-    """Whether every detail of this change waits on an expected resource: a reference to it, or one
-    of its attributes ("RelayService.Name"), evaluated when the change set runs."""
+def dynamic_only(rc, causes=None):
+    """Whether every detail of this change waits on an expected resource (or one of `causes`): a
+    reference to it, or one of its attributes ("RelayService.Name"), evaluated when the change set
+    runs."""
+    causes = expected if causes is None else causes
     details = rc.get("Details") or []
     return bool(details) and all(
         d.get("Evaluation") == "Dynamic"
         and d.get("ChangeSource") in ("ResourceReference", "ResourceAttribute")
-        and (d.get("CausingEntity") or "").split(".")[0] in expected
+        and (d.get("CausingEntity") or "").split(".")[0] in causes
         for d in details)
+
+# A new recommended ECS AMI: the launch template's only change comes from the AMI parameter.
+AMI_PARAMETER = "LatestECSAMI"
+
+def ami_only(rc):
+    details = rc.get("Details") or []
+    return (rc.get("ResourceType") == "AWS::EC2::LaunchTemplate"
+            and rc.get("Action") == "Modify"
+            and (rc.get("Replacement") or "False") == "False"
+            and bool(details)
+            and all(d.get("ChangeSource") == "ParameterReference"
+                    and d.get("CausingEntity") == AMI_PARAMETER
+                    and d.get("Target", {}).get("Name") == "LaunchTemplateData"
+                    for d in details))
+
+ami_templates = {(c.get("ResourceChange") or {}).get("LogicalResourceId") for c in changes
+                 if ami_only(c.get("ResourceChange") or {})}
 
 reasons = []
 for c in changes:
@@ -114,6 +137,15 @@ for c in changes:
             reasons.append(f"{lid} ({rtype}) changes {', '.join(bad)}")
         continue
     if action == "Modify" and replacement == "False" and dynamic_only(rc):
+        continue
+    # A new AMI: the launch template changes only through the AMI parameter, and the auto scaling
+    # group only follows its new version. CloudFormation marks that group "Conditional", but a new
+    # launch template version doesn't replace the running instance.
+    if lid in ami_templates:
+        continue
+    if (rtype == "AWS::AutoScaling::AutoScalingGroup" and action == "Modify"
+            and replacement in ("False", "Conditional") and ami_templates
+            and dynamic_only(rc, ami_templates)):
         continue
     extra = f", Replacement: {replacement}" if action == "Modify" else ""
     reasons.append(f"{action} {lid} ({rtype}{extra})")
