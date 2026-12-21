@@ -48,17 +48,31 @@ check "print of an empty set" "    (no resource changes)" "$(changeset_print "$F
 # parameters
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" ImageUri "111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay@sha256:bbbb" "$tmp/params.json" 2>"$tmp/notes"
+changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params.json" "ImageUri=111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay@sha256:bbbb" 2>"$tmp/notes"
 check "parameters build" 0 "$?"
 check "parameters: new image, previous values, new default left out, dropped one left out" \
   'ImageUri=111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay@sha256:bbbb Handle=previous Passphrase=previous NatMode=previous' \
   "$(python3 -c 'import json,sys; print(" ".join(p["ParameterKey"] + "=" + ("previous" if p.get("UsePreviousValue") else p["ParameterValue"]) for p in json.load(open(sys.argv[1]))))' "$tmp/params.json")"
 check "parameters: new default reported" 1 "$(grep -c "new parameter NewSetting takes its default '1'" "$tmp/notes")"
 check "parameters: dropped parameter reported" 1 "$(grep -c "parameter OldSetting is no longer in the template" "$tmp/notes")"
-changeset_parameters "$FIXTURES/template_summary_new_required.json" "$FIXTURES/stack.json" ImageUri "x" "$tmp/params2.json" 2>"$tmp/notes2"
+changeset_parameters "$FIXTURES/template_summary_new_required.json" "$FIXTURES/stack.json" "$tmp/params2.json" ImageUri=x 2>"$tmp/notes2"
 check "new parameter with no default refuses" 2 "$?"
 check "refusal names it" 1 "$(grep -c "NewRequired" "$tmp/notes2")"
 check "refusal writes no parameters" no "$([[ -e "$tmp/params2.json" ]] && echo yes || echo no)"
+
+# two image parameters in one change set: a relay stack with the email gateway (#718)
+changeset_parameters "$FIXTURES/template_summary_gateway.json" "$FIXTURES/stack_gateway.json" "$tmp/params3.json" "ImageUri=relay@sha256:cccc" "GatewayImageUri=gateway@sha256:dddd" 2>/dev/null
+check "two images build" 0 "$?"
+check "two images: both new, the rest previous" \
+  'ImageUri=relay@sha256:cccc Handle=previous GatewayImageUri=gateway@sha256:dddd GatewayToEmail=previous' \
+  "$(python3 -c 'import json,sys; print(" ".join(p["ParameterKey"] + "=" + ("previous" if p.get("UsePreviousValue") else p["ParameterValue"]) for p in json.load(open(sys.argv[1]))))' "$tmp/params3.json")"
+changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params4.json" ImageUri=x GatewayImageUri=y 2>"$tmp/notes4"
+check "an image parameter the template lacks refuses" 2 "$?"
+check "refusal names the missing parameter" 1 "$(grep -c "the template has no GatewayImageUri parameter" "$tmp/notes4")"
+changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params5.json" ImageUri 2>/dev/null
+check "a parameter without =value refuses" 2 "$?"
+changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params6.json" 2>/dev/null
+check "no image parameter refuses" 2 "$?"
 
 # changeset_apply's flow, with aws stubbed by a function: it logs each call and serves the fixture
 # named by STUB_CHANGESET as the change set. Nothing reaches AWS.
@@ -75,7 +89,7 @@ aws() {
 apply() { # <fixture> <yes> <dry run>: prints CS_RESULT, the exit code and the calls that change state
   STUB_CHANGESET=$1
   : >"$STUB_LOG"
-  changeset_apply example-relay-stack us-east-1 "$REPO_ROOT/aws/relay_express.yaml" ImageUri "example-image" "$2" "$3" </dev/null >/dev/null 2>&1
+  changeset_apply example-relay-stack us-east-1 "$REPO_ROOT/aws/relay_express.yaml" "$2" "$3" ImageUri=example-image </dev/null >/dev/null 2>&1
   local rc=$?
   echo "$CS_RESULT $rc $(grep -E 'create-change-set|execute-change-set|delete-change-set' "$STUB_LOG" | sed 's/^cloudformation //' | tr '\n' ' ' | sed 's/ $//')"
 }
@@ -103,7 +117,7 @@ check "a change that was not approved: asks (declined, no terminal)" "declined 1
 check "approval file missing: asks (declined, no terminal)" "declined 1 create-change-set delete-change-set" "$(CS_APPROVED="$tmp/nonexistent" apply iam_change.json 0 0)"
 STUB_CHANGESET=iam_change.json
 check "a change that was not approved is named" "[test] These differ from the changes approved at the start of the roll:" \
-  "$(CS_APPROVED="$tmp/approved_safe" changeset_apply example-relay-stack us-east-1 x ImageUri img 0 0 </dev/null 2>/dev/null | grep -F 'These differ')"
+  "$(CS_APPROVED="$tmp/approved_safe" changeset_apply example-relay-stack us-east-1 x 0 0 ImageUri=img </dev/null 2>/dev/null | grep -F 'These differ')"
 unset -f aws
 
 echo "  $passes passed, $fails failed"

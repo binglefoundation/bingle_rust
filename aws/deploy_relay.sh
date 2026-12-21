@@ -30,6 +30,14 @@
 #                          has an InstanceType parameter), and --express must agree with it
 #   --auto-migrate         At start, migrate the relay account from a blessed ancestor app when it
 #                          is not yet registered on the configured app (no manual `bingle_cli migrate`)
+#   --gateway-tag <tag>    With --redeploy-only, on an express relay stack that runs the email gateway
+#                          (#672): also push the gateway image <gateway-repo-name>:<tag> and change
+#                          the stack's GatewayImageUri in the same change set as ImageUri, so the
+#                          service rolls once for both (#718). Built here unless --no-build. The
+#                          check afterwards covers the relay and both gateway containers.
+#                          scripts/roll_relays.sh passes it; aws/deploy_gateway.sh --redeploy-only
+#                          is for redeploying the gateway alone
+#   --gateway-repo-name <name>  ECR repository of the gateway image (default: bingle-gateway)
 #
 # Deploying an existing ec2 stack (either way) first gives its instance's network interface an
 # IPv6 address when the subnet has IPv6 and the interface has none (#502, aws/lib/ec2_ipv6.sh),
@@ -70,6 +78,9 @@ AUTO_MIGRATE=0
 NO_BUILD=0
 YES=0
 DRY_RUN=0
+# The gateway image to change with the relay's (#718); empty: the relay image only.
+GATEWAY_TAG=""
+GATEWAY_REPO_NAME="bingle-gateway"
 
 if [[ -f .build_number ]]; then
   TAG=$(cat .build_number)
@@ -95,6 +106,8 @@ usage() {
   echo "  --express              Use simplified Fargate-based deployment (faster)"
   echo "  --auto-migrate         At start, migrate the relay account from a blessed ancestor app if needed"
   echo "  --cost-tag <tag>       Cost allocation tag (default: $COST_TAG)"
+  echo "  --gateway-tag <tag>    With --redeploy-only, also change the email gateway's image, in the same change set"
+  echo "  --gateway-repo-name <name>  ECR repository of the gateway image (default: $GATEWAY_REPO_NAME)"
   exit 1
 }
 
@@ -117,6 +130,8 @@ while [[ $# -gt 0 ]]; do
     --cost-tag) COST_TAG="$2"; shift 2 ;;
     --yes) YES=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --gateway-tag) GATEWAY_TAG="$2"; shift 2 ;;
+    --gateway-repo-name) GATEWAY_REPO_NAME="$2"; shift 2 ;;
     *) echo "Unknown argument: $1"; usage ;;
   esac
 done
@@ -128,8 +143,8 @@ if [[ -z "$HANDLE" ]] || [[ -z "$PASSPHRASE" && $REDEPLOY_ONLY -eq 0 ]]; then
   echo "Error: --handle is required, and --passphrase unless --redeploy-only."
   usage
 fi
-if [[ $REDEPLOY_ONLY -eq 0 && ( $DRY_RUN -eq 1 || $YES -eq 1 ) ]]; then
-  echo "Error: --dry-run and --yes go with --redeploy-only."
+if [[ $REDEPLOY_ONLY -eq 0 && ( $DRY_RUN -eq 1 || $YES -eq 1 || -n "$GATEWAY_TAG" ) ]]; then
+  echo "Error: --dry-run, --yes and --gateway-tag go with --redeploy-only."
   usage
 fi
 
@@ -171,6 +186,21 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
   echo "[deploy] Stack '$STACK_NAME' was made from $REDEPLOY_TEMPLATE"
 fi
 
+# --gateway-tag changes the gateway image of a relay stack that already runs it: only an express
+# stack can (#672), and the gateway's first deploy is aws/deploy_gateway.sh in full.
+if [[ -n "$GATEWAY_TAG" ]]; then
+  if [[ "$REDEPLOY_TEMPLATE" != aws/relay_express.yaml ]]; then
+    echo "[deploy] ✗ --gateway-tag: stack '$STACK_NAME' is an ec2 relay, which can't run the email gateway." >&2
+    exit 1
+  fi
+  STACK_GATEWAY_IMAGE=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='GatewayImageUri'] | [0].ParameterValue" --output text)
+  if [[ -z "$STACK_GATEWAY_IMAGE" || "$STACK_GATEWAY_IMAGE" == None ]]; then
+    echo "[deploy] ✗ --gateway-tag: stack '$STACK_NAME' doesn't run the email gateway; deploy it first with aws/deploy_gateway.sh (SUPPORT_EMAIL.md)." >&2
+    exit 1
+  fi
+  echo "[deploy] Stack '$STACK_NAME' runs the email gateway: its image changes in the same change set"
+fi
+
 # An ec2 relay's instance may predate its subnet's IPv6 block (#502): give its network interface an
 # IPv6 address now, before the task is replaced below, so the new relay finds and publishes it.
 # A dry run only says what it would assign. aws/lib/ec2_ipv6.sh has the details.
@@ -187,11 +217,22 @@ elif [[ $NO_BUILD -eq 1 ]]; then
     exit 1
   fi
   echo "[deploy] Using the local image $REPO_NAME:$TAG (--no-build)"
+  if [[ -n "$GATEWAY_TAG" ]]; then
+    if ! docker image inspect "$GATEWAY_REPO_NAME:$GATEWAY_TAG" >/dev/null 2>&1; then
+      echo "[deploy] ✗ --no-build needs the local image '$GATEWAY_REPO_NAME:$GATEWAY_TAG'; build it with scripts/build_cli_image.sh --stage gateway --platform linux/arm64 --tag $GATEWAY_REPO_NAME:$GATEWAY_TAG" >&2
+      exit 1
+    fi
+    echo "[deploy] Using the local image $GATEWAY_REPO_NAME:$GATEWAY_TAG (--no-build)"
+  fi
 else
   echo "[deploy] Building Docker image for linux/arm64..."
   # We use the existing build script to ensure consistency
   # It builds target/aarch64-unknown-linux-musl/debug/bingle_cli
   bash scripts/build_cli_image.sh --platform linux/arm64 --tag "$REPO_NAME:$TAG"
+  if [[ -n "$GATEWAY_TAG" ]]; then
+    echo "[deploy] Building the gateway image for linux/arm64..."
+    bash scripts/build_cli_image.sh --stage gateway --platform linux/arm64 --tag "$GATEWAY_REPO_NAME:$GATEWAY_TAG"
+  fi
 fi
 
 # 2) Prepare ECR
@@ -203,7 +244,13 @@ FULL_IMAGE_URI="${ECR_URL}/${REPO_NAME}:${TAG}"
 if [[ $DRY_RUN -eq 1 ]]; then
   IMAGE_REF=$(changeset_preview_image_ref "$ECR_URL" "$REPO_NAME" "$TAG" "$REGION")
   echo "[deploy] Dry run: the change set uses image $IMAGE_REF"
-  changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" ImageUri "$IMAGE_REF" "$YES" 1 || exit 1
+  IMAGE_PARAMS=("ImageUri=$IMAGE_REF")
+  if [[ -n "$GATEWAY_TAG" ]]; then
+    GATEWAY_IMAGE_REF=$(changeset_preview_image_ref "$ECR_URL" "$GATEWAY_REPO_NAME" "$GATEWAY_TAG" "$REGION")
+    echo "[deploy] Dry run: and gateway image $GATEWAY_IMAGE_REF"
+    IMAGE_PARAMS+=("GatewayImageUri=$GATEWAY_IMAGE_REF")
+  fi
+  changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" "$YES" 1 "${IMAGE_PARAMS[@]}" || exit 1
   exit 0
 fi
 
@@ -234,6 +281,24 @@ if [[ "$IMAGE_DIGEST" != sha256:* ]]; then
 fi
 IMAGE_REF="${ECR_URL}/${REPO_NAME}@${IMAGE_DIGEST}"
 echo "[deploy] Image pinned by digest: $IMAGE_REF"
+
+# The gateway image, pushed and pinned the same way, as aws/deploy_gateway.sh does.
+GATEWAY_IMAGE_REF=""
+if [[ -n "$GATEWAY_TAG" ]]; then
+  echo "[deploy] Ensuring ECR repository '$GATEWAY_REPO_NAME' exists..."
+  aws ecr describe-repositories --repository-names "$GATEWAY_REPO_NAME" --region "$REGION" >/dev/null 2>&1 || \
+    aws ecr create-repository --repository-name "$GATEWAY_REPO_NAME" --region "$REGION" >/dev/null
+  echo "[deploy] Pushing image to ${ECR_URL}/${GATEWAY_REPO_NAME}:${GATEWAY_TAG}..."
+  docker tag "$GATEWAY_REPO_NAME:$GATEWAY_TAG" "${ECR_URL}/${GATEWAY_REPO_NAME}:${GATEWAY_TAG}"
+  docker push "${ECR_URL}/${GATEWAY_REPO_NAME}:${GATEWAY_TAG}"
+  GATEWAY_DIGEST=$(aws ecr describe-images --repository-name "$GATEWAY_REPO_NAME" --image-ids imageTag="$GATEWAY_TAG" --region "$REGION" --query "imageDetails[0].imageDigest" --output text)
+  if [[ "$GATEWAY_DIGEST" != sha256:* ]]; then
+    echo "[deploy] ✗ Could not read the digest of the pushed gateway image (got '$GATEWAY_DIGEST')." >&2
+    exit 1
+  fi
+  GATEWAY_IMAGE_REF="${ECR_URL}/${GATEWAY_REPO_NAME}@${GATEWAY_DIGEST}"
+  echo "[deploy] Gateway image pinned by digest: $GATEWAY_IMAGE_REF"
+fi
 
 # 3) Deploy/Update
 
@@ -349,15 +414,32 @@ verify_service_image() {
     exit 1
   fi
   echo "[deploy] Service '$service' is running $IMAGE_REF ($running/$desired tasks)."
+  # With --gateway-tag, the gateway's logclient and mailer containers must run the pushed gateway
+  # image too, the check aws/deploy_gateway.sh makes.
+  if [[ -n "$GATEWAY_IMAGE_REF" ]]; then
+    local gateway_images
+    gateway_images=$(aws ecs describe-task-definition --task-definition "$task_def" --region "$REGION" --query "taskDefinition.containerDefinitions[?name=='logclient' || name=='mailer'].image" --output text | tr '\t' '\n' | sort -u)
+    if [[ "$gateway_images" != "$GATEWAY_IMAGE_REF" ]]; then
+      echo "[deploy] ✗ The gateway containers of service '$service' are not running the pushed gateway image:" >&2
+      echo "         images=$(tr '\n' ' ' <<<"$gateway_images")" >&2
+      echo "         expected=$GATEWAY_IMAGE_REF" >&2
+      exit 1
+    fi
+    echo "[deploy] Its logclient and mailer containers are running $GATEWAY_IMAGE_REF."
+  fi
 }
 
 if [[ $REDEPLOY_ONLY -eq 1 ]]; then
   # Apply the checked-out template with the new image through a change set, keeping every other
   # parameter (#528). The task definition is pinned to an image digest, so a new image replaces it
   # and the service redeploys once. When nothing changes (same image, same template), or the change
-  # does not touch the task definition, restart the service so the relay still restarts once.
+  # does not touch the task definition, restart the service so the relay still restarts once. With
+  # --gateway-tag the gateway image changes in the same change set, so that is still the only
+  # restart (#718).
   DEPLOYMENT_BEFORE=$(primary_deployment_id)
-  if ! changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" ImageUri "$IMAGE_REF" "$YES" 0; then
+  IMAGE_PARAMS=("ImageUri=$IMAGE_REF")
+  [[ -n "$GATEWAY_IMAGE_REF" ]] && IMAGE_PARAMS+=("GatewayImageUri=$GATEWAY_IMAGE_REF")
+  if ! changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" "$YES" 0 "${IMAGE_PARAMS[@]}"; then
     [[ "$CS_RESULT" == update-failed ]] && show_relay_failure_logs
     exit 1
   fi

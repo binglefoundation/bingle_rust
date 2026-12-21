@@ -1,0 +1,26 @@
+{
+  "Stacks": [
+    {
+      "StackName": "example-relay-stack",
+      "Parameters": [
+        {
+          "ParameterKey": "ImageUri",
+          "ParameterValue": "111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay@sha256:aaaa"
+        },
+        {
+          "ParameterKey": "Handle",
+          "ParameterValue": "example-relay"
+        },
+        {
+          "ParameterKey": "GatewayImageUri",
+          "ParameterValue": "111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-gateway@sha256:eeee"
+        },
+        {
+          "ParameterKey": "GatewayToEmail",
+          "ParameterValue": "inbox@example.com"
+        }
+      ],
+      "StackStatus": "UPDATE_COMPLETE"
+    }
+  ]
+}

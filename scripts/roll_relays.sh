@@ -45,21 +45,22 @@
 # prints the assignment it would make.
 #
 # Pre-flight (#548): before it builds or changes anything, the roll creates, prints and deletes every
-# stack's change set (relays, then gateways), as --dry-run does. A stack that cannot be previewed
-# stops the roll. It then lists the stacks whose change sets need review and asks once whether to
+# relay stack's change set (with its gateway's image, where it runs one), as --dry-run does. A stack
+# that cannot be previewed stops the roll. It then lists the stacks whose change sets need review and asks once whether to
 # roll them all; a refusal changes no stack, and --yes answers yes. During the roll a stack whose
 # real change set has only the review changes approved at the start executes without asking again;
 # one with a change that was not approved (the image digest is only final after the push) stops at a
 # y/N prompt for that stack, and a refusal there fails the roll like a failed deploy.
 #
 # On MainNet the inventory can also name the email gateway (GATEWAY lines, #489; there is no TestNet
-# gateway, so a TestNet inventory may not have one). After every relay has rolled, each gateway is
-# deployed onto the same commit: its image is built once, as bingle-gateway:<tag>, then deployed with
-# aws/deploy_gateway.sh --redeploy-only --no-build, which keeps its recipient, sender and other
-# settings, and health-gated the same way: logclient must log a start of this commit's build. A
-# gateway that fails fails the roll, but the relays already rolled keep the new image. The gateway
-# runs in its relay's task (#672), so its redeploy changes that relay stack's GatewayImageUri and
-# restarts the relay a second time; the gateway stack itself changes only on a full deploy.
+# gateway, so a TestNet inventory may not have one). The gateway runs in its relay's task (#672), so
+# it rolls with that relay (#718): its image is built once, as bingle-gateway:<tag>, alongside the
+# relay image, and the relay's step passes aws/deploy_relay.sh --gateway-tag, which changes the relay
+# stack's ImageUri and GatewayImageUri in one change set. The service rolls once, and the relay
+# restarts once. The step checks the relay and both gateway containers run the pushed images, then
+# health-gates both: the relay and logclient must each log a start of this commit's build. A gateway
+# that fails fails the roll there, like its relay. Its recipient, sender and other settings are kept,
+# and the gateway stack itself changes only on a full deploy (aws/deploy_gateway.sh).
 #
 # The roll is recorded as a GitHub deployment in the `testnet` or `mainnet` environment, with its
 # outcome. That record says which commit each network runs, and the release reads it (#399). The
@@ -159,6 +160,18 @@ parse_inventory() { # <file>
   done
 }
 
+# gateway_of_relay <relay index>: the index of the GATEWAY line on that relay's stack, or nothing.
+# parse_inventory makes every gateway's relay stack a RELAY, so each gateway has exactly one.
+gateway_of_relay() {
+  local j
+  for ((j = 0; j < ${#G_STACK[@]}; j++)); do
+    if [[ "${G_RELAY_STACK[j]}/${G_REGION[j]}" == "${R_STACK[$1]}/${R_REGION[$1]}" ]]; then
+      echo "$j"
+      return 0
+    fi
+  done
+}
+
 # "1 email gateway" or "2 email gateways": the only gateway kind is the email gateway (#489).
 email_gateways() {
   [[ $1 -eq 1 ]] && echo "1 email gateway" || echo "$1 email gateways"
@@ -171,7 +184,7 @@ print_inventory() {
     printf '  %d. %-20s stack %-32s %-14s %-7s %s\n' $((i + 1)) "${R_HANDLE[i]}" "${R_STACK[i]}" "${R_REGION[i]}" "${R_MODE[i]}" "${R_NODE_FILE[i]}"
   done
   [[ ${#G_STACK[@]} -gt 0 ]] || return 0
-  echo "$(email_gateways ${#G_STACK[@]}), deployed after the relays:"
+  echo "$(email_gateways ${#G_STACK[@]}), each rolled with its relay:"
   for ((i = 0; i < ${#G_STACK[@]}; i++)); do
     printf '  %d. stack %-32s on relay stack %-24s %s\n' $((i + 1)) "${G_STACK[i]}" "${G_RELAY_STACK[i]}" "${G_REGION[i]}"
   done
@@ -327,15 +340,13 @@ fi
 if [[ $DRY_RUN -eq 1 ]]; then
   info "dry run: would build image $TAG from $SHORT once, then roll, in order:"
   echo "    scripts/build_cli_image.sh --platform linux/arm64 --tag $IMAGE_REPO:$TAG"
+  [[ ${#G_STACK[@]} -eq 0 ]] \
+    || echo "    scripts/build_cli_image.sh --stage gateway --platform linux/arm64 --tag $GATEWAY_IMAGE_REPO:$TAG"
   for ((i = 0; i < ${#R_HANDLE[@]}; i++)); do
-    echo "    aws/deploy_relay.sh --redeploy-only --no-build --handle ${R_HANDLE[i]} --stack-name ${R_STACK[i]} --region ${R_REGION[i]} --tag $TAG$([[ ${R_MODE[i]} == express ]] && echo ' --express')"
+    g=$(gateway_of_relay "$i")
+    echo "    aws/deploy_relay.sh --redeploy-only --no-build --handle ${R_HANDLE[i]} --stack-name ${R_STACK[i]} --region ${R_REGION[i]} --tag $TAG$([[ ${R_MODE[i]} == express ]] && echo ' --express')$([[ -n "$g" ]] && echo " --gateway-tag $TAG")"
+    [[ -z "$g" ]] || echo "      (one change set for the relay and gateway ${G_STACK[g]})"
   done
-  if [[ ${#G_STACK[@]} -gt 0 ]]; then
-    echo "    then build the gateway image: scripts/build_cli_image.sh --stage gateway --platform linux/arm64 --tag $GATEWAY_IMAGE_REPO:$TAG"
-    for ((i = 0; i < ${#G_STACK[@]}; i++)); do
-      echo "    aws/deploy_gateway.sh --redeploy-only --no-build --relay-stack ${G_RELAY_STACK[i]} --stack-name ${G_STACK[i]} --region ${G_REGION[i]} --tag $TAG"
-    done
-  fi
   [[ -n "$CHECK_ACCOUNT" ]] && echo "    then: bingle_cli checkrelays as $CHECK_ACCOUNT"
   [[ "${BINGLE_NO_RECORD:-0}" == 1 ]] || echo "    and record a $INV_NETWORK deployment of $SHORT in $GH_REPO"
 fi
@@ -343,23 +354,27 @@ fi
 # ── pre-flight ────────────────────────────────────────────────────────
 # Every stack's change set is created, printed, classified and deleted before anything is built or
 # changed (#548). The image is not built yet, so a change set names the tag's digest if ECR already
-# has it, or else the tag; either way only the task definition differs from the real one. Each
-# classification is kept in PREFLIGHT_DIR: relay-<n> and gateway-<n>.
+# has it, or else the tag; either way only the task definition differs from the real one. A relay
+# stack that runs the gateway has one change set for both images (#718). Each classification is kept
+# in PREFLIGHT_DIR as relay-<n>.
 PREFLIGHT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/roll-preflight.XXXXXX")
 cleanup() { rm -rf "$PREFLIGHT_DIR"; }
 trap cleanup EXIT
+# relay_args <relay index>: deploy_relay.sh's arguments for that relay's mode and gateway.
+relay_args() {
+  local g
+  [[ "${R_MODE[$1]}" == express ]] && echo --express
+  g=$(gateway_of_relay "$1")
+  [[ -z "$g" ]] || printf '%s\n' --gateway-tag "$TAG"
+}
 preview_failed=0
 for ((i = 0; i < ${#R_HANDLE[@]}; i++)); do
-  info "pre-flight: change set for ${R_HANDLE[i]} (${R_STACK[i]}, ${R_REGION[i]})"
-  mode_args=()
-  [[ "${R_MODE[i]}" == express ]] && mode_args=(--express)
-  CS_REPORT="$PREFLIGHT_DIR/relay-$i" aws/deploy_relay.sh --redeploy-only --dry-run --handle "${R_HANDLE[i]}" --stack-name "${R_STACK[i]}" --region "${R_REGION[i]}" --tag "$TAG" ${mode_args[@]+"${mode_args[@]}"} \
+  g=$(gateway_of_relay "$i")
+  info "pre-flight: change set for ${R_HANDLE[i]} (${R_STACK[i]}, ${R_REGION[i]})$([[ -n "$g" ]] && echo ", with gateway ${G_STACK[g]}")"
+  extra_args=()
+  while IFS= read -r arg; do extra_args+=("$arg"); done < <(relay_args "$i")
+  CS_REPORT="$PREFLIGHT_DIR/relay-$i" aws/deploy_relay.sh --redeploy-only --dry-run --handle "${R_HANDLE[i]}" --stack-name "${R_STACK[i]}" --region "${R_REGION[i]}" --tag "$TAG" ${extra_args[@]+"${extra_args[@]}"} \
     || { warn "${R_STACK[i]}: no change set (see above)"; preview_failed=1; }
-done
-for ((i = 0; i < ${#G_STACK[@]}; i++)); do
-  info "pre-flight: change set for gateway ${G_STACK[i]} (${G_REGION[i]})"
-  CS_REPORT="$PREFLIGHT_DIR/gateway-$i" aws/deploy_gateway.sh --redeploy-only --dry-run --relay-stack "${G_RELAY_STACK[i]}" --stack-name "${G_STACK[i]}" --region "${G_REGION[i]}" --tag "$TAG" \
-    || { warn "gateway ${G_STACK[i]}: no change set (see above)"; preview_failed=1; }
 done
 [[ $preview_failed -eq 0 ]] || die "pre-flight: a change set could not be created; no stack was changed"
 
@@ -369,10 +384,7 @@ review_count=0
 for ((i = 0; i < ${#R_HANDLE[@]}; i++)); do
   needs_review "$PREFLIGHT_DIR/relay-$i" && review_count=$((review_count + 1))
 done
-for ((i = 0; i < ${#G_STACK[@]}; i++)); do
-  needs_review "$PREFLIGHT_DIR/gateway-$i" && review_count=$((review_count + 1))
-done
-stack_count=$(( ${#R_HANDLE[@]} + ${#G_STACK[@]} ))
+stack_count=${#R_HANDLE[@]}
 if [[ $review_count -eq 0 ]]; then
   ok "pre-flight: every change set is the expected task definition and service update, or empty"
 else
@@ -381,11 +393,6 @@ else
     needs_review "$PREFLIGHT_DIR/relay-$i" || continue
     echo "    ${R_STACK[i]} (${R_REGION[i]}):"
     tail -n +2 "$PREFLIGHT_DIR/relay-$i" | sed 's/^/      - /'
-  done
-  for ((i = 0; i < ${#G_STACK[@]}; i++)); do
-    needs_review "$PREFLIGHT_DIR/gateway-$i" || continue
-    echo "    gateway ${G_STACK[i]} (${G_REGION[i]}):"
-    tail -n +2 "$PREFLIGHT_DIR/gateway-$i" | sed 's/^/      - /'
   done
   if [[ $DRY_RUN -eq 1 ]]; then
     info "dry run: a roll would ask once, here, before changing any stack (or run them with --yes)"
@@ -479,15 +486,21 @@ wait_for_start() {
 
 for ((i = 0; i < ${#R_HANDLE[@]}; i++)); do
   handle=${R_HANDLE[i]} stack=${R_STACK[i]} region=${R_REGION[i]}
-  info "rolling $handle ($stack, $region) onto $TAG"
+  g=$(gateway_of_relay "$i")
+  info "rolling $handle ($stack, $region)$([[ -n "$g" ]] && echo " and gateway ${G_STACK[g]}") onto $TAG"
   since=$(( $(date +%s) * 1000 ))
-  mode_args=()
-  [[ "${R_MODE[i]}" == express ]] && mode_args=(--express)
-  CS_APPROVED="$PREFLIGHT_DIR/relay-$i" aws/deploy_relay.sh --redeploy-only --no-build --handle "$handle" --stack-name "$stack" --region "$region" --tag "$TAG" ${mode_args[@]+"${mode_args[@]}"} ${yes_args[@]+"${yes_args[@]}"} \
+  extra_args=()
+  while IFS= read -r arg; do extra_args+=("$arg"); done < <(relay_args "$i")
+  CS_APPROVED="$PREFLIGHT_DIR/relay-$i" aws/deploy_relay.sh --redeploy-only --no-build --handle "$handle" --stack-name "$stack" --region "$region" --tag "$TAG" ${extra_args[@]+"${extra_args[@]}"} ${yes_args[@]+"${yes_args[@]}"} \
     || die "$stack failed to roll; the relays after it were not touched"
   wait_for_start "$stack" "$region" "$since" \
     || die "$stack did not start cleanly on $SHORT; the relays after it were not touched"
   ok "$handle is running $SHORT"
+  if [[ -n "$g" ]]; then
+    wait_for_start "${G_STACK[g]}" "$region" "$since" "/bingle/gateway/${G_STACK[g]}" \
+      || die "gateway ${G_STACK[g]} did not start cleanly on $SHORT; the relays after $stack were not touched"
+    ok "gateway ${G_STACK[g]} is running $SHORT"
+  fi
 done
 
 if [[ -n "$CHECK_ACCOUNT" ]]; then
@@ -498,17 +511,6 @@ if [[ -n "$CHECK_ACCOUNT" ]]; then
     || die "bingle_cli checkrelays failed after the roll"
   ok "relay discovery passed"
 fi
-
-for ((i = 0; i < ${#G_STACK[@]}; i++)); do
-  stack=${G_STACK[i]} region=${G_REGION[i]}
-  info "deploying gateway $stack ($region) onto $TAG"
-  since=$(( $(date +%s) * 1000 ))
-  CS_APPROVED="$PREFLIGHT_DIR/gateway-$i" aws/deploy_gateway.sh --redeploy-only --no-build --relay-stack "${G_RELAY_STACK[i]}" --stack-name "$stack" --region "$region" --tag "$TAG" ${yes_args[@]+"${yes_args[@]}"} \
-    || die "gateway $stack failed to deploy; the relays keep $SHORT"
-  wait_for_start "$stack" "$region" "$since" "/bingle/gateway/$stack" \
-    || die "gateway $stack did not start cleanly on $SHORT; the relays keep $SHORT"
-  ok "gateway $stack is running $SHORT"
-done
 
 RUN_STATE=success
 record_status success "$TAG: success"

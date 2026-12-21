@@ -90,7 +90,7 @@ git worktree add tmp/deployed origin/deployed
 cd tmp/deployed && source ~/.config/bingle/bingle_env.sh mainnet && scripts/roll_relays.sh --dry-run
 ```
 
-Then run `scripts/roll_relays.sh` there without `--dry-run`. As on TestNet, it applies the release's templates and asks once, at the start, before any change set outside the task definition and service update. MainNet rolls only the commit `deployed` points at, and only when its `vX.Y.Z` tag names it. When the MainNet inventory has a `GATEWAY` line, the same roll deploys the email gateway onto the release after the relays (#489); the dry run lists it. Remove the worktree afterwards with `git worktree remove tmp/deployed`.
+Then run `scripts/roll_relays.sh` there without `--dry-run`. As on TestNet, it applies the release's templates and asks once, at the start, before any change set outside the task definition and service update. MainNet rolls only the commit `deployed` points at, and only when its `vX.Y.Z` tag names it. When the MainNet inventory has a `GATEWAY` line, the same roll deploys the email gateway onto the release (#489) with the relay whose task runs it: one change set sets both the relay's and the gateway's image, so that relay restarts once (#718). The roll then checks the relay and both gateway containers run the new images, and that each logs a start of the release. The dry run and the pre-flight show that single change set. Remove the worktree afterwards with `git worktree remove tmp/deployed`.
 
 ### Pick up the release in bingle_ux_rn
 
