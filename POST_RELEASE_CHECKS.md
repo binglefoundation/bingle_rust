@@ -21,4 +21,14 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 
 ## Waiting for a release
 
-None. Every check for 0.4.5 and earlier has run. #687's minified release build check moved to #701, whose fix adds its own entry.
+Every check for 0.4.5 and earlier has run. #687's minified release build check moved to #701, whose fix adds its own entry.
+
+### #724 Gateway keeps only a message's ID once it has emailed it
+
+- **Merged in:** the PR for #724, first released in 0.4.6.
+- **Needs:** the MainNet roll that deploys the email gateways (support and report accounts) onto the release; a MainNet test account (richtest5) to send one message to each; access to the gateway log group and to the moderators' inbox.
+- **Steps:**
+  1. After the roll, check each gateway's log for the upgrade line: `aws logs filter-log-events --log-group-name /bingle/gateway/<stack> --filter-pattern '"handed on before this version"' --region <region> --query 'events[].message'`
+  2. Send one test message to each gateway account with `bingle_cli chat`, and check it arrives by email.
+  3. Read each gateway's `/data/state.json` (an ECS Exec session into the `logclient` container, or a copy of the EFS file), and look for the test message's text and for `logclient.delivered`.
+- **Passes when:** the upgrade line is logged once per gateway (or no line, when its history was already empty), the test emails arrive, and each `state.json` has an empty `messages` array, a `logclient.delivered` entry for the test message, and no message text. Then the Bingler privacy policy change that depends on #724 can be published.

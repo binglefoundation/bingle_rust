@@ -242,9 +242,23 @@ bingle_cli logclient --state_file tmp/support_state.json --maildir tmp/support_m
 - **Without `--maildir`**, each message is written to stdout as one JSON line, flushed as it
   arrives: `{"id": "...", "sender": "<handle>", "sender_id": "<id or null>", "sent_time": <epoch ms>, "text": "..."}`.
 - **stdout carries messages only.** All logging goes to stderr, at `INFO` by default.
+- **What the state file keeps** (issue #724). Once a message has been written to the Maildir (or
+  stdout), or the spam limit has dropped it, it is removed from the state file's history. The state
+  file keeps only its message ID, the time, and a copy key: a SHA-256 digest of the sender's handle,
+  the signed send time and the text, which matches a second copy of the message without keeping its
+  text or sender. These entries are in the app record `logclient.delivered` and expire after 30 days
+  (`DELIVERED_EXPIRY_MILLIS`); a copy arriving after that is handed on as a new message. If the
+  record would pass the app record size limit (256 KiB, about 1,700 entries), the oldest entries
+  are dropped first and a warning is logged. The senders are still kept as contacts, as `chat` keeps
+  them.
+- **Upgrading.** A state file without `logclient.delivered` was written by an older `logclient`.
+  On its first start, every message in its history is taken as handed on: it moves into the record
+  (timed by when it was received, so ones over 30 days old go at once) and its text is removed.
 - **Hand on, then save.** Each message is written to the Maildir (or stdout) before the state file
-  is saved, so a crash cannot leave a message in the saved history that was never handed on. A
-  message whose write fails is logged as an error and kept in the history.
+  is saved, so a crash cannot leave a message in the saved history that was never handed on. The
+  save that records a message as handed on is the one that removes its text. A message whose write
+  fails is logged as an error and kept in the history, text and all; after the next message that
+  is written, it is written too, oldest first.
 - `--state_file <file>` is required. On a first run, pass `--passphrase` (and `--handle` to register
   a new account), exactly as for [chat](#first-run-registration-flow); afterwards the state file is
   enough, so the phrase need not stay on the command line of a long-running process.
@@ -253,8 +267,8 @@ bingle_cli logclient --state_file tmp/support_state.json --maildir tmp/support_m
   for a client real-time delivery reliably reaches). `--store-forward none` takes
   direct delivery only; `send` and `both` are refused.
 - **Spam limit** (`--spam-limit <n>`): once a sender has had `n` messages handed on in a UTC day,
-  its later messages that day are kept in the state-file history but not handed on, until the next
-  UTC midnight. A sender is counted by its Bingle id, or by its handle for a Mailbox message from
+  its later messages that day are dropped, keeping only their IDs as above, until the next UTC
+  midnight. A sender is counted by its Bingle id, or by its handle for a Mailbox message from
   someone who isn't a contact yet. The day's counts are kept in the state file (app record
   `logclient.spam_limit`), so a restart doesn't reset them. The first suppressed message from a
   sender each day logs `suppressed messages from <sender> (limit <n> reached)` to stderr, then a

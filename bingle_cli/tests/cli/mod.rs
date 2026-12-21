@@ -23,6 +23,8 @@ pub mod chat_state;
 pub mod checkrelays;
 #[path = "container_start.rs"]
 pub mod container_start;
+#[path = "delivered_log.rs"]
+pub mod delivered_log;
 #[path = "echo_mode.rs"]
 pub mod echo_mode;
 #[path = "gateway_start.rs"]

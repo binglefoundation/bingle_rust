@@ -26,6 +26,8 @@ bingle_local = { path = "../bingle_local", version = "0.4.6" }
 chrono = { version = "0.4", features = ["serde"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 serde_json = "1"
+# Copy keys for messages `logclient` has handed on (issue #724).
+sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ctrlc = { version = "3", features = ["termination"] }

@@ -71,11 +71,21 @@ the cause, move it back:
 mv support_maildir/failed/* support_maildir/new/
 ```
 
+**What the state file keeps.** Once `logclient` has written a message into the Maildir, it removes
+the message from its state file's history and keeps only its message ID, the time, and a digest
+that lets it drop a second copy of the message. These entries expire after 30 days. The text, the
+sender's signature and the send time are not kept, so once the mailer has sent the email and a
+moderator has deleted it, the gateway holds no copy of the message. The account's contacts still
+list who has written. A state file from an older `logclient` has its history's text removed in the
+same way on the first start after upgrading. See the
+[developer guide](DEVELOPER.md#receiving-messages-for-a-mailer-logclient) for details.
+
 If `logclient` cannot write a message into the Maildir (a full disk, say), it logs an error and the
-message stays in its state file's history, from where it can be read with `bingle_cli chat`.
+message stays in its state file's history, text and all, from where it can be read with
+`bingle_cli chat`. It is written after the next message that `logclient` writes successfully.
 
 **Spam limit.** `logclient --spam-limit <n>` forwards at most `n` messages a UTC day from each
-sender; later ones that day stay in the state file's history only, and the first is logged. The
+sender; later ones that day are dropped, keeping only their message IDs, and the first is logged. The
 counts survive a restart. See the
 [developer guide](DEVELOPER.md#receiving-messages-for-a-mailer-logclient) for details. The limit is
 per Bingle account, so one person with many registered accounts is not covered; registration cost
@@ -118,8 +128,8 @@ Between them they give:
   relay; ECS restarts a gateway container that exits. The relay service never runs two tasks at
   once, so two `logclient`s as one account never split its messages between them;
 - **an encrypted Elastic File System (EFS) volume** at `/data` holding `state.json` and `maildir/`,
-  so the account, its history, the spam counts and any unsent email survive redeploys and task
-  replacement. Only the relay task's role can mount it, over TLS;
+  so the account, its record of messages handed on, the spam counts and any unsent email survive
+  redeploys and task replacement. Only the relay task's role can mount it, over TLS;
 - **direct delivery**: inbound UDP is open, so senders reach `logclient` directly over DTLS. It
   reads its Sidewinder Mailbox on start and then every 15 minutes, a backstop for a message whose
   direct delivery failed and so went to the Mailbox, or that was sent while the gateway was down

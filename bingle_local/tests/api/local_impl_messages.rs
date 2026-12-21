@@ -93,3 +93,27 @@ fn get_messages_returns_clone() {
     assert_eq!(msgs2.len(), 1);
     assert_eq!(msgs2[0].text, "m1");
 }
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn remove_messages_drops_only_the_named_ids() {
+    // Issue #724: `bingle_cli logclient` drops a message's text once its sink has it.
+    let api = BingleApiLocalImpl::new(LocalApiConfig::default());
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three"] {
+        ids.push(
+            api.add_message_shared("alice".into(), vec!["bob".into()], 1, text.into(), None)
+                .expect("add"),
+        );
+    }
+
+    let removed = api
+        .remove_messages_shared(&[ids[0].clone(), ids[2].clone(), "not-there".to_string()])
+        .expect("remove");
+
+    assert_eq!(removed, 2);
+    let left: Vec<Message> = api.get_messages().expect("messages");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, ids[1]);
+    assert_eq!(left[0].text, "two");
+}

@@ -877,6 +877,20 @@ impl BingleApiLocalImpl {
         Ok(Some(id))
     }
 
+    /// Remove the messages with these ids from the history, and return how many were removed. An id
+    /// not in the history is skipped. The change is written to disk on the caller's next `save`.
+    ///
+    /// Used by `bingle_cli logclient` to drop a message's text once the sink has it (issue #724).
+    pub fn remove_messages_shared(&self, ids: &[String]) -> Result<usize, BingleError> {
+        let mut guard = self
+            .messages
+            .lock()
+            .map_err(|e| BingleError::Other(format!("mutex poisoned: {e}")))?;
+        let before = guard.len();
+        guard.retain(|m| !ids.contains(&m.id));
+        Ok(before - guard.len())
+    }
+
     /// `&self` core of [`BingleLocalApi::update_message_status`].
     pub fn update_message_status_shared(
         &self,
