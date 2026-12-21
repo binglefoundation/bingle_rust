@@ -57,3 +57,10 @@ Every check for 0.4.5 and earlier has run. #687's minified release build check m
 - **Needs:** a build of the app (bingle_ux_rn) on 0.4.6 on an iPhone with an account, mobile data off; the natlab lab Wi-Fi on `dual`. Can share the device run for #723.
 - **Steps:** join `dual`, wait for the connection indicator to settle, and tap it to check the registration is over IPv6 (IPv6 in use). Turn Wi-Fi off and time how long the indicator takes to turn red. Turn Wi-Fi on again.
 - **Passes when:** the indicator turns red within about 20 s of Wi-Fi going off (it took 57 s on 0.4.5), and returns to its earlier reading after Wi-Fi comes back.
+
+### #721 A device that moves networks is classified again without a restart
+
+- **Merged in:** the PR for #721, first released in 0.4.6. The natlab matrix's `move-to-aws-open` scenario (`scripts/natlab_matrix.sh --aws`) covers the engine side; this is the app's side.
+- **Needs:** a build of the app (bingle_ux_rn) on 0.4.6 on an iPhone with an account, mobile data off; the natlab lab Wi-Fi with its AWS entry node up (`aws/natlab_aws.sh up` in the natlab checkout), and the home Wi-Fi. Can share the device run for #720 and #723.
+- **Steps:** start the app on the home Wi-Fi and let the connection indicator settle. Switch natlab to `aws-open` and join its Wi-Fi without restarting the app. Watch the popover.
+- **Passes when:** within about 4 minutes, without restarting the app, the popover reads IPv4 full cone and IPv6 Direct (open), and the TestNet relays' logs show a `TriangleTest1` from the phone after the move.

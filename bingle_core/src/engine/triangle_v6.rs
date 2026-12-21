@@ -29,7 +29,7 @@ use std::net::SocketAddr;
 use super::{Engine, Ipv6Triangle, NatTypeV6};
 use crate::api::bingle_api::NetworkEndpoint;
 use crate::messages::types::{InetSocketAddress, Message, RelayMessage, RelayTriangleTest1};
-use crate::relay::relay_finder::RelayInfo;
+use crate::relay::relay_finder::{RelayFinderTrait, RelayInfo};
 use crate::stun::StunState;
 
 /// How long the client waits for the relay's `TriangleTest1Response`. The relay sends it
@@ -102,20 +102,28 @@ impl Engine {
         let Some(mapped) = self.ipv6_consistent_mapping() else {
             return false;
         };
-        if self.ipv6_triangle_result() != Ipv6Triangle::Untested {
+        let result = self.ipv6_triangle_result();
+        if result != Ipv6Triangle::Untested {
+            self.log_ipv6_triangle_skip(mapped, &format!("already decided ({result:?})"));
             return false;
         }
         let Ok(mut run) = self.ipv6_triangle_run.lock() else {
             tracing::error!("[Engine] ipv6_triangle_run lock poisoned; IPv6 triangle not sent");
             return false;
         };
-        if run.as_ref().is_some_and(|r| r.tested == mapped) {
+        if let Some(phase) = run.as_ref().filter(|r| r.tested == mapped).map(|r| r.phase) {
+            drop(run);
+            // Done with the result still Untested: the relay had no corner to test with.
+            let reason = match phase {
+                Ipv6TrianglePhase::Done => "the relay had no corner to test with".to_string(),
+                other => format!("already running ({other:?})"),
+            };
+            self.log_ipv6_triangle_skip(mapped, &reason);
             return false;
         }
         let Some(relay) = self.ipv6_triangle_relay() else {
-            tracing::debug!(
-                "[Engine] IPv6 triangle: no relay that advertises an IPv6 endpoint; not sent"
-            );
+            drop(run);
+            self.log_ipv6_triangle_skip(mapped, "no home relay that advertises an IPv6 endpoint");
             return false;
         };
         let Some(send) = self.send_via_bingle.lock().ok().and_then(|g| g.clone()) else {
@@ -126,11 +134,13 @@ impl Engine {
         // runs over IPv6 (issue #551). When this device is known to have no IPv4 route and no
         // NAT64, over IPv6 whatever the relay family says, as an IPv4 send can't leave (#659).
         let Some(relay_addr) = self.routable_relay_addr(&relay) else {
-            tracing::debug!(
-                "[Engine] IPv6 triangle: relay {} has no {:?} address; not sent",
+            drop(run);
+            let reason = format!(
+                "relay {} has no {:?} address to send it to",
                 relay.id(),
                 self.relay_family()
             );
+            self.log_ipv6_triangle_skip(mapped, &reason);
             return false;
         };
 
@@ -398,6 +408,10 @@ impl Engine {
 
     /// The relay to send the IPv6 test to: the registration relay, else the relay the IPv4 triangle
     /// test went to, and only if it advertises an IPv6 endpoint.
+    ///
+    /// The remembered relay is a copy taken at registration. A relay first cached from another
+    /// relay's status has no IPv6 endpoint there (#723), so the copy can lack one the relay
+    /// finder's cache has since learned: that is used instead (issue #721).
     fn ipv6_triangle_relay(&self) -> Option<RelayInfo> {
         let registered = self
             .last_registered_relay
@@ -408,7 +422,35 @@ impl Engine {
             Some(r) => Some(r),
             None => self.triangle_relay.lock().ok().and_then(|g| g.clone()),
         }?;
-        relay_runs_ipv6_triangle(&relay).then_some(relay)
+        if relay_runs_ipv6_triangle(&relay) {
+            return Some(relay);
+        }
+        let finder = self.relay_finder.lock().ok().and_then(|g| g.clone())?;
+        finder
+            .list_root_relays(relay.id(), true)
+            .into_iter()
+            .find(|cached| cached.id() == relay.id() && relay_runs_ipv6_triangle(cached))
+    }
+
+    /// Log once per IPv6 mapped address why its triangle test wasn't sent, so a device log can
+    /// tell "not run" from "ran and failed" (issue #721). The test is considered on every STUN
+    /// poll, so logging each skip would flood the log.
+    fn log_ipv6_triangle_skip(&self, mapped: SocketAddr, reason: &str) {
+        let Ok(mut logged) = self.ipv6_triangle_skip_logged.lock() else {
+            return;
+        };
+        if logged
+            .as_ref()
+            .is_some_and(|(addr, why)| *addr == mapped && why == reason)
+        {
+            return;
+        }
+        tracing::info!(
+            "[Engine] IPv6 triangle for {}: not sent: {}",
+            mapped,
+            reason
+        );
+        *logged = Some((mapped, reason.to_string()));
     }
 
     /// The IPv6 endpoints this node has sent to, for the corner exclusion.
