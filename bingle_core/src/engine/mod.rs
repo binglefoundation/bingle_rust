@@ -2949,6 +2949,8 @@ impl Engine {
         let public_addr = public_addr.and_then(crate::util::ip_addr::ipv4_socket_addr);
         let prev_addr = self.last_public_addr4();
         let change = self.classify_public_addr_change(prev_addr, public_addr);
+        // The seen list follows the address, to know which NAT each IPv4 send went through (#721).
+        self.observe_public_ipv4_for_seen_endpoints(prev_addr, public_addr, change);
         let addr_changed = change == PublicAddrChange::Reset;
         if addr_changed {
             tracing::warn!(
@@ -3198,7 +3200,8 @@ impl Engine {
     fn send_ipv4_triangle_test1(&self, target: &RelayInfo, public_addr: Option<SocketAddrV4>) {
         let to_addr = target.address();
         let checking_ep = public_addr.map(SocketAddr::V4).unwrap_or(to_addr);
-        let seen = self.current_seen_endpoints();
+        // Only sends that may have gone through the NAT under test can fake its result (#721).
+        let seen = self.ipv4_test_seen_endpoints(public_addr.or_else(|| self.last_public_addr4()));
         let nsk = NetworkEndpoint::new_direct(to_addr);
         let Some(cb) = self.send_via_bingle.lock().ok().and_then(|g| g.clone()) else {
             tracing::info!(

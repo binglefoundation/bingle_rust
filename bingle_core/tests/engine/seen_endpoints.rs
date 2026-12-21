@@ -204,6 +204,147 @@ pub fn engine_tracks_seen_endpoints() {
     assert!(seen.iter().any(|a| a.to_string() == addr2.to_string()));
 }
 
+/// An engine whose sends all succeed, for the corner windows (#721).
+fn windows_engine() -> (Arc<MockApiBoth>, Engine) {
+    let api = Arc::new(MockApiBoth::new());
+    let engine = Engine::new_with_dtls(
+        &StartOptions::new("".into()),
+        Arc::downgrade(&api) as _,
+        Box::new(MockDtls::default()),
+    );
+    (api, engine)
+}
+
+fn public(ip: &str) -> std::net::SocketAddrV4 {
+    format!("{ip}:40000").parse().unwrap()
+}
+
+/// STUN reports `ip` as this node's public address `polls` times, enough to commit a move.
+fn stun_sees(engine: &Engine, ip: &str, polls: usize) {
+    for _ in 0..polls {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        engine.test_stun_consistent_process_with_addr(SocketAddr::V4(public(ip)));
+    }
+}
+
+fn send(engine: &Engine, to: SocketAddr) {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    engine
+        .send_to_peer(&NetworkEndpoint::new_direct(to), b"probe")
+        .expect("the mock send succeeds");
+}
+
+fn excluded(engine: &Engine, ip: &str, addr: SocketAddr) -> bool {
+    engine
+        .ipv4_test_seen_endpoints(Some(public(ip)))
+        .iter()
+        .any(|a| a.to_string() == addr.to_string())
+}
+
+const HOME: &str = "198.51.100.7";
+const AWAY: &str = "3.147.97.25";
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn after_a_move_the_ipv4_test_excludes_only_sends_through_the_new_nat() {
+    // #721: sends made from the old network's address opened nothing in the new NAT. Before this,
+    // a node that had sent to both relays found no corner after a move, and stayed Restricted.
+    let (_api, engine) = windows_engine();
+    let relay_a: SocketAddr = "192.0.2.1:12121".parse().unwrap();
+    let relay_b: SocketAddr = "192.0.2.2:12121".parse().unwrap();
+    let relay_c: SocketAddr = "192.0.2.3:12121".parse().unwrap();
+    let relay_v6: SocketAddr = "[2001:db8::1]:12121".parse().unwrap();
+
+    stun_sees(&engine, HOME, 1);
+    send(&engine, relay_a);
+    send(&engine, relay_v6);
+    stun_sees(&engine, HOME, 1);
+    // The move: STUN sees the new address, which the engine debounces before committing.
+    stun_sees(&engine, AWAY, 1);
+    send(&engine, relay_b);
+    stun_sees(&engine, AWAY, 2);
+    assert_eq!(
+        engine.last_public_addr4(),
+        Some(public(AWAY)),
+        "the move is committed"
+    );
+    send(&engine, relay_c);
+
+    assert!(
+        !excluded(&engine, AWAY, relay_a),
+        "sent through the home NAT"
+    );
+    assert!(
+        excluded(&engine, AWAY, relay_b),
+        "sent once the new address was seen"
+    );
+    assert!(excluded(&engine, AWAY, relay_c));
+    assert!(excluded(&engine, AWAY, relay_v6), "IPv6 sends always count");
+
+    assert!(excluded(&engine, HOME, relay_a));
+    assert!(!excluded(&engine, HOME, relay_c));
+    assert_eq!(
+        engine.current_seen_endpoints().len(),
+        4,
+        "the full list is kept"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_send_in_the_gap_before_stun_notices_a_move_counts_for_both_networks() {
+    // Between STUN's last sight of the old address and its first of the new one, the node may
+    // already have moved: such a send counts against both NATs.
+    let (_api, engine) = windows_engine();
+    let relay_a: SocketAddr = "192.0.2.1:12121".parse().unwrap();
+
+    stun_sees(&engine, HOME, 1);
+    send(&engine, relay_a);
+    stun_sees(&engine, AWAY, 3);
+
+    assert!(excluded(&engine, AWAY, relay_a));
+    assert!(excluded(&engine, HOME, relay_a));
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn sends_before_any_public_address_count_for_every_address() {
+    let (_api, engine) = windows_engine();
+    let relay_a: SocketAddr = "192.0.2.1:12121".parse().unwrap();
+
+    send(&engine, relay_a);
+    assert!(
+        excluded(&engine, AWAY, relay_a),
+        "nothing is known about its NAT"
+    );
+    assert!(
+        engine
+            .ipv4_test_seen_endpoints(None)
+            .iter()
+            .any(|a| a.to_string() == relay_a.to_string()),
+        "with no public address, every send counts"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_move_back_finds_the_first_networks_sends_again() {
+    let (_api, engine) = windows_engine();
+    let relay_a: SocketAddr = "192.0.2.1:12121".parse().unwrap();
+
+    stun_sees(&engine, HOME, 1);
+    send(&engine, relay_a);
+    stun_sees(&engine, HOME, 1);
+    stun_sees(&engine, AWAY, 3);
+    stun_sees(&engine, HOME, 3);
+    assert_eq!(engine.last_public_addr4(), Some(public(HOME)));
+
+    assert!(
+        excluded(&engine, HOME, relay_a),
+        "its path in the home NAT may still be open"
+    );
+}
+
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn failed_send_still_marks_endpoint_seen() {

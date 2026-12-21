@@ -225,8 +225,17 @@ impl Engine {
         from: Option<SocketAddr>,
         test_tag: Option<&str>,
     ) -> Ipv4Test3 {
+        // The sends the test's corner choice excluded: those that may have gone through the NAT
+        // of the address under test (#721).
+        let tested = self
+            .ipv4_triangle_run
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.tested))
+            .and_then(crate::util::ip_addr::ipv4_socket_addr)
+            .or_else(|| self.last_public_addr4());
         let seen: Vec<SocketAddr> = self
-            .current_seen_endpoints()
+            .ipv4_test_seen_endpoints(tested)
             .into_iter()
             .filter_map(|ep| SocketAddr::try_from(ep).ok())
             .collect();
