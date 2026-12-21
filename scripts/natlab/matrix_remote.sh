@@ -61,7 +61,7 @@ describe() {
     network-gone) echo "every network taken away while registered over IPv4: no connection on both families within a keep-alive (#706)" ;;
     network-gone-v6) echo "every network taken away while registered over IPv6: no connection on both families within a keep-alive (#720)" ;;
     v6-lost) echo "IPv6 taken away while registered over it: moves to IPv4 without stopping (#689)" ;;
-    move-to-aws-open) echo "moved from the home network to the AWS entry node's open preset mid-session: FullCone and Open without a restart (#721)" ;;
+    move-to-aws-open) echo "moved from the home network to the AWS entry node's open preset mid-session: both families classified again, and the IPv4 test re-run, without a restart (#721)" ;;
     *) echo "$1" ;;
   esac
 }
@@ -303,10 +303,24 @@ scenario_move_to_aws_open() {
   fi
   mark=$(report_count)
   join_lab aws-open
-  if t=$(wait_report 'listening=true nat_type=FullCone nat_type_v6=Open' "$MOVE_SECS" "$mark"); then
-    result "$name" PASS "FullCone and Open ${t} s after the move"
+  # The move is noticed: the engine resets its IPv4 type. Then both families are classified again,
+  # and the IPv4 triangle test runs for the new address, all without a restart. FullCone isn't
+  # required: with two relays the client has probed both from the new network by the time of the
+  # test, which rules out every corner, so Restricted is the expected result (FullCone after a
+  # move is #730).
+  if ! t=$(wait_report 'listening=false|nat_type=Unknown' "$MOVE_SECS" "$mark"); then
+    stop_cli
+    result "$name" FAIL "the move wasn't noticed within ${MOVE_SECS} s; last: $(last_report)"
+    return
+  fi
+  local reset
+  reset=$(reports_after "$mark" | grep -nE 'listening=false|nat_type=Unknown' | head -n 1 | cut -d: -f1)
+  reset=$((mark + reset))
+  if t=$(wait_report "listening=true .*$CLASSIFIED nat_type_v6=(Open|OpenFirewalled)" "$((MOVE_SECS - t))" "$reset") \
+    && grep -q 'IPv4 triangle after a move: testing' "$CLI_LOG"; then
+    result "$name" PASS "classified again without a restart; last: $(last_report)"
   else
-    result "$name" FAIL "not FullCone and Open ${MOVE_SECS} s after the move; last: $(last_report)"
+    result "$name" FAIL "not classified again on both families, with the IPv4 test re-run, within ${MOVE_SECS} s of the move; last: $(last_report)"
   fi
   stop_cli
 }

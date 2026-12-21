@@ -14,7 +14,7 @@
 //! node that had sent to every relay found no corner, and settled at `Restricted` until a restart.
 //!
 //! Which NAT a send went through is known only from STUN, so each public IPv4 address has a
-//! window of sends that may have used its NAT ([`Ipv4Window`]): from the last STUN confirmation of
+//! window of sends that may have used its NAT: from the last STUN confirmation of
 //! the address before it, to the first STUN sight of the address after it. The gap between those
 //! (the move itself, before STUN noticed) belongs to both. An IPv4 test of an address excludes
 //! every send in one of its windows, and every send in no window at all, which is every send
