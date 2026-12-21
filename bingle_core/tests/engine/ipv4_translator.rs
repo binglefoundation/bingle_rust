@@ -70,14 +70,27 @@ fn registered_over_ipv4(
     bingle_core::api::bingle_api::BingleApiBothType,
     Reports,
 ) {
+    registered_over(AddrFamily::V4, device)
+}
+
+/// A client registered with its relay over `family` and listening, whose device IPv4 address is
+/// `device`'s, not yet read.
+fn registered_over(
+    family: AddrFamily,
+    device: Arc<Mutex<Option<Ipv4Addr>>>,
+) -> (
+    Arc<Network>,
+    bingle_core::api::bingle_api::BingleApiBothType,
+    Reports,
+) {
     let options = StartOptions::new("ipv4-translator".into());
-    let (network, api) = build_with(AddrFamily::V4, &options, |e| {
+    let (network, api) = build_with(family, &options, |e| {
         e.set_local_addrs_for_tests(Arc::new(DeviceIpv4(device)));
         e.set_network_resolvers_for_tests(Box::new(NoNetworkLookups), Arc::new(NoNetworkLookups));
     });
     let eng = engine(&network);
-    // A successful exchange with the home relay over IPv4, as a registration or keep-alive makes.
-    eng.note_relay_exchange(AddrFamily::V4, true);
+    // A successful exchange with the home relay, as a registration or keep-alive makes.
+    eng.note_relay_exchange(family, true);
     let reports = record_reports(eng);
     eng.notify_listening(true);
     assert!(!reports.lock().unwrap()[0].ipv4_via_nat64);
@@ -103,6 +116,32 @@ pub fn a_translator_address_reports_ipv4_through_nat64() {
     // The app is told once; asking again changes nothing.
     eng.check_ipv4_translator();
     assert_eq!(reports.lock().unwrap().len(), 1);
+    eng.stop();
+}
+
+/// Issue #723: on joining an IPv6-only network while registered over IPv6, the app is told IPv4
+/// goes through NAT64 as soon as the translator is found, not once the registration moves to IPv4.
+#[ntest::timeout(20_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_translator_found_while_registered_over_ipv6_is_reported_at_once() {
+    let device = Arc::new(Mutex::new(Some(Ipv4Addr::new(192, 168, 1, 20))));
+    let (network, _api, reports) = registered_over(AddrFamily::V6, device.clone());
+    let eng = engine(&network);
+    eng.check_ipv4_translator();
+    assert!(reports.lock().unwrap().is_empty(), "nothing changed yet");
+
+    *device.lock().unwrap() = Some(IOS_CLAT);
+    eng.check_ipv4_translator();
+
+    assert_eq!(
+        eng.relay_family(),
+        AddrFamily::V6,
+        "still registered over IPv6"
+    );
+    let last = *reports.lock().unwrap().last().expect("the app is told");
+    assert!(last.listening);
+    assert!(last.ipv4_via_nat64);
     eng.stop();
 }
 

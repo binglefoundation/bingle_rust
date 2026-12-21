@@ -51,6 +51,9 @@ pub struct Network {
     ipv4_socket: OnceLock<Arc<bingle_core::dtls::UdpNetworkMux>>,
     // While set, every relay refuses a Listen, as when no relay can be reached (issue #657).
     pub refuse_listen: std::sync::atomic::AtomicBool,
+    // Other relays every status response lists after the asked relay, by id and IPv4 endpoint, as
+    // a relay's DDB knows relays the client hasn't discovered (issue #723).
+    pub other_status_rows: Mutex<Vec<(String, SocketAddr)>>,
 }
 
 impl Network {
@@ -140,7 +143,13 @@ impl InnerBingleApi for NetworkApi {
                     .find(|(id, _)| id == user_id)
                     .map(|(_, a)| *a)
                     .unwrap_or(addr);
-                Ok(relays_status_response(user_id, status_addr))
+                let others = self.0.other_status_rows.lock().unwrap().clone();
+                if others.is_empty() {
+                    return Ok(relays_status_response(user_id, status_addr));
+                }
+                let mut rows = vec![(user_id.clone(), status_addr)];
+                rows.extend(others);
+                Ok(status_response_listing(&rows))
             }
             "Listen"
                 if self
@@ -155,6 +164,32 @@ impl InnerBingleApi for NetworkApi {
             _ => Err(BingleError::Other(format!("{ty} not answered"))),
         }
     }
+}
+
+/// A status response listing each relay in `rows` as Available at its IPv4 endpoint.
+fn status_response_listing(rows: &[(String, SocketAddr)]) -> serde_json::Value {
+    use bingle_core::ddb::InetSocketAddress;
+    use bingle_core::engine::RelayState;
+    use bingle_core::messages::marshal::to_json_value;
+    use bingle_core::messages::types::{DdbMessage, DdbRelaysStatusResponse, Message};
+    to_json_value(&Message::Ddb(DdbMessage::RelaysStatusResponse(
+        DdbRelaysStatusResponse {
+            app: "ddb".to_string(),
+            responder_state: RelayState::Available,
+            epoch_id: 1,
+            tree_order: 1,
+            relay_ids: rows.iter().map(|(id, _)| id.clone()).collect(),
+            relay_endpoints: Some(
+                rows.iter()
+                    .map(|(_, addr)| InetSocketAddress::from(*addr))
+                    .collect(),
+            ),
+            relay_states: vec![RelayState::Available; rows.len()],
+            response_tag: None,
+            text: None,
+            data: None,
+        },
+    )))
 }
 
 struct NetworkInternal(Arc<Network>);

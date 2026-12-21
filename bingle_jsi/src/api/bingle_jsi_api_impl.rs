@@ -67,7 +67,7 @@ pub struct BingleJsiApiImpl {
     listening: Arc<AtomicBool>,
     /// The families the node can be reached over, as last reported (issue #601), as its JSI name.
     ip_family_in_use: Arc<Mutex<String>>,
-    /// Whether IPv4 traffic to the home relay goes through NAT64, as last reported (issue #601).
+    /// Whether this device's IPv4 traffic goes through NAT64, as last reported (issues #601, #723).
     ipv4_via_nat64: Arc<AtomicBool>,
     processing_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
     started: Arc<Mutex<bool>>,

@@ -32,3 +32,10 @@ Every check for 0.4.5 and earlier has run. #687's minified release build check m
   2. Send one test message to each gateway account with `bingle_cli chat`, and check it arrives by email.
   3. Read each gateway's `/data/state.json` (an ECS Exec session into the `logclient` container, or a copy of the EFS file), and look for the test message's text and for `logclient.delivered`.
 - **Passes when:** the upgrade line is logged once per gateway (or no line, when its history was already empty), the test emails arrive, and each `state.json` has an empty `messages` array, a `logclient.delivered` entry for the test message, and no message text. Then the Bingler privacy policy change that depends on #724 can be published.
+
+### #723 Cross-relay sends over IPv6, and NAT64 shown at once
+
+- **Merged in:** the PR for #723, first released in 0.4.6.
+- **Needs:** a Debug build of the app (bingle_ux_rn) on 0.4.6 on an iPhone with an account, mobile data off; the natlab lab Wi-Fi presets `dual`, `nat64` and `v4only` (Wi-Fi off and on after each); a second account on a different relay from the phone, run with `bingle_cli chat` (compare its `registered relay` line with the phone's).
+- **Steps:** on each preset, wait for the connection indicator to settle, tap it, then send three messages each way with the second account.
+- **Passes when:** no message shows as failed and each arrives promptly (no 3-minute IPv6 cross-relay failure, and no `has no IPv6 endpoint` in the app's log), and on `nat64` the IPv4 row reads "Through NAT64 (IPv6-only network)" within a few seconds of settling, not a minute later.

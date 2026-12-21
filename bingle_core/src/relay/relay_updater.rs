@@ -129,7 +129,14 @@ pub struct RelayUpdater {
     selection_budget: Duration,
     preference_grace: Duration,
     connection_check: ConnectionCheck,
+    /// When [`fill_missing_endpoint6`](Self::fill_missing_endpoint6) last ran discovery (#723).
+    endpoint6_filled_at: std::sync::Mutex<Option<Instant>>,
 }
+
+/// The least time between two discovery runs by
+/// [`RelayUpdater::fill_missing_endpoint6`] (issue #723), so a relay that has no IPv6 endpoint on
+/// chain doesn't cost a discovery on every lookup of it.
+pub const ENDPOINT6_FILL_INTERVAL: Duration = Duration::from_secs(30);
 
 impl RelayUpdater {
     pub fn new(
@@ -145,6 +152,7 @@ impl RelayUpdater {
             selection_budget: RELAY_SELECTION_BUDGET,
             preference_grace: RELAY_PREFERENCE_GRACE,
             connection_check: Arc::new(|_| false),
+            endpoint6_filled_at: std::sync::Mutex::new(None),
         }
     }
 
@@ -162,6 +170,7 @@ impl RelayUpdater {
             selection_budget: RELAY_SELECTION_BUDGET,
             preference_grace: RELAY_PREFERENCE_GRACE,
             connection_check: engine_connection_check(api),
+            endpoint6_filled_at: std::sync::Mutex::new(None),
         }
     }
 
@@ -186,6 +195,53 @@ impl RelayUpdater {
 
     pub fn relay_info_cache(&self) -> Arc<RelayInfoCache> {
         self.relay_info_cache.clone()
+    }
+
+    /// Give each cached relay without an IPv6 endpoint the one discovery now finds for it, keeping
+    /// its state, and return whether any changed (issue #723). Runs discovery at most once every
+    /// [`ENDPOINT6_FILL_INTERVAL`]; returns `false` without running it sooner.
+    ///
+    /// A status refresh rebuilds the cache from the responding relay's rows, which carry only IPv4
+    /// endpoints, keeping each relay's IPv6 endpoint from its cached entry (issue #500). A relay
+    /// first cached from a status row has none, and the refresh keeps its entry from expiring, so
+    /// discovery never fills it in: over IPv6, every send through that relay failed with "has no
+    /// IPv6 endpoint" until the cache was rebuilt.
+    pub fn fill_missing_endpoint6(&self) -> bool {
+        match self.endpoint6_filled_at.lock() {
+            Ok(mut at) => {
+                if at.is_some_and(|at| at.elapsed() < ENDPOINT6_FILL_INTERVAL) {
+                    return false;
+                }
+                *at = Some(Instant::now());
+            }
+            Err(e) => {
+                tracing::error!("[RelayUpdater] endpoint6 fill lock poisoned: {e}");
+                return false;
+            }
+        }
+        let discovered: std::collections::HashMap<String, std::net::SocketAddr> =
+            (self.discover_roots)()
+                .into_iter()
+                .filter_map(|relay| Some((relay.id().to_string(), relay.endpoint6?)))
+                .collect();
+        let my_id_norm = self.my_id.trim_end_matches(crate::protocol::ISSUER_SUFFIX);
+        let mut relays = self.relay_info_cache.list_all_relays(my_id_norm, true);
+        let mut filled = Vec::new();
+        for relay in relays.iter_mut().filter(|r| r.endpoint6.is_none()) {
+            if let Some(endpoint6) = discovered.get(relay.id()) {
+                relay.endpoint6 = Some(*endpoint6);
+                filled.push(relay.id().to_string());
+            }
+        }
+        if filled.is_empty() {
+            return false;
+        }
+        tracing::info!(
+            "[RelayUpdater] filled the IPv6 endpoint of relay(s) {:?} from discovery",
+            filled
+        );
+        self.relay_info_cache.replace_relays(relays);
+        true
     }
 
     pub fn init_from_blockchain(&self) {
