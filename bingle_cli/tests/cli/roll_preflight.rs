@@ -532,11 +532,15 @@ pub fn a_dry_run_names_the_combined_step() {
     let text = printed(&out);
     assert!(out.status.success(), "the dry run failed: {text}");
     assert!(
-        text.contains("--stack-name relay-1 --region us-east-1 --tag 0.1.1 --express --gateway-tag 0.1.1"),
+        text.contains(
+            "--stack-name relay-1 --region us-east-1 --tag 0.1.1 --express --gateway-tag 0.1.1"
+        ),
         "{text}"
     );
     assert!(
-        text.contains(&format!("(one change set for the relay and gateway {GATEWAY})")),
+        text.contains(&format!(
+            "(one change set for the relay and gateway {GATEWAY})"
+        )),
         "{text}"
     );
     assert_eq!(
