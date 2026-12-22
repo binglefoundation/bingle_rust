@@ -29,7 +29,8 @@
 # ends, however it ends. The phrase is never in a command line or the Run Command history.
 #
 # ipv6-loss: the same passphrase handling. It runs `bingle_cli run --echo` (ranking on, the default)
-# until the peer registers over IPv6, then drops all off-link IPv6 for --loss-seconds (default 120)
+# until the peer registers over IPv6, then drops all off-link IPv6 for --loss-seconds (default 180;
+# on 22 Dec 2026 the move came 96 s into the loss, as IPv6 STUN has to go unanswered first)
 # with blackhole routes for ::/1 and 8000::/1, and removes them, whatever happens. The address,
 # link-local and on-link routes stay, as on a phone whose router turns IPv6 off: packets just stop
 # getting through. The routes are more specific than the default, so router advertisements don't
@@ -52,7 +53,7 @@ INBOUND=""
 HANDLE=""
 PASSPHRASE_FILE=""
 SECONDS_TO_RUN=120
-LOSS_SECONDS=120
+LOSS_SECONDS=180
 RELAY_LOGS=0
 POLL_SECONDS="${TEST_PEER_POLL_SECONDS:-5}"
 
