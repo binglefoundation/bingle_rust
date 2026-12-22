@@ -144,6 +144,37 @@ check "a closed peer's verdict" "1" "$(grep -c 'VERDICT ipv6_triangle=Failed ipv
 empty_out=$(STUB_INSTANCE=i-0123 STUB_OUTPUT='RESULT image-pull-failed\n' BINGLE_NETWORK=testnet bash "$SCRIPT" triangle --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc 2>&1)
 check "no matching lines still gives a verdict" "1" "$(grep -c 'VERDICT ipv6_triangle=none ipv4_nat=none no_corner_lines=0' <<<"$empty_out")"
 
+# ipv6-loss (#689): the same guards as triangle, and --loss-seconds is at least 60
+check "ipv6-loss needs --handle" "1" "$(STUB_INSTANCE=i-0123 run testnet '' ipv6-loss --passphrase-file "$phrase_file" --tag 0.4.1-abc)"
+check "ipv6-loss needs a readable passphrase file" "1" "$(STUB_INSTANCE=i-0123 run testnet '' ipv6-loss --handle h1 --passphrase-file "$STUB_DIR/missing" --tag 0.4.1-abc)"
+check "ipv6-loss rejects a handle with shell characters" "1" "$(STUB_INSTANCE=i-0123 run testnet '' ipv6-loss --handle 'h1;rm' --passphrase-file "$phrase_file" --tag 0.4.1-abc)"
+check "ipv6-loss refuses MainNet" "1" "$(STUB_INSTANCE=i-0123 run mainnet '' ipv6-loss --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc)"
+check "--loss-seconds below 60 is refused before any AWS call" "1" "$(STUB_INSTANCE=i-0123 run testnet '' ipv6-loss --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc --loss-seconds 30)"
+
+# ipv6-loss: the phrase is handled as triangle handles it, the instance's script always turns IPv6
+# back on, and the verdict line is passed through
+loss_output='MARK 2026-12-22T01:00:00Z registered over IPv6; dropping all off-link IPv6 for 90 s\nVERDICT moving=1 moved_to_v4=1 keep_alive_v4=2 listening_false=0\n'
+: > "$STUB_LOG"; rm -f "$STUB_DIR/params.json"
+loss_out=$(STUB_INSTANCE=i-0123 STUB_OUTPUT="$loss_output" BINGLE_NETWORK=testnet bash "$SCRIPT" ipv6-loss --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc --loss-seconds 90 2>&1)
+check "ipv6-loss repeats the verdict after the client's lines" "1" "$(awk '/^---$/{f=1; next} f' <<<"$loss_out" | grep -c '^VERDICT moving=1 moved_to_v4=1 keep_alive_v4=2 listening_false=0')"
+check "ipv6-loss puts the phrase from the file" "1" "$(count_calls "put-parameter .*--type SecureString .*--value file://$phrase_file")"
+check "ipv6-loss's phrase is in no AWS call" "0" "$(count_calls 'alpha bravo')"
+check "ipv6-loss's phrase is not in the instance's script" "0" "$(grep -c 'alpha bravo' "$STUB_DIR/params.json")"
+check "ipv6-loss reads the phrase into /dev/shm" "1" "$(grep -c 'get-parameter .*--with-decryption .*> /dev/shm/bingle-ipv6-loss/phrase' "$STUB_DIR/params.json")"
+check "ipv6-loss has bingle_cli delete the file once read" "1" "$(grep -c -- '--passphrase-file /run/bingle/phrase --remove-passphrase-file' "$STUB_DIR/params.json")"
+check "the instance's script turns IPv6 back on however it ends" "1" "$(grep -c 'trap cleanup EXIT' "$STUB_DIR/params.json")"
+check "IPv6 is cut with the two blackhole routes" "1" "$(grep -c 'ip -6 route add blackhole ::/1 && ip -6 route add blackhole 8000::/1' "$STUB_DIR/params.json")"
+check "the loss lasts --loss-seconds" "1" "$(grep -c 'sleep 90' "$STUB_DIR/params.json")"
+check "ipv6-loss runs the echo peer from the tagged image" "1" "$(grep -c '111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay:0.4.1-abc run --handle h1 .*--echo' "$STUB_DIR/params.json")"
+check "ipv6-loss deletes the parameter" "yes" "$([[ $(count_calls 'delete-parameter') -ge 1 ]] && echo yes || echo no)"
+
+# ipv6-loss: a failed send still deletes the parameter, and a run with no verdict says so
+: > "$STUB_LOG"
+STUB_INSTANCE=i-0123 STUB_SEND_FAILS=1 BINGLE_NETWORK=testnet bash "$SCRIPT" ipv6-loss --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc >/dev/null 2>&1
+check "ipv6-loss: a failed send still deletes the parameter" "yes" "$([[ $(count_calls 'delete-parameter') -ge 1 ]] && echo yes || echo no)"
+noverdict_out=$(STUB_INSTANCE=i-0123 STUB_OUTPUT='RESULT not-registered-over-ipv6\n' BINGLE_NETWORK=testnet bash "$SCRIPT" ipv6-loss --handle h1 --passphrase-file "$phrase_file" --tag 0.4.1-abc 2>&1)
+check "a run with no verdict says so" "1" "$(grep -c '^VERDICT none' <<<"$noverdict_out")"
+
 # down deletes the parameter too, in case a run was interrupted
 : > "$STUB_LOG"; BINGLE_NETWORK=testnet bash "$SCRIPT" down >/dev/null 2>&1
 check "down deletes the parameter" "1" "$(count_calls 'delete-parameter')"
