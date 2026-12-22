@@ -33,6 +33,7 @@ Dependabot security updates open PRs that bump a single package. Continuous inte
   - iOS: `cargo check -p bingle_jsi --lib --target aarch64-apple-ios`
   - Android: `NB=$(ls -d ~/Library/Android/sdk/ndk/* | sort -V | tail -1)/toolchains/llvm/prebuilt/darwin-x86_64/bin; PATH="$NB:$PATH" CC_aarch64_linux_android=aarch64-linux-android21-clang AR_aarch64_linux_android=$NB/llvm-ar CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NB/aarch64-linux-android21-clang cargo check -p bingle_jsi --lib --target aarch64-linux-android`
   - If the full native build or its build-path leak scan then fails at release, look at that bump first.
+  - A small version bump can hide a major library change. `openssl-sys` 0.9.119 makes `vendored` build OpenSSL 4 instead of 3.x, so moving to it is the OpenSSL 4 upgrade (#738), not a patch: do it only through #738.
 - **`dapp_projects/poetry.lock`**: the lockfile includes the puya compiler, so a bump can change the DApp's compiled TEAL, which CI doesn't compare. In `dapp_projects`, compile with the PR's lockfile and with `staging`'s, and check the outputs are identical:
   1. `poetry install --sync && poetry run algokit --no-color compile python smart_contracts/bingle_dapp/contract.py --out-dir "$PWD/tmp/teal_new" && poetry run pytest -q tests`
   2. `git show origin/staging:dapp_projects/poetry.lock > poetry.lock && poetry install --sync && poetry run algokit --no-color compile python smart_contracts/bingle_dapp/contract.py --out-dir "$PWD/tmp/teal_old"; git checkout poetry.lock && poetry install --sync`
