@@ -120,3 +120,6 @@ pub mod dtls_handshake_loss;
 
 #[path = "dtls13_switches.rs"]
 pub mod dtls13_switches;
+
+#[path = "dtls_debug_unified_header.rs"]
+pub mod dtls_debug_unified_header;

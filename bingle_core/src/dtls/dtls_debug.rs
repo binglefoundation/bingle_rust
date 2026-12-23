@@ -26,6 +26,78 @@ pub struct DtlsRecordJson {
     /// Optional parsed DTLS alert summary (present when content_type==21 and payload has at least 2 bytes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert: Option<AlertJson>,
+    /// Present when the record is a DTLS 1.3 ciphertext record with a unified header (RFC 9147
+    /// section 4, issue #772). Its real content type is encrypted, so `content_type` holds the
+    /// header's first byte, `version` is zero, `epoch` holds the epoch's low two bits, and
+    /// `sequence_number` the low bits of the sequence number, which DTLS 1.3 also encrypts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_header: Option<UnifiedHeaderJson>,
+}
+
+/// The shape of a DTLS 1.3 unified header (RFC 9147 section 4), enough to rebuild its bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UnifiedHeaderJson {
+    /// The header's first byte, `001CSLEE`.
+    pub first_byte: u8,
+    /// How many bytes of the sequence number the header carries: 1 or 2.
+    pub sequence_number_bytes: u8,
+    /// Whether the header carries a length; without one the record runs to the datagram's end.
+    pub length_present: bool,
+}
+
+/// A DTLS 1.3 unified header's fields (RFC 9147 section 4).
+struct UnifiedHeader {
+    first_byte: u8,
+    sequence_number: u64,
+    sequence_number_bytes: usize,
+    length_present: bool,
+    /// Bytes of header before the encrypted record.
+    header_len: usize,
+    /// Bytes of encrypted record after the header.
+    record_len: usize,
+}
+
+/// Whether a record starting with `first_byte` has a DTLS 1.3 unified header: its top three bits
+/// are `001`. No DTLS 1.2 content type starts that way.
+fn is_unified_header(first_byte: u8) -> bool {
+    first_byte & 0xE0 == 0x20
+}
+
+/// Parse the unified header at the start of `rest`, the remainder of a datagram.
+fn parse_unified_header(rest: &[u8]) -> Result<UnifiedHeader, String> {
+    let first_byte = *rest.first().ok_or("truncated DTLS 1.3 record header")?;
+    if first_byte & 0x10 != 0 {
+        // The length of a connection ID isn't in the record; we never negotiate one.
+        return Err("DTLS 1.3 record with a connection ID, which is never negotiated".to_string());
+    }
+    let sequence_number_bytes = if first_byte & 0x08 != 0 { 2 } else { 1 };
+    let length_present = first_byte & 0x04 != 0;
+    let mut header_len = 1 + sequence_number_bytes;
+    let needed = header_len + if length_present { 2 } else { 0 };
+    if rest.len() < needed {
+        return Err("truncated DTLS 1.3 record header".to_string());
+    }
+    let sequence_number = rest[1..header_len]
+        .iter()
+        .fold(0u64, |n, b| (n << 8) | u64::from(*b));
+    let record_len = if length_present {
+        let len = usize::from(u16::from_be_bytes([rest[header_len], rest[header_len + 1]]));
+        header_len += 2;
+        len
+    } else {
+        rest.len() - header_len
+    };
+    if rest.len() < header_len + record_len {
+        return Err("truncated DTLS 1.3 record payload".to_string());
+    }
+    Ok(UnifiedHeader {
+        first_byte,
+        sequence_number,
+        sequence_number_bytes,
+        length_present,
+        header_len,
+        record_len,
+    })
 }
 
 /// JSON representation of a UDP datagram containing one or more DTLS records.
@@ -82,6 +154,9 @@ pub struct ExtensionJson {
     pub name: Option<String>,
 }
 
+/// The name a DTLS 1.3 ciphertext record is shown with: its real content type is encrypted.
+const DTLS13_CIPHERTEXT: &str = "dtls13_ciphertext";
+
 /// Map DTLS ContentType byte to a human-readable name.
 fn content_type_name(ct: u8) -> &'static str {
     match ct {
@@ -90,6 +165,8 @@ fn content_type_name(ct: u8) -> &'static str {
         22 => "handshake",
         23 => "application_data",
         24 => "heartbeat",
+        25 => "tls12_cid",
+        26 => "ack",
         _ => "unknown",
     }
 }
@@ -101,6 +178,9 @@ fn handshake_type_name(ht: u8) -> &'static str {
         1 => "client_hello",
         2 => "server_hello",
         3 => "hello_verify_request",
+        4 => "new_session_ticket",
+        5 => "end_of_early_data",
+        8 => "encrypted_extensions",
         11 => "certificate",
         12 => "server_key_exchange",
         13 => "certificate_request",
@@ -108,6 +188,8 @@ fn handshake_type_name(ht: u8) -> &'static str {
         15 => "certificate_verify",
         16 => "client_key_exchange",
         20 => "finished",
+        24 => "key_update",
+        254 => "message_hash",
         _ => "unknown",
     }
 }
@@ -125,11 +207,16 @@ fn extension_type_name(id: u16) -> &'static str {
         0x0012 => "signed_certificate_timestamp",
         0x0015 => "padding",
         0x0017 => "extended_master_secret",
+        0x001c => "record_size_limit",
         0x0023 => "session_ticket",
+        0x0029 => "pre_shared_key",
+        0x002c => "cookie",
         0x002b => "supported_versions",
         0x002d => "psk_key_exchange_modes",
         0x0031 => "early_data",
+        0x0032 => "signature_algorithms_cert",
         0x0033 => "key_share",
+        0x0036 => "connection_id",
         0xFF01 => "renegotiation_info",
         _ => "unknown",
     }
@@ -171,6 +258,29 @@ pub fn dtls_udp_to_json_with_level(
 
         // DTLS record header is 13 bytes: 1 + 2 + 2 + 6 + 2
         while i < datagram.len() {
+            if is_unified_header(datagram[i]) {
+                let h = parse_unified_header(&datagram[i..])?;
+                let payload = &datagram[i + h.header_len..i + h.header_len + h.record_len];
+                records.push(DtlsRecordJson {
+                    content_type: h.first_byte,
+                    content_type_name: Some(DTLS13_CIPHERTEXT.to_string()),
+                    version: [0, 0],
+                    epoch: u16::from(h.first_byte & 0x03),
+                    sequence_number: h.sequence_number,
+                    length: u16::try_from(h.record_len)
+                        .map_err(|_| "DTLS 1.3 record longer than 65535 bytes".to_string())?,
+                    payload_b64: general_purpose::STANDARD.encode(payload),
+                    handshake: None,
+                    alert: None,
+                    unified_header: Some(UnifiedHeaderJson {
+                        first_byte: h.first_byte,
+                        sequence_number_bytes: h.sequence_number_bytes as u8,
+                        length_present: h.length_present,
+                    }),
+                });
+                i += h.header_len + h.record_len;
+                continue;
+            }
             if datagram.len() - i < 13 {
                 return Err("truncated DTLS record header".to_string());
             }
@@ -254,6 +364,7 @@ pub fn dtls_udp_to_json_with_level(
                 payload_b64,
                 handshake,
                 alert,
+                unified_header: None,
             });
             i += needed;
         }
@@ -265,6 +376,18 @@ pub fn dtls_udp_to_json_with_level(
         let mut i: usize = 0;
         let mut parts: Vec<String> = Vec::new();
         while i < datagram.len() {
+            if is_unified_header(datagram[i]) {
+                let h = parse_unified_header(&datagram[i..])?;
+                parts.push(format!(
+                    "len={} ct={} epoch_bits={} seq_bytes={}",
+                    h.record_len,
+                    DTLS13_CIPHERTEXT,
+                    h.first_byte & 0x03,
+                    h.sequence_number_bytes
+                ));
+                i += h.header_len + h.record_len;
+                continue;
+            }
             if datagram.len() - i < 13 {
                 return Err("truncated DTLS record header".to_string());
             }
@@ -460,6 +583,26 @@ pub fn json_to_dtls_udp(json: &str) -> Result<Vec<u8>, String> {
                 rec.length,
                 payload.len()
             ));
+        }
+        if let Some(h) = &rec.unified_header {
+            out.push(h.first_byte);
+            match h.sequence_number_bytes {
+                1 => out.push(
+                    u8::try_from(rec.sequence_number)
+                        .map_err(|_| "sequence_number exceeds 1 byte".to_string())?,
+                ),
+                2 => out.extend_from_slice(
+                    &u16::try_from(rec.sequence_number)
+                        .map_err(|_| "sequence_number exceeds 2 bytes".to_string())?
+                        .to_be_bytes(),
+                ),
+                n => return Err(format!("sequence_number_bytes is {n}, not 1 or 2")),
+            }
+            if h.length_present {
+                out.extend_from_slice(&rec.length.to_be_bytes());
+            }
+            out.extend_from_slice(&payload);
+            continue;
         }
         // Validate sequence_number upper bits (should be within 48-bit range)
         if rec.sequence_number >> 48 != 0 {
