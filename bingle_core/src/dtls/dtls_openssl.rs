@@ -331,6 +331,11 @@ pub mod openssl_impl {
     struct PendingAccept {
         async_queue: Arc<AsyncPeerQueue>,
         generation: u64,
+        /// Set by the cookie verify callback once this handshake's client returns a valid cookie
+        /// (issue #761). Under DTLS 1.3 the cookie travels in the second ClientHello's `cookie`
+        /// extension, which the accept path can't read itself, so this is how it learns the
+        /// client proved it receives our replies at this address.
+        cookie_verified: Arc<std::sync::atomic::AtomicBool>,
     }
     type PeerStates = Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, PeerState>>>;
 
@@ -1567,6 +1572,9 @@ pub mod openssl_impl {
         cookie_key: Arc<crate::dtls::dtls_cookie::CookieKey>,
         // Where each inbound `Ssl` keeps its peer's endpoint key, for the cookie callbacks.
         peer_key_index: openssl::ex_data::Index<openssl::ssl::Ssl, String>,
+        // Where an inbound `Ssl` beside an established session keeps the flag its cookie verify
+        // callback sets (issue #761, `PendingAccept::cookie_verified`).
+        cookie_verified_index: openssl::ex_data::Index<openssl::ssl::Ssl, CookieVerified>,
 
         // State placeholders
         // Prepared DTLS server acceptor (DTLSv1.2), built on start()
@@ -1606,8 +1614,12 @@ pub mod openssl_impl {
         handle: String,
         cookie_key: Arc<crate::dtls::dtls_cookie::CookieKey>,
         peer_key_index: openssl::ex_data::Index<openssl::ssl::Ssl, String>,
+        cookie_verified_index: openssl::ex_data::Index<openssl::ssl::Ssl, CookieVerified>,
         accept_handshake_timeout: std::time::Duration,
     }
+
+    /// A handshake's "the client returned a valid cookie" flag (issue #761).
+    type CookieVerified = Arc<std::sync::atomic::AtomicBool>;
 
     impl DtlsOpenSsl {
         pub fn new(handle: String) -> Self {
@@ -1651,6 +1663,8 @@ pub mod openssl_impl {
                 ),
                 peer_key_index: openssl::ssl::Ssl::new_ex_index::<String>()
                     .expect("DTLS peer key ex_data index"),
+                cookie_verified_index: openssl::ssl::Ssl::new_ex_index::<CookieVerified>()
+                    .expect("DTLS cookie verified ex_data index"),
                 acceptor: Mutex::new(None),
                 peer_states: peers,
                 expected_peer_ids: ExpectedPeerIds::default(),
@@ -2054,8 +2068,18 @@ pub mod openssl_impl {
                 Ok(n)
             });
             let verify_key = self.cookie_key.clone();
+            let verified_index = self.cookie_verified_index;
+            // OpenSSL calls this for the DTLS 1.2 HelloVerifyRequest cookie and, from 4.1, for
+            // the DTLS 1.3 HelloRetryRequest cookie too. A handshake beside an established
+            // session records a valid cookie, so the accept path can hand over (issue #761).
             builder.set_cookie_verify_cb(move |ssl, cookie| match ssl.ex_data(index) {
-                Some(peer) => verify_key.verify(peer, cookie, std::time::SystemTime::now()),
+                Some(peer) => {
+                    let ok = verify_key.verify(peer, cookie, std::time::SystemTime::now());
+                    if ok && let Some(verified) = ssl.ex_data(verified_index) {
+                        verified.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    ok
+                }
                 None => {
                     tracing::error!("[DtlsOpenSsl] cookie verify: no peer key on the Ssl");
                     false
@@ -2133,6 +2157,7 @@ pub mod openssl_impl {
                 handle,
                 cookie_key,
                 peer_key_index,
+                cookie_verified_index,
                 accept_handshake_timeout,
             } = ctx.clone();
             let public_endpoint: &Mutex<PublicEndpoints> = &public_endpoint;
@@ -2175,7 +2200,7 @@ pub mod openssl_impl {
                 {}
             }
             // Find or create the async queue and worker handle for this peer.
-            let (async_q_arc, peer_handle, accept_generation) = {
+            let (async_q_arc, peer_handle, accept_generation, cookie_verified) = {
                 let key = from.get_key().expect("direct endpoint key");
                 let mut pm = peers.lock().unwrap();
 
@@ -2229,25 +2254,37 @@ pub mod openssl_impl {
                     pm.insert(key.clone(), new_peer_state(next_generation));
                 }
 
+                // The handshake running beside this peer's established session has seen a
+                // valid cookie (issue #761): under DTLS 1.3 that is the only sign, since the
+                // cookie isn't in the legacy field `client_hello_cookie` reads. Whatever this
+                // datagram is, it belongs to the new handshake.
+                let pending_verified = pm
+                    .get(&key)
+                    .and_then(|ps| ps.pending_accept.as_ref())
+                    .is_some_and(|p| p.cookie_verified.load(std::sync::atomic::Ordering::SeqCst));
+
                 // A ClientHello from a peer whose session is established: the peer may have
                 // restarted, but the datagram may also be forged with the peer's address, or be a
                 // fragment or retransmission of a hello already being handled. Never drop the
                 // session on its say-so. Run the new handshake beside it, on its own queue, and
                 // replace the session only once the client returns a valid cookie, which it can
-                // only do if it receives our HelloVerifyRequest at that address.
-                if is_client_hello
+                // only do if it receives our HelloVerifyRequest (DTLS 1.2) or HelloRetryRequest
+                // (DTLS 1.3) at that address.
+                if (is_client_hello || pending_verified)
                     && let Some(ps) = pm.get_mut(&key)
                     && ps.writer_ready
                     && !ps.is_connecting_peer
                 {
-                    let cookie_ok = crate::dtls::dtls_cookie::client_hello_cookie(data)
-                        .is_some_and(|cookie| {
-                            cookie_key.verify(
-                                &key.to_string(),
-                                cookie,
-                                std::time::SystemTime::now(),
-                            )
-                        });
+                    let cookie_ok = pending_verified
+                        || crate::dtls::dtls_cookie::client_hello_cookie(data).is_some_and(
+                            |cookie| {
+                                cookie_key.verify(
+                                    &key.to_string(),
+                                    cookie,
+                                    std::time::SystemTime::now(),
+                                )
+                            },
+                        );
                     let handover = if cookie_ok {
                         ps.pending_accept.take()
                     } else {
@@ -2255,7 +2292,7 @@ pub mod openssl_impl {
                     };
                     if let Some(pending) = handover {
                         tracing::info!(
-                            "[DtlsOpenSsl:::accept] ClientHello with a valid cookie from {} - replacing the established session, generation={}",
+                            "[DtlsOpenSsl:::accept] {} returned a valid cookie - replacing the established session, generation={}",
                             from,
                             pending.generation
                         );
@@ -2272,22 +2309,35 @@ pub mod openssl_impl {
                         if let Some(handler) = handle_new_session.as_ref() {
                             handler(from);
                         }
-                        (pending.async_queue, None, None)
+                        (pending.async_queue, None, None, None)
                     } else if let Some(pending) = ps.pending_accept.as_ref() {
-                        (pending.async_queue.clone(), ps.peer_handle.clone(), None)
+                        (
+                            pending.async_queue.clone(),
+                            ps.peer_handle.clone(),
+                            None,
+                            None,
+                        )
                     } else {
                         let generation = successor_generation(ps);
                         let queue = Arc::new(AsyncPeerQueue::new(ASYNC_PEER_QUEUE_CAPACITY));
+                        let verified: CookieVerified =
+                            Arc::new(std::sync::atomic::AtomicBool::new(false));
                         ps.pending_accept = Some(PendingAccept {
                             async_queue: queue.clone(),
                             generation,
+                            cookie_verified: verified.clone(),
                         });
                         tracing::info!(
                             "[DtlsOpenSsl:::accept] ClientHello from {}, which has an established session - starting a separate handshake (generation={}); the session is kept until the client returns a valid cookie",
                             from,
                             generation
                         );
-                        (queue, ps.peer_handle.clone(), Some(generation))
+                        (
+                            queue,
+                            ps.peer_handle.clone(),
+                            Some(generation),
+                            Some(verified),
+                        )
                     }
                 } else {
                     let ps = get_or_create_peer_state(&mut pm, &key);
@@ -2316,6 +2366,7 @@ pub mod openssl_impl {
                         ps.async_queue.clone(),
                         ps.peer_handle.clone(),
                         accept_generation,
+                        None,
                     )
                 }
             };
@@ -2388,6 +2439,9 @@ pub mod openssl_impl {
                     peer_key_index,
                     from.get_key().expect("direct endpoint key").to_string(),
                 );
+                if let Some(verified) = cookie_verified {
+                    ssl.set_ex_data(cookie_verified_index, verified);
+                }
                 let conn = CommonNetworkMuxConn {
                     mux: mux.clone(),
                     peer: from.clone(),
@@ -2455,6 +2509,7 @@ pub mod openssl_impl {
                 handle: self.handle.clone(),
                 cookie_key: self.cookie_key.clone(),
                 peer_key_index: self.peer_key_index,
+                cookie_verified_index: self.cookie_verified_index,
                 accept_handshake_timeout: self.accept_handshake_timeout(),
             };
 

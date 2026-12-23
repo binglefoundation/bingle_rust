@@ -1,7 +1,8 @@
 // An inbound ClientHello from an endpoint that already has an established session. It may be the
 // peer restarting, but it may also be forged with the peer's address, or be a retransmission of a
 // hello already being handled. The established session must survive anything except a client that
-// proves, with a valid HelloVerifyRequest cookie, that it receives replies at that address.
+// proves, with a valid cookie, that it receives replies at that address: from a HelloVerifyRequest
+// under DTLS 1.2, or a HelloRetryRequest under DTLS 1.3 (issue #761).
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,10 +28,16 @@ struct Node {
 
 impl Node {
     fn start(name: &str, port: u16, accept_timeout: Duration) -> Node {
+        Node::start_with(name, port, accept_timeout, false)
+    }
+
+    /// As `start`; `dtls13` lets the node negotiate DTLS 1.3.
+    fn start_with(name: &str, port: u16, accept_timeout: Duration, dtls13: bool) -> Node {
         let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = received.clone();
         let certs = pki::generate_ed25519_test_certs();
         let dtls = DtlsOpenSsl::new(name.to_string())
+            .with_dtls13(dtls13)
             .with_null_encryption()
             .with_accept_handshake_timeout(accept_timeout)
             .with_handle_message(Arc::new(
@@ -134,8 +141,78 @@ pub fn a_client_hello_without_a_cookie_is_answered_with_a_hello_verify_request()
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_forged_client_hello_does_not_disturb_an_established_session() {
-    let server = Node::start("forge-server", 0, Duration::from_secs(1));
-    let client = Node::start("forge-client", 0, Duration::from_secs(1));
+    forged_client_hello_does_not_disturb_an_established_session(false);
+}
+
+/// Issue #761: the same with DTLS 1.3 sessions, whose handover is driven by the cookie callback.
+#[ntest::timeout(30_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn dtls13_a_forged_client_hello_does_not_disturb_an_established_session() {
+    forged_client_hello_does_not_disturb_an_established_session(true);
+}
+
+/// The datagrams of a real DTLS 1.3 first ClientHello to `to`, from a throwaway client whose mux
+/// records them and sends nothing.
+fn captured_dtls13_client_hello(to: SocketAddr) -> Vec<Vec<u8>> {
+    let thief = Node::start_with("forge-source", 0, Duration::from_secs(1), true);
+    let captured: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = captured.clone();
+    thief
+        .mux
+        .set_drop_for_tests(Some(Arc::new(move |_to: SocketAddr, datagram: &[u8]| {
+            if datagram.len() > 13 && datagram[0] == 0x16 && datagram[13] == 0x01 {
+                sink.lock().unwrap().push(datagram.to_vec());
+            }
+            true
+        })));
+    let thief_dtls = &thief.dtls;
+    let to_server = NetworkEndpoint::new_direct(to);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = thief_dtls.send(&to_server, b"never sent");
+        });
+        let start = Instant::now();
+        // The first ClientHello is about seven fragments; take them once retransmissions start.
+        while start.elapsed() < Duration::from_millis(800) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thief.stop();
+    });
+    // One copy of each fragment of the first ClientHello (message 0), until it is complete.
+    // Each datagram holds one record: header (13), then the handshake header: type (1), length
+    // (3), message_seq (2), fragment_offset (3), fragment_length (3).
+    let be24 = |b: &[u8]| u32::from_be_bytes([0, b[0], b[1], b[2]]) as usize;
+    let mut hello = Vec::new();
+    let mut offsets = std::collections::BTreeSet::new();
+    let mut covered = 0;
+    for datagram in captured.lock().unwrap().iter() {
+        if datagram.len() < 25 || u16::from_be_bytes([datagram[17], datagram[18]]) != 0 {
+            continue;
+        }
+        let (length, offset, fragment) = (
+            be24(&datagram[14..]),
+            be24(&datagram[19..]),
+            be24(&datagram[22..]),
+        );
+        if offsets.insert(offset) {
+            covered += fragment;
+            hello.push(datagram.clone());
+        }
+        if covered >= length {
+            break;
+        }
+    }
+    assert!(
+        hello.len() > 1,
+        "a fragmented DTLS 1.3 ClientHello was captured"
+    );
+    hello
+}
+
+fn forged_client_hello_does_not_disturb_an_established_session(dtls13: bool) {
+    let server = Node::start_with("forge-server", 0, Duration::from_secs(1), dtls13);
+    let client = Node::start_with("forge-client", 0, Duration::from_secs(1), dtls13);
     let to_server = NetworkEndpoint::new_direct(server.addr);
     let to_client = NetworkEndpoint::new_direct(client.addr);
 
@@ -153,6 +230,14 @@ pub fn a_forged_client_hello_does_not_disturb_an_established_session() {
     // Forged hellos from the client's address: no cookie, and a cookie the server never issued.
     forge_from(&client, server.addr, &client_hello(&[]));
     forge_from(&client, server.addr, &client_hello(&[0x5a; 16]));
+    if dtls13 {
+        // A genuine DTLS 1.3 first ClientHello, every fragment, sent from the client's address.
+        // The server starts a DTLS 1.3 handshake beside the session and answers with a
+        // HelloRetryRequest the real client never returns, so no cookie is verified (#761).
+        for datagram in captured_dtls13_client_hello(server.addr) {
+            forge_from(&client, server.addr, &datagram);
+        }
+    }
     thread::sleep(Duration::from_millis(200));
 
     // Both directions still use the established session.
@@ -188,8 +273,21 @@ pub fn a_forged_client_hello_does_not_disturb_an_established_session() {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_restarted_client_on_the_same_port_replaces_its_session() {
-    let server = Node::start("restart-server", 0, Duration::from_secs(5));
-    let first = Node::start("restart-client-1", 0, Duration::from_secs(5));
+    restarted_client_replaces_its_session(false);
+}
+
+/// Issue #761: under DTLS 1.3 the cookie travels in a HelloRetryRequest and the second
+/// ClientHello's `cookie` extension, not the legacy cookie field the accept path reads.
+#[ntest::timeout(30_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn dtls13_a_restarted_client_on_the_same_port_replaces_its_session() {
+    restarted_client_replaces_its_session(true);
+}
+
+fn restarted_client_replaces_its_session(dtls13: bool) {
+    let server = Node::start_with("restart-server", 0, Duration::from_secs(5), dtls13);
+    let first = Node::start_with("restart-client-1", 0, Duration::from_secs(5), dtls13);
     let port = first.addr.port();
     let to_server = NetworkEndpoint::new_direct(server.addr);
 
@@ -200,7 +298,7 @@ pub fn a_restarted_client_on_the_same_port_replaces_its_session() {
 
     // The same address and port, with no memory of the old session: a full new handshake, which
     // completes the cookie exchange and so replaces the server's session.
-    let second = Node::start("restart-client-2", port, Duration::from_secs(5));
+    let second = Node::start_with("restart-client-2", port, Duration::from_secs(5), dtls13);
     second
         .dtls
         .send(&to_server, b"two")
