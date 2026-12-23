@@ -186,7 +186,13 @@ fi
 
 # ── install targets and build ─────────────────────────────────────────
 
+# Align the library's segments to 16 KB, for devices with 16 KB memory pages (#735): NDK r27 still
+# defaults to 4 KB. `cargo rustc` passes this to the final Android link only. In RUSTFLAGS it would
+# also reach uniffi-bindgen below, which is built for the host, and macOS's linker rejects it.
+PAGE_SIZE_LINK_ARG="link-arg=-Wl,-z,max-page-size=16384"
+
 BINDING_TARGET=""
+BUILT_LIBS=()
 for abi in "${ABIS[@]}"; do
   target="${ABI_TO_TARGET[$abi]:-}"
   if [[ -z "$target" ]]; then
@@ -196,7 +202,7 @@ for abi in "${ABIS[@]}"; do
   ensure_target "$target"
 
   echo "Building $CRATE_NAME for $target ($abi)..."
-  "${CARGO_CMD[@]}" build -p "$CRATE_NAME" --lib --release --target "$target"
+  "${CARGO_CMD[@]}" rustc -p "$CRATE_NAME" --lib --release --target "$target" -- -C "$PAGE_SIZE_LINK_ARG"
 
   # Copy .so to jniLibs
   SO_FILE="$BUILD_DIR/$target/release/lib${CRATE_NAME}.so"
@@ -208,6 +214,7 @@ for abi in "${ABIS[@]}"; do
   mkdir -p "$JNILIBS_DIR/$abi"
   cp "$SO_FILE" "$JNILIBS_DIR/$abi/lib${CRATE_NAME}.so"
   echo "  -> $JNILIBS_DIR/$abi/lib${CRATE_NAME}.so"
+  BUILT_LIBS+=("$JNILIBS_DIR/$abi/lib${CRATE_NAME}.so")
   BINDING_TARGET="$target"
 done
 
@@ -256,6 +263,10 @@ echo "rustls-platform-verifier classes: $VERIFIER_JAR (from $(basename "${VERIFI
 # ── guard: fail if any build-machine path leaked into the .so files ───
 source "$(dirname "$0")/../../scripts/scan_native_leaks.sh"
 scan_native_leaks "$JNILIBS_DIR"
+
+# ── guard: fail if a library just built isn't aligned for 16 KB pages (#735) ──
+source "$(dirname "$0")/../../scripts/check_elf_alignment.sh"
+READELF="$NDK_BIN/llvm-readelf" check_elf_alignment "${BUILT_LIBS[@]}"
 
 echo ""
 echo "=== Android build complete ==="

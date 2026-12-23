@@ -24,6 +24,15 @@ for _ in $(seq 1 180); do
   sleep 2
 done
 
+# This run is what shows the native libraries load on a device with 16 KB memory pages (#735), so
+# stop if the emulator isn't one.
+page_size="$(adb shell getconf PAGE_SIZE | tr -d '\r')"
+echo "    emulator page size: $page_size"
+if [[ "$page_size" != "16384" ]]; then
+  echo "Error: expected an emulator with 16 KB memory pages, got '$page_size'." >&2
+  exit 1
+fi
+
 # Harden the emulator so a SystemUI ANR or the lock screen cannot steal window focus from Espresso.
 adb shell settings put global hide_error_dialogs 1 || true
 adb shell settings put secure lockscreen.disabled 1 || true

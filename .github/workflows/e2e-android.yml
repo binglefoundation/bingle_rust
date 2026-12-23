@@ -210,6 +210,9 @@ jobs:
           [[ -f /tmp/bingle_e2e_localnet.env ]] || { echo "provisioner not ready:"; tail -n 60 /tmp/bingle_e2e_provisioner.log; exit 1; }
           cat /tmp/bingle_e2e_localnet.env
 
+      # The emulator runs Android 15 (API level 35) with 16 KB memory pages (issue #735), so a native
+      # library that isn't aligned for them fails here.
+      #
       # AVD snapshot caching (issue #149). Previously the emulator was created cold every run
       # (`force-avd-creation: true` + `-no-snapshot`). Instead, cache the AVD + a warm boot
       # snapshot: on a cache miss the "Create AVD and generate snapshot" step below builds the AVD
@@ -223,7 +226,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-v1-api34-google_apis-x86_64
+          key: avd-v1-api35-google_apis_ps16k-x86_64
 
       # Only runs on a cache miss: create the AVD and let the emulator save a boot snapshot on exit
       # (no `-no-snapshot*` flag, so Quickboot writes the snapshot the run step then loads). Boots
@@ -232,8 +235,8 @@ jobs:
         if: steps.avd-cache.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          target: google_apis
+          api-level: 35
+          target: google_apis_ps16k
           arch: x86_64
           avd-name: detox_avd
           force-avd-creation: false
@@ -248,8 +251,8 @@ jobs:
         env:
           BINGLE_E2E_AVD: detox_avd
         with:
-          api-level: 34
-          target: google_apis
+          api-level: 35
+          target: google_apis_ps16k
           arch: x86_64
           avd-name: detox_avd
           force-avd-creation: false

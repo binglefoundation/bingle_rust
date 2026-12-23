@@ -32,3 +32,13 @@ Every check for 0.4.6 and earlier has run. #687's minified release build check m
   1. Check the release run's native build steps logged "Native library leak scan passed" for iOS and Android, and "npm package leak scan passed".
   2. With each second account, send three messages each way while both are online.
 - **Passes when:** the leak scans pass, and every message arrives promptly with none shown as failed, on the same relay and across relays.
+
+### #735 Android native libraries load with 16 KB memory pages
+
+- **Merged in:** #769, first released in 0.4.7.
+- **Needs:** the 0.4.7 release run (`deploy.yml`), whose Android build runs on macOS, which CI doesn't cover; bingle_ux_device on `react-native-bingle-jsi` 0.4.7, built for release; the Android SDK build tools.
+- **Steps:**
+  1. Check the release run's Android native build step logged "16 KB alignment check passed: 3 native libraries." and "Native library leak scan passed".
+  2. In bingle_ux_device, build the release APK: `cd android && ./gradlew assembleRelease`
+  3. Check its alignment: `"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 app/build/outputs/apk/release/app-release.apk`
+- **Passes when:** the release run's alignment check passes, and `zipalign` ends with "Verification successful", reporting `libbingle_jsi.so` and `libjnidispatch.so` as aligned for every ABI.

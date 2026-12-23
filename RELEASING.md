@@ -141,7 +141,7 @@ A push to `deployed` runs `.github/workflows/deploy.yml`. It publishes with **no
 | --- | --- |
 | `guard` | `scripts/release_guard.sh` on the pushed commit |
 | `quality`, `unit`, `integration`, `android-e2e` | the same workflows that run on `staging`, called on the release commit, so the gates cannot drift from them |
-| `native` | on `macos-latest`, builds the iOS XCFramework and the Android libraries (`bingle_jsi/scripts/build_ios.sh`, `build_android.sh`), each ending in the leak scan (`scripts/scan_native_leaks.sh`) |
+| `native` | on `macos-latest`, builds the iOS XCFramework and the Android libraries (`bingle_jsi/scripts/build_ios.sh`, `build_android.sh`), each ending in the leak scan (`scripts/scan_native_leaks.sh`), and the Android build also in the 16 KB page alignment check (`scripts/check_elf_alignment.sh`) |
 | `publish` | the checks and dry runs (`scripts/check_fresh_resolution.sh`, `scripts/check_no_test_hooks_in_release.sh`, `DRY_RUN=1 scripts/publish_crates.sh`, `DRY_RUN=1 scripts/publish_npm.sh`), then the crates through crates.io Trusted Publishing and the npm module through npm Trusted Publishing, with provenance |
 | `tag` | tags the commit `vX.Y.Z`, unless the release already pushed that tag |
 

@@ -43,7 +43,8 @@ Not on pull requests: emulator runs are heavy, so this is a post-merge check on 
    provisioner writes `BINGLE_E2E_STORE_FORWARD=1` to its env file once the node is reachable
    (issue #284).
 4. Builds the Android native library (`build_android.sh`) and the Detox app + `androidTest` APKs.
-5. Boots a KVM-accelerated x86_64 emulator (`reactivecircus/android-emulator-runner`) and runs
+5. Boots a KVM-accelerated x86_64 emulator (`reactivecircus/android-emulator-runner`; Android 15
+   with 16 KB memory pages, issue #735) and runs
    `bingle_jsi/example/scripts/ci_run_android_e2e.sh`: harden the emulator, prepare the screen
    (below), stage the localnet backend, Metro headless + pre-warm, then `detox test --headless`.
 6. Uploads Detox artifacts, and the provisioner and Sidewinder node logs, on failure.
@@ -99,7 +100,7 @@ caches are populated by staging runs and reused by the next one.
   caches `~/.android/avd/*` + `~/.android/adb*` so the emulator boots from a warm snapshot instead
   of a cold create. On a cache miss the "Create AVD and generate snapshot" step builds the AVD and
   saves a boot snapshot; the run step loads it with `-no-snapshot-save` (leaving the cached copy
-  pristine). Key: `avd-v1-api34-google_apis-x86_64`. **Busts** when the api-level / target / arch
+  pristine). Key: `avd-v1-api35-google_apis_ps16k-x86_64`. **Busts** when the api-level / target / arch
   changes (they're in the key); to force a rebuild after an emulator-config change, bump the `v<N>`
   prefix in `e2e-android.yml` or clear the cache.
 - **npm** (`actions/setup-node` with `cache: npm`, step "Install Node") — caches the npm download

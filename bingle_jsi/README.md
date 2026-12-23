@@ -170,6 +170,7 @@ This will:
 2. Copy the shared libraries (`.so`) into `android/src/main/jniLibs/`
 3. Generate Kotlin bindings via `uniffi-bindgen`
 4. Copy the Android classes of `rustls-platform-verifier` (from the `rustls-platform-verifier-android` crate in `Cargo.lock`) into `android/libs/`
+5. Check that no build path leaked into the libraries, and that they are aligned for devices with 16 KB memory pages (`scripts/check_elf_alignment.sh`)
 
 **Output:**
 - `bingle_jsi/android/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libbingle_jsi.so`
