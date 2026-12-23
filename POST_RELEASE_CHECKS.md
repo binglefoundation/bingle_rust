@@ -23,3 +23,12 @@ When a release finishes, `scripts/release.sh` lists the checks below for changes
 ## Waiting for a release
 
 Every check for 0.4.6 and earlier has run. #687's minified release build check moved to #701, whose fix adds its own entry.
+
+### #738 OpenSSL 4 clients hold live sessions with OpenSSL 3 clients
+
+- **Merged in:** the PR for #738, first released in 0.4.7.
+- **Needs:** the 0.4.7 release run (`deploy.yml`); the app (bingle_ux_rn) on 0.4.7 on an iPhone with an account; a second account on 0.4.6 (OpenSSL 3), run with `bingle_cli chat` from the `v0.4.6` tag, first on the phone's relay and then on a different one (compare the `registered relay` lines).
+- **Steps:**
+  1. Check the release run's native build steps logged "Native library leak scan passed" for iOS and Android, and "npm package leak scan passed".
+  2. With each second account, send three messages each way while both are online.
+- **Passes when:** the leak scans pass, and every message arrives promptly with none shown as failed, on the same relay and across relays.
