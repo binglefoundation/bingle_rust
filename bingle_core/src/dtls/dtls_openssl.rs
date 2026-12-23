@@ -314,6 +314,8 @@ pub mod openssl_impl {
         /// outbound connect or an inbound accept completes (issue #288).
         writer_ready: bool,
         cipher_suite: Option<String>,
+        /// The protocol version and key exchange group the handshake negotiated (issue #737).
+        protocol: Option<crate::dtls::dtls13::NegotiatedProtocol>,
         generation: u64,
         /// When this session last heard from its peer: set when it is created and when its
         /// handshake completes, and refreshed by each datagram its read loop receives (issue #483).
@@ -350,6 +352,7 @@ pub mod openssl_impl {
             handshake_logged: false,
             writer_ready: false,
             cipher_suite: None,
+            protocol: None,
             generation,
             last_received: std::time::Instant::now(),
             pending_accept: None,
@@ -459,6 +462,7 @@ pub mod openssl_impl {
                     // A lost flight is sent again when its timer is due (issue #647).
                     if polled.is_pending() {
                         retransmit.arm(stream.ssl(), cx);
+                        repoll_if_queued(&stream.get_ref().async_queue, cx);
                     }
                     polled
                 }),
@@ -512,16 +516,18 @@ pub mod openssl_impl {
             let our_ciphers =
                 "DEFAULT:!aNULL:!eNULL:!LOW:!EXPORT:!MD5:!SDK:!ADH:!DSS:!PSK:!SRP:!RC4";
             tracing::info!(
-                "[DTLS][handshake {}] completed (accept). Selected: {}. Our available: {}",
+                "[DTLS][handshake {}] completed (accept). Selected: {}. Our available: {}. Protocol: {:?}",
                 from,
                 selected,
-                our_ciphers
+                our_ciphers,
+                crate::dtls::dtls13::negotiated_protocol(ssl)
             );
             if let Ok(mut m) = peers.lock() {
                 let key = from.get_key().expect("direct endpoint key");
                 if let Some(ps) = m.get_mut(&key) {
                     ps.handshake_logged = true;
                     ps.cipher_suite = Some(selected);
+                    ps.protocol = Some(crate::dtls::dtls13::negotiated_protocol(ssl));
                 }
             }
         }
@@ -1197,6 +1203,27 @@ pub mod openssl_impl {
         pub(crate) fn is_closed(&self) -> bool {
             self.closed.load(AtomicOrdering::SeqCst)
         }
+
+        /// Whether datagrams are waiting to be read. False while the reader holds the queue.
+        pub(crate) fn has_queued(&self) -> bool {
+            self.receiver
+                .try_lock()
+                .is_ok_and(|receiver| !receiver.is_empty())
+        }
+    }
+
+    /// After a handshake poll returned `Pending`: if datagrams are already waiting on the peer's
+    /// queue, wake the task so it polls again at once (issue #760).
+    ///
+    /// Under DTLS 1.3, OpenSSL can return WANT_READ after a record it can't use yet (an encrypted
+    /// record that arrives before the ServerHello it needs) without reading the BIO again. Our
+    /// `poll_read` then never returns `Pending`, so no waker is registered, and the handshake
+    /// would sleep until its retransmission timer, reading about one datagram per timer while the
+    /// peer's retransmitted flight waits behind them.
+    fn repoll_if_queued(queue: &AsyncPeerQueue, cx: &mut Context<'_>) {
+        if queue.has_queued() {
+            cx.waker().wake_by_ref();
+        }
     }
 
     // Shared NetworkMux-backed Read/Write adapter using the per-peer async queue provided by the DTLS layer.
@@ -1530,6 +1557,8 @@ pub mod openssl_impl {
         pub(crate) null_encryption: AtomicBool,
         pub(crate) app_layer_only_verification: AtomicBool,
         pub(crate) dangerous_debug: AtomicBool,
+        // Allow DTLS 1.3 with the X25519MLKEM768 group beside DTLS 1.2 (issue #737).
+        dtls13: AtomicBool,
         // How long a direct session may be silent before a send replaces it (issue #483).
         direct_session_idle_limit: Mutex<std::time::Duration>,
         // How long an inbound handshake may take (ACCEPT_HANDSHAKE_TIMEOUT by default).
@@ -1614,6 +1643,7 @@ pub mod openssl_impl {
                 null_encryption: AtomicBool::new(false),
                 app_layer_only_verification: AtomicBool::new(false),
                 dangerous_debug: AtomicBool::new(false),
+                dtls13: AtomicBool::new(false),
                 direct_session_idle_limit: Mutex::new(DIRECT_SESSION_IDLE_LIMIT),
                 accept_handshake_timeout: Mutex::new(ACCEPT_HANDSHAKE_TIMEOUT),
                 cookie_key: Arc::new(
@@ -1746,6 +1776,31 @@ pub mod openssl_impl {
             self
         }
 
+        /// Allow DTLS 1.3 with the `X25519MLKEM768` hybrid group beside DTLS 1.2 (issue #737).
+        /// Off by default, so sessions stay DTLS 1.2 until #762 turns it on.
+        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+        pub fn with_dtls13(self, enabled: bool) -> Self {
+            self.dtls13
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+            self
+        }
+
+        fn dtls13(&self) -> bool {
+            self.dtls13.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// The protocol version and key exchange group negotiated with `endpoint`, once its
+        /// handshake has completed.
+        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+        pub fn negotiated_protocol(
+            &self,
+            endpoint: &crate::api::bingle_api::NetworkEndpoint,
+        ) -> Option<crate::dtls::dtls13::NegotiatedProtocol> {
+            let key = endpoint.get_key()?;
+            let map = self.peer_states.lock().ok()?;
+            map.get(&key).and_then(|ps| ps.protocol.clone())
+        }
+
         /// How long an inbound handshake may take before it is abandoned (default
         /// [`ACCEPT_HANDSHAKE_TIMEOUT`]). Tests shorten it.
         #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
@@ -1804,6 +1859,10 @@ pub mod openssl_impl {
 
             // Restrict to DTLSv1.2 and enable read_ahead.
             configure_dtls12_connector(&mut builder, self.handle.clone(), self.dangerous_debug())?;
+            if self.dtls13() {
+                crate::dtls::dtls13::allow_dtls13(&mut builder)
+                    .map_err(|e| format!("client: {}", e))?;
+            }
 
             // Debug option: allow NULL encryption by lowering security level and selecting eNULL ciphers.
             if self.null_encryption() && self.dangerous_debug() {
@@ -1924,6 +1983,10 @@ pub mod openssl_impl {
 
             // Constrain to DTLSv1.2 only
             configure_dtls12_acceptor(&mut builder, self.handle.clone(), self.dangerous_debug())?;
+            if self.dtls13() {
+                crate::dtls::dtls13::allow_dtls13(&mut builder)
+                    .map_err(|e| format!("server: {}", e))?;
+            }
 
             // Debug option: allow NULL encryption by lowering security level and selecting eNULL ciphers.
             if self.null_encryption() && self.dangerous_debug() {
@@ -2730,6 +2793,7 @@ pub mod openssl_impl {
                         // A lost flight is sent again when its timer is due (issue #647).
                         if polled.is_pending() {
                             retransmit.arm(stream.ssl(), cx);
+                            repoll_if_queued(&stream.get_ref().async_queue, cx);
                         }
                         polled.map_err(|e| e.to_string())
                     })
@@ -2772,6 +2836,7 @@ pub mod openssl_impl {
                             // Record the suite on the dialling side too, as `accept` does, so a
                             // sender can report what protected its message (issue #292).
                             ps.cipher_suite = Some(selected.clone());
+                            ps.protocol = Some(crate::dtls::dtls13::negotiated_protocol(ssl));
                         }
                     }
                     tracing::info!(
