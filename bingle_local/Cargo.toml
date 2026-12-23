@@ -18,14 +18,14 @@ path = "src/lib.rs"
 
 [dependencies]
 bingle_core = { path = "../bingle_core", version = "0.4.7" }
-algo_ops = "0.10.0"
+algo_ops = "0.11.1"
 # Sidewinder sidechain node client: the store-and-forward Mailbox (FIFO) ops the offline path posts
 # to and reads from (store-and-forward epic #200, story #213). Built on the same algo_ops handle.
-sidewinder_ops = "0.10.0"
+sidewinder_ops = "0.11.1"
 # The sealed state file (#459): sealed_store and the recovery-phrase slot, without the vault's `cli`
 # and `backup` tool dependencies (clap, rpassword, printpdf, qrcode).
-blockchain_account_vault = { version = "0.9.7", default-features = false }
-blockchain_keystore = "0.9.7"
+blockchain_account_vault = { version = "0.11.1", default-features = false }
+blockchain_keystore = "0.11.1"
 zeroize = "1"
 # The sidewinder_ops client surfaces errors as `anyhow::Error`; we downcast them to classify
 # unreachable/not-found causes when mapping to BingleError.
@@ -79,7 +79,7 @@ tempfile = "3"
 bingle_test = { path = "../bingle_test" }
 # The Mailbox failover tests (#497) stand up loopback mutual-TLS Sidewinder nodes: the server-side
 # identity verifier and certificate, the node key type, and a blocking rustls server connection.
-sw_identity_tls = { version = "0.10.0", features = ["server"] }
+sw_identity_tls = { version = "0.11.1", features = ["server"] }
 ed25519-dalek = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
