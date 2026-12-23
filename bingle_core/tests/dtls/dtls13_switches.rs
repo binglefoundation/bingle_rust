@@ -30,18 +30,19 @@ const OFFERS_DTLS13: [u8; 9] = [0x00, 0x2b, 0x00, 0x05, 0x04, 0xfe, 0xfc, 0xfe, 
 /// ignores, so the ClientHello offers DTLS 1.2 alone and keeps its length.
 const OFFERS_DTLS12_ONLY: [u8; 9] = [0x00, 0x2b, 0x00, 0x05, 0x04, 0x0a, 0x0a, 0xfe, 0xfd];
 
-struct Peers {
-    client: DtlsOpenSsl,
-    client_mux: Arc<UdpNetworkMux>,
-    server_addr: SocketAddr,
-    delivered: Arc<AtomicBool>,
+pub struct Peers {
+    pub client: DtlsOpenSsl,
+    pub client_mux: Arc<UdpNetworkMux>,
+    pub server_addr: SocketAddr,
+    /// Set when the server receives "hello".
+    pub delivered: Arc<AtomicBool>,
     _server: DtlsOpenSsl,
-    _server_mux: Arc<UdpNetworkMux>,
+    pub server_mux: Arc<UdpNetworkMux>,
 }
 
 /// A server that accepts DTLS 1.3 when `accept` is on, and a client that originates it when
 /// `originate` is on, on loopback.
-fn peers(originate: bool, accept: bool) -> Peers {
+pub fn peers(originate: bool, accept: bool) -> Peers {
     let certs = pki::generate_ed25519_test_certs();
     let server_mux = Arc::new(UdpNetworkMux::bind(("127.0.0.1", 0)).expect("bind server mux"));
     let server_addr = server_mux.local_addr().expect("server addr");
@@ -81,7 +82,7 @@ fn peers(originate: bool, accept: bool) -> Peers {
         server_addr,
         delivered,
         _server: server,
-        _server_mux: server_mux,
+        server_mux,
     }
 }
 
@@ -109,7 +110,7 @@ fn count_handshakes(mux: &UdpNetworkMux) -> Arc<AtomicUsize> {
 }
 
 /// Wait for the server to receive the message, up to `within`.
-fn delivered_within(delivered: &AtomicBool, within: Duration) -> bool {
+pub fn delivered_within(delivered: &AtomicBool, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     while !delivered.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));

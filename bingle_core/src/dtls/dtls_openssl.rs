@@ -520,19 +520,21 @@ pub mod openssl_impl {
                 .unwrap_or_else(|| "none".to_string());
             let our_ciphers =
                 "DEFAULT:!aNULL:!eNULL:!LOW:!EXPORT:!MD5:!SDK:!ADH:!DSS:!PSK:!SRP:!RC4";
+            let protocol = crate::dtls::dtls13::negotiated_protocol(ssl);
             tracing::info!(
-                "[DTLS][handshake {}] completed (accept). Selected: {}. Our available: {}. Protocol: {:?}",
+                "[DTLS][handshake {}] completed (accept). version={} group={} Selected: {}. Our available: {}",
                 from,
+                protocol.version,
+                protocol.group,
                 selected,
-                our_ciphers,
-                crate::dtls::dtls13::negotiated_protocol(ssl)
+                our_ciphers
             );
             if let Ok(mut m) = peers.lock() {
                 let key = from.get_key().expect("direct endpoint key");
                 if let Some(ps) = m.get_mut(&key) {
                     ps.handshake_logged = true;
                     ps.cipher_suite = Some(selected);
-                    ps.protocol = Some(crate::dtls::dtls13::negotiated_protocol(ssl));
+                    ps.protocol = Some(protocol);
                 }
             }
         }
@@ -2903,6 +2905,7 @@ pub mod openssl_impl {
                         .unwrap_or_else(|| "none".to_string());
                     let our_ciphers =
                         "DEFAULT:!aNULL:!eNULL:!LOW:!EXPORT:!MD5:!SDK:!ADH:!DSS:!PSK:!SRP:!RC4";
+                    let protocol = crate::dtls::dtls13::negotiated_protocol(ssl);
                     if let Ok(mut m) = self.peer_states.lock()
                         && let Some(ps) = m.get_mut(&key_to)
                     {
@@ -2918,12 +2921,14 @@ pub mod openssl_impl {
                             // Record the suite on the dialling side too, as `accept` does, so a
                             // sender can report what protected its message (issue #292).
                             ps.cipher_suite = Some(selected.clone());
-                            ps.protocol = Some(crate::dtls::dtls13::negotiated_protocol(ssl));
+                            ps.protocol = Some(protocol.clone());
                         }
                     }
                     tracing::info!(
-                        "[DTLS][handshake {}] completed (client). Selected: {}. Our available: {}",
+                        "[DTLS][handshake {}] completed (client). version={} group={} Selected: {}. Our available: {}",
                         to,
+                        protocol.version,
+                        protocol.group,
                         selected,
                         our_ciphers
                     );

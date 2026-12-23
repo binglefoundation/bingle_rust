@@ -27,6 +27,26 @@ fn addr(port: u16) -> SocketAddr {
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn dtls_send_via_relay_end_to_end() {
+    let protocol = send_via_relay(false).expect("negotiated protocol");
+    assert_eq!(protocol.version, "DTLSv1.2");
+}
+
+/// Issues #737 and #772: a client that originates DTLS 1.3 and a server that accepts it negotiate
+/// it, with the hybrid post-quantum group, through a relay's TURN channel. The relay itself stays on DTLS 1.2, so each peer's own session
+/// with the relay is a mixed 1.3/1.2 pair, and the first ClientHello (over 1 KB with the hybrid key
+/// share) crosses the relay in fragments.
+#[ntest::timeout(90_000)]
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn dtls13_send_via_relay_negotiates_x25519mlkem768() {
+    let protocol = send_via_relay(true).expect("negotiated protocol");
+    assert_eq!(protocol.version, "DTLSv1.3");
+    assert_eq!(protocol.group, "X25519MLKEM768");
+}
+
+/// Send "Via relay" from a client to a server through a relay's TURN channel, check it arrives,
+/// and return what the client's session over the relay negotiated.
+fn send_via_relay(dtls13: bool) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
     init_test_logging();
 
     // 1) Start a DTLS target node (server) with its own UDP mux and capture received payloads
@@ -46,6 +66,7 @@ pub fn dtls_send_via_relay_end_to_end() {
     let received_clone = received.clone();
 
     let dtls_server = DtlsOpenSsl::new("server".to_string())
+        .with_dtls13_accept(dtls13)
         .with_dangerous_debug(true)
         .with_server_signing_cert(server_cert_pem.clone())
         .with_server_signing_private_key(server_key_pem.clone())
@@ -226,6 +247,7 @@ pub fn dtls_send_via_relay_end_to_end() {
     let captured_channel_clone = captured_channel.clone();
 
     let dtls_client = DtlsOpenSsl::new("client".to_string())
+        .with_dtls13_originate(dtls13)
         .with_dangerous_debug(true)
         .with_server_signing_cert(server_cert_pem2.clone())
         .with_server_signing_private_key(server_key_pem2.clone())
@@ -317,6 +339,22 @@ pub fn dtls_send_via_relay_end_to_end() {
     dtls_client
         .send(&relay_endpoint, &test_msg_bytes)
         .expect("send test_msg");
+
+    let start = Instant::now();
+    let arrived = || {
+        received.lock().is_ok_and(|g| {
+            g.iter()
+                .any(|m| String::from_utf8_lossy(m).contains("Via relay"))
+        })
+    };
+    while !arrived() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        arrived(),
+        "the server did not receive the message via the relay"
+    );
+    dtls_client.negotiated_protocol(&relay_endpoint)
 }
 
 // Minimal API stub for Router context in this test
