@@ -87,13 +87,19 @@ line and config.
 
 ## Reproduce locally
 
-With `algokit` installed and localnet up:
+`scripts/run_localnet_tests.sh` runs the same command as the workflow's "Run integration tests" step, store-and-forward cases included:
 
 ```bash
-scripts/run_localnet_tests.sh        # starts localnet if needed, runs the localnet cases
+scripts/run_localnet_tests.sh
 ```
 
-Or directly against a running localnet:
+It starts algokit localnet if it's down and waits for algod (port 4001) and the indexer (port 8980). It fails, printing the command that fixes it, when `algokit`, `cargo-nextest`, the pinned `sw-node` (read from `SW_NODE_VERSION` in the workflow) or the dapp artifacts are missing, and when nextest selects no tests. Extra arguments go to `cargo nextest run`, so a filter works:
+
+```bash
+scripts/run_localnet_tests.sh -E 'test(store_and_forward_e2e)'
+```
+
+Or run nextest directly against a running localnet:
 
 ```bash
 cargo nextest run --profile integration -p bingle_core -p bingle_cli --test integration
