@@ -57,8 +57,9 @@ dependencies {
     implementation 'com.facebook.react:react-native:+'
     // A local jar dependency of a library module reaches the app's APK with no set-up of its own.
     implementation files(verifierJar)
-    implementation 'net.java.dev.jna:jna:5.13.0@aar'
+    // 5.17.0 or later: earlier versions' native library doesn't fully support 16 KB pages (#735).
+    implementation 'net.java.dev.jna:jna:5.19.1@aar'
     // JVM unit tests of the bridge's error mapping (bingle_rust #470): BingleJsiErrorsTest.
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'net.java.dev.jna:jna:5.13.0'
+    testImplementation 'net.java.dev.jna:jna:5.19.1'
 }
