@@ -117,3 +117,6 @@ pub mod dtls_send_during_handshake;
 
 #[path = "dtls_handshake_loss.rs"]
 pub mod dtls_handshake_loss;
+
+#[path = "dtls13_spike.rs"]
+pub mod dtls13_spike;
