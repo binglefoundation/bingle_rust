@@ -282,6 +282,8 @@ pub fn bingle_api_send_via_relay() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let start_res = api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts));
     if let Err(e) = start_res {

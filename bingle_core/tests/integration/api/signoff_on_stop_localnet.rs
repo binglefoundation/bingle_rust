@@ -139,6 +139,8 @@ fn run_signoff_on_stop_test(broken_nat: bool) {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client = BingleApiImpl::new(&opts);
     client

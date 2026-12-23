@@ -137,6 +137,8 @@ fn relay_updater_localnet_e2e_matrix() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client1 = BingleApiImpl::new(&client1_opts);
     test_util::register_client_on_blockchain(
@@ -412,6 +414,8 @@ fn relay_start_options(
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     }
 }
 fn register_relay_static_endpoint(

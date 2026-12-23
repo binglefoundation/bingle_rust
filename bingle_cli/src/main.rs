@@ -1740,6 +1740,8 @@ fn cmd_checkrelays(mut args: Vec<String>) {
         // checkrelays is a diagnostic: it keeps the IPv4-first registration, as it keeps the IPv6
         // triangle test off (#601).
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     // Create API and start engine minimal

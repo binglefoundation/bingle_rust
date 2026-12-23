@@ -34,6 +34,8 @@ pub fn ddb_client_lookup_returns_endpoint() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -57,6 +59,8 @@ pub fn ddb_client_lookup_returns_endpoint() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let relay = BingleApiImpl::new(&relay_opts);
     let client = BingleApiImpl::new(&client_opts);

@@ -6,7 +6,7 @@
 # engine's listening reports (`bingle_cli run --print-listening`). scripts/natlab_matrix.sh copies
 # it to the Pi with the binary and runs it; run that, not this.
 #
-# Usage (on the Pi): matrix_remote.sh <dir> <handle> <seconds per preset> <comma-separated names, or all>
+# Usage (on the Pi): matrix_remote.sh <dir> <handle> <seconds per preset> <comma-separated names, or all> [<bingle_cli flags>]
 #   <dir> holds bingle_cli, node.json and expect.conf. bingle_cli uses its built-in STUN list, as the
 #   app does, so a STUN server that fails in a configuration fails the run. The account's passphrase is
 #   in /dev/shm/natlab-bingle/phrase.master, which this script deletes when it ends.
@@ -20,6 +20,8 @@ DIR=$1
 HANDLE=$2
 SECS=$3
 ONLY=$4
+# Further bingle_cli run flags for every preset, space-separated (#770).
+read -ra CLI_ARGS <<<"${5:-}"
 SHM=/dev/shm/natlab-bingle
 LOGS=$DIR/logs
 EXPECT=$DIR/expect.conf
@@ -114,7 +116,7 @@ start_cli() {
   shift
   CLI_LOG=$LOGS/$name.log
   install -m 0600 "$SHM/phrase.master" "$SHM/phrase.$name"
-  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info "$@" >"$CLI_LOG" 2>&1 &
+  natlab client exec --user "$(id -un)" -- "$DIR/bingle_cli" run --handle "$HANDLE" --node-file "$DIR/node.json" --passphrase-file "$SHM/phrase.$name" --remove-passphrase-file --print-listening --info "${CLI_ARGS[@]}" "$@" >"$CLI_LOG" 2>&1 &
 }
 
 stop_cli() {

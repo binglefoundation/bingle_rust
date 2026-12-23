@@ -282,6 +282,8 @@ fn nat_client_reregisters_after_network_change(nat: SimulatedNat, expected_nat: 
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client = bingle_core::api::bingle_api_impl::BingleApiImpl::new(&opts);
     client
@@ -415,6 +417,8 @@ fn nat_client_reregisters_after_network_change(nat: SimulatedNat, expected_nat: 
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client = bingle_core::api::bingle_api_impl::BingleApiImpl::new(&opts2);
     client

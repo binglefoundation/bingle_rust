@@ -406,6 +406,8 @@ fn make_opts(app_id: u64) -> StartOptions {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     }
 }
 

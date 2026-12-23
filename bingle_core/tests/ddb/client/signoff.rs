@@ -40,6 +40,8 @@ fn start_pair() -> (
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -63,6 +65,8 @@ fn start_pair() -> (
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     let relay = BingleApiImpl::new(&relay_opts);

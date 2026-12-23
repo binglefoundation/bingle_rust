@@ -96,6 +96,8 @@ fn config_with_handle(handle: &str) -> BingleJsiConfig {
         ip_family: None,
         ipv6_triangle_test: None,
         best_ip_family: None,
+        dtls13_accept: None,
+        dtls13_originate: None,
     }
 }
 
@@ -128,6 +130,8 @@ fn config_with_local(path: &str) -> BingleJsiConfig {
         ip_family: None,
         ipv6_triangle_test: None,
         best_ip_family: None,
+        dtls13_accept: None,
+        dtls13_originate: None,
     }
 }
 
@@ -160,6 +164,8 @@ fn empty_config() -> BingleJsiConfig {
         ip_family: None,
         ipv6_triangle_test: None,
         best_ip_family: None,
+        dtls13_accept: None,
+        dtls13_originate: None,
     }
 }
 
@@ -988,6 +994,8 @@ fn init_with_optional_fields() {
         ip_family: None,
         ipv6_triangle_test: None,
         best_ip_family: None,
+        dtls13_accept: None,
+        dtls13_originate: None,
     };
     let api = BingleJsiApiImpl::init(config);
     assert!(

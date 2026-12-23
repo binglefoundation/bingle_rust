@@ -120,6 +120,14 @@ bingle_cli chat [--handle <handle>|<handle>] [--passphrase <text>] \
   then IPv4 behind a symmetric NAT or through NAT64, IPv6 on a tie; `--ip-family v4` or `v6` pins
   the family. `--best-ip-family` is still accepted. The app turns ranking off with
   `best_ip_family: false` in its `react-native-bingle-jsi` configuration.
+- `--dtls13-accept` — answer DTLS (Datagram Transport Layer Security) 1.3 with the post-quantum
+  `X25519MLKEM768` key exchange, as well as DTLS 1.2, when a peer connects (#770). It changes
+  nothing until a peer offers DTLS 1.3. Off by default.
+- `--dtls13-originate` — offer DTLS 1.3 with `X25519MLKEM768` when connecting to a peer, with DTLS
+  1.2 as the minimum (#770). A peer that doesn't accept DTLS 1.3 answers DTLS 1.2 in the same
+  handshake; a failed DTLS 1.3 handshake is never retried as DTLS 1.2. Off by default. A session is
+  DTLS 1.3 only when the connecting side originates it and the other side accepts it. The app sets
+  both with `dtls13_accept` and `dtls13_originate` in its `react-native-bingle-jsi` configuration.
 - `--store-forward <both|send|receive|none>` — enable store-and-forward via the Sidewinder Mailbox
   (default `none`). `send` posts a message to the recipient's Mailbox when direct delivery gives up;
   `receive` polls your own Mailbox for messages left while you were offline; `both` does both. See

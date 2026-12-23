@@ -48,6 +48,8 @@ fn make_read_only_api(passphrase: &str, app_id: u64) -> std::sync::Arc<BingleApi
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     BingleApiImpl::new(&opts)
 }

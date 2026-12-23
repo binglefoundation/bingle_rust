@@ -1345,6 +1345,8 @@ impl BingleJsiApiImpl {
             reject_legacy_advert_dates: false,
             ipv6_triangle_test: config.ipv6_triangle_test.unwrap_or(true),
             best_ip_family: config.best_ip_family.unwrap_or(true),
+            dtls13_accept: config.dtls13_accept.unwrap_or(false),
+            dtls13_originate: config.dtls13_originate.unwrap_or(false),
         };
 
         // Install the callback log bridge (no-op if already installed by a prior init call)
