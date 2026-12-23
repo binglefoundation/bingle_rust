@@ -36,6 +36,8 @@ fn config(path: &str, key_storage: Option<&str>) -> BingleJsiConfig {
         ip_family: None,
         ipv6_triangle_test: None,
         best_ip_family: None,
+        dtls13_accept: None,
+        dtls13_originate: None,
     }
 }
 

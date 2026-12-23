@@ -25,6 +25,8 @@ use std::net::{Ipv6Addr, SocketAddr};
 ///  --best-ip-family          (the default; kept so existing command lines work)
 ///  --no-best-ip-family       (turn IP family ranking off, #601: register over IPv4 unless IPv4
 ///                             never answers)
+///  --dtls13-accept           (answer DTLS 1.3 as well as 1.2 when a peer connects, #770)
+///  --dtls13-originate        (offer DTLS 1.3, with 1.2 as the minimum, when connecting, #770)
 ///  --node-file <file>
 ///  --auto-migrate
 /// ```
@@ -58,6 +60,8 @@ where
     let mut reject_legacy_advert_dates = false;
     let mut ipv6_triangle_test = true;
     let mut best_ip_family = true;
+    let mut dtls13_accept = false;
+    let mut dtls13_originate = false;
     let dangerous_debug = false;
 
     while let Some(arg) = it.next() {
@@ -190,6 +194,12 @@ where
             "--no-best-ip-family" => {
                 best_ip_family = false;
             }
+            "--dtls13-accept" => {
+                dtls13_accept = true;
+            }
+            "--dtls13-originate" => {
+                dtls13_originate = true;
+            }
             "--debug" => {
                 // Accept a --debug flag. The binary may use this to enable verbose output.
                 // Intentionally no-op here to keep StartOptions stable for existing tests.
@@ -260,6 +270,8 @@ where
         reject_legacy_advert_dates,
         ipv6_triangle_test,
         best_ip_family,
+        dtls13_accept,
+        dtls13_originate,
     })
 }
 

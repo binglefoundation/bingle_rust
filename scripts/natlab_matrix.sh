@@ -7,7 +7,7 @@
 # Pi that gets exactly what a phone on the lab's Wi-Fi gets, so bingle_cli needs no Docker or VPN.
 #
 # Usage:
-#   scripts/natlab_matrix.sh --host <user@pi> --handle <handle> --passphrase-file <file> [--expect <file>] [--seconds <n>] [--only <name,...>] [--binary <path>] [--node-file <file>] [--aws <natlab checkout>]
+#   scripts/natlab_matrix.sh --host <user@pi> --handle <handle> --passphrase-file <file> [--expect <file>] [--seconds <n>] [--only <name,...>] [--binary <path>] [--node-file <file>] [--aws <natlab checkout>] [--cli-args '<flags>']
 #
 #   --host             the natlab Pi, for ssh (key login, with passwordless sudo for natlab)
 #   --handle           a TestNet account used only for this test (one account on two devices
@@ -24,6 +24,8 @@
 #                      5 minutes, using the shell's AWS credentials) and take it down when the run ends,
 #                      however it ends. The aws-* presets run only when an entry node is attached; without
 #                      one they are skipped.
+#   --cli-args         further bingle_cli run flags for every preset, space-separated, for example
+#                      '--dtls13-accept --dtls13-originate' (#770); letters, digits and - = . , : / only
 #
 # It builds bingle_cli from this checkout as a static aarch64-unknown-linux-musl binary (cargo
 # zigbuild), copies it to ~/natlab-bingle on the Pi with the node file, the expectations and
@@ -44,6 +46,7 @@ EXPECT_FILE=$REPO_ROOT/scripts/natlab/expect_starlink.conf
 NODE_FILE=$REPO_ROOT/nodely_staging_testnet_node.json
 SECS=120
 ONLY=all
+CLI_ARGS=
 
 die() { echo "natlab_matrix: $*" >&2; exit 1; }
 usage() { sed -n '/^# Usage:/,/^# It builds/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -59,12 +62,15 @@ while [[ $# -gt 0 ]]; do
     --binary) BINARY=${2:-}; shift 2 ;;
     --node-file) NODE_FILE=${2:-}; shift 2 ;;
     --aws) AWS_NATLAB=${2:-}; shift 2 ;;
+    --cli-args) CLI_ARGS=${2:-}; shift 2 ;;
     -h | --help) usage 0 ;;
     *) usage 1 ;;
   esac
 done
 
 [[ -n $HOST ]] || die "--host <user@pi> is required"
+# The flags travel to the Pi inside an ssh command line, so keep them to characters that need no quoting.
+[[ $CLI_ARGS =~ ^[-a-zA-Z0-9=.,:/\ ]*$ ]] || die "--cli-args may hold only letters, digits, spaces and - = . , : /"
 [[ -n $HANDLE ]] || die "--handle <handle> is required"
 [[ -n $PASSPHRASE_FILE && -r $PASSPHRASE_FILE ]] || die "--passphrase-file <a readable file holding the phrase> is required"
 [[ -r $EXPECT_FILE ]] || die "no expectations file $EXPECT_FILE"
@@ -120,7 +126,7 @@ fi
 
 echo "==> running the matrix as $HANDLE, ${SECS} s per preset, names: $ONLY"
 status=0
-ssh -o BatchMode=yes "$HOST" "bash $REMOTE_DIR/matrix_remote.sh \"\$HOME/$REMOTE_DIR\" '$HANDLE' $SECS '$ONLY'" || status=$?
+ssh -o BatchMode=yes "$HOST" "bash $REMOTE_DIR/matrix_remote.sh \"\$HOME/$REMOTE_DIR\" '$HANDLE' $SECS '$ONLY' '$CLI_ARGS'" || status=$?
 
 out=$REPO_ROOT/tmp/natlab_matrix/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out"

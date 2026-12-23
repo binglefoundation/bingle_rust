@@ -37,6 +37,8 @@ pub fn start_returns_err_on_invalid_passphrase() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     let err = api

@@ -1562,8 +1562,11 @@ pub mod openssl_impl {
         pub(crate) null_encryption: AtomicBool,
         pub(crate) app_layer_only_verification: AtomicBool,
         pub(crate) dangerous_debug: AtomicBool,
-        // Allow DTLS 1.3 with the X25519MLKEM768 group beside DTLS 1.2 (issue #737).
-        dtls13: AtomicBool,
+        // Answer DTLS 1.3 (with the X25519MLKEM768 group) as well as 1.2 when a peer connects to
+        // us (issue #770).
+        dtls13_accept: AtomicBool,
+        // Offer DTLS 1.3, with 1.2 as the minimum, when we connect to a peer (issue #770).
+        dtls13_originate: AtomicBool,
         // How long a direct session may be silent before a send replaces it (issue #483).
         direct_session_idle_limit: Mutex<std::time::Duration>,
         // How long an inbound handshake may take (ACCEPT_HANDSHAKE_TIMEOUT by default).
@@ -1655,7 +1658,8 @@ pub mod openssl_impl {
                 null_encryption: AtomicBool::new(false),
                 app_layer_only_verification: AtomicBool::new(false),
                 dangerous_debug: AtomicBool::new(false),
-                dtls13: AtomicBool::new(false),
+                dtls13_accept: AtomicBool::new(false),
+                dtls13_originate: AtomicBool::new(false),
                 direct_session_idle_limit: Mutex::new(DIRECT_SESSION_IDLE_LIMIT),
                 accept_handshake_timeout: Mutex::new(ACCEPT_HANDSHAKE_TIMEOUT),
                 cookie_key: Arc::new(
@@ -1790,17 +1794,40 @@ pub mod openssl_impl {
             self
         }
 
-        /// Allow DTLS 1.3 with the `X25519MLKEM768` hybrid group beside DTLS 1.2 (issue #737).
-        /// Off by default, so sessions stay DTLS 1.2 until #762 turns it on.
-        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-        pub fn with_dtls13(self, enabled: bool) -> Self {
-            self.dtls13
+        /// Answer DTLS 1.3 with the `X25519MLKEM768` hybrid group, as well as DTLS 1.2, when a
+        /// peer connects to us (issue #770). It changes nothing until a peer offers DTLS 1.3.
+        /// Off by default; #762 turns it on.
+        pub fn with_dtls13_accept(self, enabled: bool) -> Self {
+            self.dtls13_accept
                 .store(enabled, std::sync::atomic::Ordering::SeqCst);
             self
         }
 
-        fn dtls13(&self) -> bool {
-            self.dtls13.load(std::sync::atomic::Ordering::SeqCst)
+        /// Offer DTLS 1.3 with the `X25519MLKEM768` hybrid group when we connect to a peer, with
+        /// DTLS 1.2 as the minimum (issue #770). A peer that doesn't accept DTLS 1.3 answers
+        /// DTLS 1.2 within the same handshake; a failed DTLS 1.3 handshake is never retried as
+        /// DTLS 1.2, which would let anyone who can drop packets force the downgrade. Off by
+        /// default; #762 turns it on.
+        pub fn with_dtls13_originate(self, enabled: bool) -> Self {
+            self.dtls13_originate
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+            self
+        }
+
+        /// Accept and originate DTLS 1.3 together.
+        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+        pub fn with_dtls13(self, enabled: bool) -> Self {
+            self.with_dtls13_accept(enabled)
+                .with_dtls13_originate(enabled)
+        }
+
+        fn dtls13_accept(&self) -> bool {
+            self.dtls13_accept.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn dtls13_originate(&self) -> bool {
+            self.dtls13_originate
+                .load(std::sync::atomic::Ordering::SeqCst)
         }
 
         /// The protocol version and key exchange group negotiated with `endpoint`, once its
@@ -1873,7 +1900,7 @@ pub mod openssl_impl {
 
             // Restrict to DTLSv1.2 and enable read_ahead.
             configure_dtls12_connector(&mut builder, self.handle.clone(), self.dangerous_debug())?;
-            if self.dtls13() {
+            if self.dtls13_originate() {
                 crate::dtls::dtls13::allow_dtls13(&mut builder)
                     .map_err(|e| format!("client: {}", e))?;
             }
@@ -1997,7 +2024,7 @@ pub mod openssl_impl {
 
             // Constrain to DTLSv1.2 only
             configure_dtls12_acceptor(&mut builder, self.handle.clone(), self.dangerous_debug())?;
-            if self.dtls13() {
+            if self.dtls13_accept() {
                 crate::dtls::dtls13::allow_dtls13(&mut builder)
                     .map_err(|e| format!("server: {}", e))?;
             }

@@ -156,6 +156,8 @@ pub fn bingle_api_register_via_forced_stun() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let r2_opts = StartOptions {
         handle: "relay2".into(),
@@ -179,6 +181,8 @@ pub fn bingle_api_register_via_forced_stun() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     let relay1 = test_util::start_root_relay(
@@ -264,6 +268,8 @@ pub fn bingle_api_register_via_forced_stun() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     // A client instance without staticEndpoint; provide the STUN server list to Engine.start

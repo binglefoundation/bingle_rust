@@ -32,6 +32,9 @@ pub mod cli_ipv6_triangle_test_flag;
 #[path = "cli/best_ip_family_flag.rs"]
 pub mod cli_best_ip_family_flag;
 
+#[path = "cli/dtls13_flags.rs"]
+pub mod cli_dtls13_flags;
+
 #[path = "cli/auto_migrate_flag.rs"]
 pub mod cli_auto_migrate_flag;
 

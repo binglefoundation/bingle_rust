@@ -191,6 +191,8 @@ pub fn engine_static_ip_triggers_on_listening_handler() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     // Start should cause Engine::start_with_addr to notify listening=true via EngineInternalPtr

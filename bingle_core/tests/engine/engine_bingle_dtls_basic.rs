@@ -71,6 +71,8 @@ pub fn engine_basic_bingle_dtls_layer() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let client_opts = StartOptions {
         handle: "client".into(),
@@ -94,6 +96,8 @@ pub fn engine_basic_bingle_dtls_layer() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     // Start both nodes (bound to OS-assigned loopback ports).

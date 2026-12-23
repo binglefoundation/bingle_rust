@@ -300,6 +300,14 @@ export interface BingleJsiConfig {
    * and move the registration when the ranking changes. ip_family "v4" or "v6" pins the family.
    * null/omitted defaults to true (bingle_rust #601); false turns the ranking off. Optional. */
   best_ip_family?: boolean | null;
+  /** Answer DTLS (Datagram Transport Layer Security) 1.3 with the post-quantum X25519MLKEM768
+   * group, as well as DTLS 1.2, when a peer connects (bingle_rust #770). null/omitted defaults to
+   * false. Optional. */
+  dtls13_accept?: boolean | null;
+  /** Offer DTLS 1.3 with the X25519MLKEM768 group when connecting to a peer, falling back to
+   * DTLS 1.2 in the same handshake when the peer doesn't accept it (bingle_rust #770).
+   * null/omitted defaults to false. Optional. */
+  dtls13_originate?: boolean | null;
 }
 
 /**

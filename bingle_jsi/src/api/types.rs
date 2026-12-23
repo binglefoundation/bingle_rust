@@ -442,6 +442,14 @@ pub struct BingleJsiConfig {
     /// move the registration when the ranking changes. `ip_family` `"v4"` or `"v6"` pins the
     /// family. `null` defaults to `true` (#601); `false` turns the ranking off.
     pub best_ip_family: Option<bool>,
+    /// Answer DTLS (Datagram Transport Layer Security) 1.3 with the post-quantum
+    /// `X25519MLKEM768` group, as well as DTLS 1.2, when a peer connects (issue #770). `null`
+    /// defaults to `false`.
+    pub dtls13_accept: Option<bool>,
+    /// Offer DTLS 1.3 with the `X25519MLKEM768` group when connecting to a peer, falling back to
+    /// DTLS 1.2 in the same handshake when the peer doesn't accept it (issue #770). `null`
+    /// defaults to `false`.
+    pub dtls13_originate: Option<bool>,
 }
 
 /// What the last load of the state file found (issue #459): read with

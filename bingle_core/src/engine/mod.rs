@@ -800,7 +800,10 @@ pub struct EndpointStatus {
 impl Engine {
     pub fn new(options: &StartOptions, api: crate::api::bingle_api::BingleApiBothType) -> Self {
         let dtls: Box<dyn Dtls + Send + Sync> = Box::new(
-            DtlsOpenSsl::new(options.handle.clone()).with_dangerous_debug(options.dangerous_debug),
+            DtlsOpenSsl::new(options.handle.clone())
+                .with_dangerous_debug(options.dangerous_debug)
+                .with_dtls13_accept(options.dtls13_accept)
+                .with_dtls13_originate(options.dtls13_originate),
         );
         Self::new_with_dtls(options, api, dtls)
     }

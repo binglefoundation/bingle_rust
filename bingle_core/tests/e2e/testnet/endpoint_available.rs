@@ -94,6 +94,8 @@ pub fn testnet_user_reaches_endpoint_available() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
 
     // Start the user and wait for EndpointAvailable

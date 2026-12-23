@@ -33,6 +33,8 @@ pub fn start_succeeds() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let res = api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts));
     // Engine may fail to start depending on DTLS/PKI availability; we only require DTLS instance creation here.
@@ -180,6 +182,8 @@ pub fn relay_check_end_to_end_on_message_receives_response() {
         reject_legacy_advert_dates: false,
         ipv6_triangle_test: false,
         best_ip_family: false,
+        dtls13_accept: false,
+        dtls13_originate: false,
     };
     let start_result = api.access_unsafe_for_tests(|a: &mut BingleApiImpl| a.start(&opts));
     assert!(

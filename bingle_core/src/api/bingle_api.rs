@@ -638,6 +638,16 @@ pub struct StartOptions {
     /// nodes with a static address never rank.
     #[serde(default = "default_best_ip_family")]
     pub best_ip_family: bool,
+    /// Answer DTLS (Datagram Transport Layer Security) 1.3 with the `X25519MLKEM768` hybrid
+    /// post-quantum group, as well as DTLS 1.2, when a peer connects to this node (issue #770).
+    /// It changes nothing until a peer offers DTLS 1.3. Off by default; #762 turns it on.
+    #[serde(default)]
+    pub dtls13_accept: bool,
+    /// Offer DTLS 1.3 with the `X25519MLKEM768` group, with DTLS 1.2 as the minimum, when this
+    /// node connects to a peer (issue #770). A peer that doesn't accept DTLS 1.3 answers DTLS 1.2
+    /// in the same handshake. Off by default; #762 turns it on once peers accept it.
+    #[serde(default)]
+    pub dtls13_originate: bool,
 }
 
 /// `StartOptions::ipv6_triangle_test` is on unless turned off (#587).
@@ -675,6 +685,8 @@ impl StartOptions {
             reject_legacy_advert_dates: false,
             ipv6_triangle_test: default_ipv6_triangle_test(),
             best_ip_family: default_best_ip_family(),
+            dtls13_accept: false,
+            dtls13_originate: false,
         }
     }
 }
@@ -685,7 +697,7 @@ impl std::fmt::Display for StartOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {}, ipv6_triangle_test: {}, best_ip_family: {} }}",
+            "StartOptions {{ handle: {:?}, algo_passphrase: {}, static_ip: {:?}, am_relay: {}, stun_servers: {:?}, algo_provider_config: {:?}, algo_network: {:?}, app_id: {:?}, asset_id: {:?}, log_level: {:?}, handle_cache_expiry: {:?}, dangerous_debug: {}, log_mode: {:?}, wait_response_timeout: {:?}, advert_ttl: {:?}, ip_family: {}, stun_hosts: {:?}, nat64_prefix: {:?}, reject_legacy_advert_dates: {}, ipv6_triangle_test: {}, best_ip_family: {}, dtls13_accept: {}, dtls13_originate: {} }}",
             self.handle,
             if self.algo_passphrase.is_some() {
                 "<set>"
@@ -711,6 +723,8 @@ impl std::fmt::Display for StartOptions {
             self.reject_legacy_advert_dates,
             self.ipv6_triangle_test,
             self.best_ip_family,
+            self.dtls13_accept,
+            self.dtls13_originate,
         )
     }
 }
