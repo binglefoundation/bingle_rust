@@ -63,11 +63,6 @@ pub fn parse_algos_decimal_to_microalgos(s: &str) -> Result<u64, String> {
     Ok(micro as u64)
 }
 
-#[cfg(test)]
-mod tests_do_not_use_inline {
-    // Intentionally left empty per project guideline: tests live under tests/.
-}
-
 /// Parse a comma or whitespace separated list of socket addresses or hostnames with ports and
 /// resolve it now. Accepts entries like `1.2.3.4:3478`, `[2001:db8::1]:3478` or
 /// `stun.example.com:3478`; both address families are kept (issue #496). Callers that start an

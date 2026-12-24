@@ -9,9 +9,9 @@
 //!    binary deletes the file once it has read it, for a file written just for this start;
 //! 3. the `BINGLE_PASSPHRASE` environment variable.
 //!
-//! [`resolve_passphrase_args`](crate::util::passphrase_source::resolve_passphrase_args) turns the second and third into an in-memory `--passphrase <text>`
+//! [`resolve_passphrase_args`] turns the second and third into an in-memory `--passphrase <text>`
 //! argument, so every command's existing parser sees the phrase the same way, whichever source it
-//! came from. [`take_passphrase_env`](crate::util::passphrase_source::take_passphrase_env) reads `BINGLE_PASSPHRASE` and removes it from the process
+//! came from. [`take_passphrase_env`] reads `BINGLE_PASSPHRASE` and removes it from the process
 //! environment so child processes don't inherit it.
 //!
 //! Removing the variable only edits the C library's copy of the environment: on Linux,
