@@ -66,6 +66,31 @@ jobs:
           -p bingle_core -p bingle_webserver -p bingle_local -p bingle_jsi
           --test unit
 
+      # The ci profile retries a failed test once, so a flaky test still passes the run. List
+      # each test that only passed on its retry (nextest records the failed try as a
+      # <flakyFailure> in the JUnit report), so new flakes are seen rather than hidden (#778).
+      - name: Report tests that passed only on retry
+        if: always()
+        run: |
+          python3 - target/nextest/ci/junit.xml <<'EOF'
+          import os, sys, xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1]).getroot()
+          except (OSError, ET.ParseError) as e:
+              print(f"no JUnit report to read: {e}")
+              sys.exit(0)
+          flaky = [f"{case.get('classname')} {case.get('name')}"
+                   for case in root.iter("testcase") if case.find("flakyFailure") is not None]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              if flaky:
+                  summary.write(f"### {len(flaky)} test(s) passed only on retry\n\n")
+                  summary.writelines(f"- `{name}`\n" for name in flaky)
+              else:
+                  summary.write("No test needed a retry.\n")
+          for name in flaky:
+              print(f"::warning title=Flaky test::{name} passed only on retry")
+          EOF
+
       # Publish a readable pass/fail table on the PR even when tests fail.
       - name: Publish test report
         uses: dorny/test-reporter@v3
