@@ -1851,6 +1851,18 @@ pub mod openssl_impl {
                 .load(std::sync::atomic::Ordering::SeqCst)
         }
 
+        /// Test hook: the generation of the peer state for `endpoint`, if there is one (issue
+        /// #775).
+        #[cfg(feature = "test-hooks")]
+        pub fn peer_generation_for_tests(
+            &self,
+            endpoint: &crate::api::bingle_api::NetworkEndpoint,
+        ) -> Option<u64> {
+            let key = endpoint.get_key()?;
+            let map = self.peer_states.lock().ok()?;
+            map.get(&key).map(|ps| ps.generation)
+        }
+
         /// The protocol version and key exchange group negotiated with `endpoint`, once its
         /// handshake has completed.
         #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
