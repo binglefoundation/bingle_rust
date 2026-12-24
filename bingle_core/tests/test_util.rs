@@ -191,39 +191,51 @@ pub fn node_loopback_addr(api: &BingleApiImpl) -> std::net::SocketAddr {
     loopback_addr(bound.port())
 }
 
-// Shared helper for tests: allocate a free UDP port on loopback.
+// Shared helper for tests: a UDP port, free over IPv4 and IPv6, for a node to bind next.
 //
-// Binding a probe socket to port 0, reading the assigned port, and dropping the socket leaves a
-// TOCTOU window in which the port can be reused. The most common symptom is this helper handing
-// the *same* freshly-freed port to two calls in quick succession (e.g. a receiver/sender pair),
-// which then collide on bind ("Address already in use"). To avoid that, we track the ports this
-// process has already handed out and never return the same one twice, holding the rejected probe
-// sockets open during the search so each retry's port-0 bind lands on a different ephemeral port.
-//
-// Note: this closes helper-vs-helper collisions but not the residual cross-test window where some
-// other socket grabs the freed port before the caller re-binds it. A caller that needs a fully
-// race-free port should bind to port 0 directly and read the bound port back via local_addr()
-// (see the DTLS tests) rather than allocate-then-rebind.
+// It picks from [`TEST_PORTS`], below the operating systems' ephemeral ranges (49152-65535 on macOS,
+// 32768-60999 on Linux), so no `bind(...:0)` anywhere can be handed the port between this check and
+// the caller's bind (issue #778). Before, the helper probed port 0 and handed out the ephemeral port
+// it got, and another test's socket could take it in that window: under load a node then failed to
+// bind, or, before the dual-stack fix, bound beside an IPv4 socket that took its IPv4 traffic. The
+// ports this process has handed out are tracked, so two calls never return the same one.
 #[allow(dead_code)]
 pub fn find_unused_loopback_port() -> u16 {
     use std::collections::HashSet;
-    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
     use std::sync::{Mutex, OnceLock};
 
     static HANDED_OUT: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
     let handed_out = HANDED_OUT.get_or_init(|| Mutex::new(HashSet::new()));
 
-    // Keep rejected probes bound so successive port-0 binds get distinct ports.
-    let mut probes = Vec::new();
-    for _ in 0..1000 {
-        let sock = UdpSocket::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind temp socket");
-        let port = sock.local_addr().expect("local addr").port();
-        if handed_out.lock().expect("port set poisoned").insert(port) {
-            return port;
+    let span = TEST_PORTS.end - TEST_PORTS.start;
+    // Start somewhere different in each process, so test binaries run at once rarely meet.
+    let seed = std::process::id()
+        ^ std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+    let offset = (seed % u32::from(span)) as u16;
+    for i in 0..span {
+        let port = TEST_PORTS.start + (offset + i) % span;
+        let mut taken = handed_out.lock().expect("port set poisoned");
+        if taken.contains(&port) || !port_is_free(port) {
+            continue;
         }
-        probes.push(sock);
+        taken.insert(port);
+        return port;
     }
-    panic!("find_unused_loopback_port: no distinct free port found after 1000 attempts");
+    panic!("find_unused_loopback_port: no free port in {TEST_PORTS:?}");
+}
+
+/// Where [`find_unused_loopback_port`] picks from: below every ephemeral range.
+const TEST_PORTS: std::ops::Range<u16> = 20000..32000;
+
+/// Whether `port` can be bound over IPv4 (`0.0.0.0`) and dual-stack (`[::]`), as a node binds it.
+fn port_is_free(port: u16) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    let ipv4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
+    // A dual-stack bind fails here if an IPv6 socket holds the port.
+    ipv4 && UdpSocket::bind((Ipv6Addr::UNSPECIFIED, port)).is_ok()
 }
 
 #[allow(dead_code)]
