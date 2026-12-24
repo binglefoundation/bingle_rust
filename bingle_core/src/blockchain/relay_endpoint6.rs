@@ -13,16 +13,16 @@
 //! 119):
 //!
 //! - `byte 0` — version,
-//!   [`ENDPOINT6_VERSION`](crate::blockchain::relay_endpoint6::ENDPOINT6_VERSION) (`0x81`).
+//!   [`ENDPOINT6_VERSION`] (`0x81`).
 //!   `0x81` can never start valid UTF-8, so algo_ops always returns the value as `0x` plus hex
 //!   rather than as text, and
-//!   [`SignedRelayEndpoint6::from_state_value`](crate::blockchain::relay_endpoint6::SignedRelayEndpoint6::from_state_value)
+//!   [`SignedRelayEndpoint6::from_state_value`]
 //!   decodes it unambiguously.
 //! - `16` bytes — IPv6 address.
 //! - `2` bytes — port (big-endian).
 //! - `8` bytes — timestamp (big-endian Unix seconds).
 //! - `64` bytes — Ed25519 signature by the account key over
-//!   [`SignedRelayEndpoint6::signing_message`](crate::blockchain::relay_endpoint6::SignedRelayEndpoint6::signing_message).
+//!   [`SignedRelayEndpoint6::signing_message`].
 //!
 //! The signed message starts with a domain tag and the app id, so the signature can't be replayed
 //! as a DDB `AdvertRecord` signature or from one network's app on another.
