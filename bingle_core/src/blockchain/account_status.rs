@@ -1,9 +1,9 @@
 //! On-chain registration facts for one account: whether it holds Bingle$, its registered `Handle`,
 //! and its balance against the funding needed to register (issue #388).
 //!
-//! [`resolve_account_status`](crate::blockchain::account_status::resolve_account_status) holds the checks behind the small [`AccountStatusReads`](crate::blockchain::account_status::AccountStatusReads) trait, which
-//! [`AlgoBingle`](crate::blockchain::algo_bingle::AlgoBingle) implements for the account its `ops` is built for. bingle_local maps the
-//! resulting [`AccountStatusFacts`](crate::blockchain::account_status::AccountStatusFacts) to the client-facing keypair status, for both the stored
+//! [`resolve_account_status`] holds the checks behind the small [`AccountStatusReads`] trait, which
+//! [`AlgoBingle`] implements for the account its `ops` is built for. bingle_local maps the
+//! resulting [`AccountStatusFacts`] to the client-facing keypair status, for both the stored
 //! keypair and a recovery phrase being inspected, so the two can't drift. A mock of the trait lets
 //! the resolution be unit-tested without a live chain.
 

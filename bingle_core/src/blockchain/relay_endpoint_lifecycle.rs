@@ -1,24 +1,24 @@
 //! A static relay's on-chain endpoint records over its lifetime (issue #500).
 //!
 //! A relay started with `--static-ip` publishes its IPv4 static endpoint (the compact
-//! [`AdvertRecord`](crate::ddb::AdvertRecord) CSV in `static_endpoint` / `static_endpoint_x`)
+//! [`AdvertRecord`] CSV in `static_endpoint` / `static_endpoint_x`)
 //! and, with `--static-ip6`, its signed IPv6 record
-//! ([`SignedRelayEndpoint6`](crate::blockchain::relay_endpoint6::SignedRelayEndpoint6) in
+//! ([`SignedRelayEndpoint6`] in
 //! `rsvd_l_b0`):
 //!
 //! - at start,
-//!   [`register_at_start`](crate::blockchain::relay_endpoint_lifecycle::register_at_start)
+//!   [`register_at_start`]
 //!   writes both in one atomic transaction group, and clears a stale IPv6 record left by an
 //!   earlier run when this run has no IPv6 address;
 //! - at shutdown,
-//!   [`clear_at_shutdown`](crate::blockchain::relay_endpoint_lifecycle::clear_at_shutdown)
+//!   [`clear_at_shutdown`]
 //!   clears each record only while it is still the one this process wrote, so a replacement
 //!   task's newer records survive the redeploy race.
 //!
 //! The decisions are pure functions, tested without a chain:
-//! [`endpoint6_write_at_start`](crate::blockchain::relay_endpoint_lifecycle::endpoint6_write_at_start),
-//! [`endpoint_calls`](crate::blockchain::relay_endpoint_lifecycle::endpoint_calls) and
-//! [`shutdown_clears`](crate::blockchain::relay_endpoint_lifecycle::shutdown_clears).
+//! [`endpoint6_write_at_start`],
+//! [`endpoint_calls`] and
+//! [`shutdown_clears`].
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
