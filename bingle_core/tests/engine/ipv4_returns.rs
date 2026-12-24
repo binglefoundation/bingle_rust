@@ -20,7 +20,7 @@ use super::ipv4_lost_network_change::{
 const SEARCH: Duration = Duration::from_millis(200);
 const REPOLL: Duration = Duration::from_secs(1);
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ipv4_returning_after_a_network_change_without_it_is_noticed() {
@@ -30,9 +30,10 @@ pub fn ipv4_returning_after_a_network_change_without_it_is_noticed() {
     // The network change looks the servers up while IPv4 is gone: IPv6 addresses only.
     client.lose_ipv4();
     eng.network_change();
+    // The move takes about 1.5 s; the margin is for an overloaded machine (issue #778).
     wait_for(
         "the registration to move to IPv6",
-        Duration::from_secs(15),
+        Duration::from_secs(30),
         || registered_over_ipv6(eng),
     );
 
@@ -46,7 +47,7 @@ pub fn ipv4_returning_after_a_network_change_without_it_is_noticed() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ipv4_coming_up_after_a_start_without_it_is_noticed() {

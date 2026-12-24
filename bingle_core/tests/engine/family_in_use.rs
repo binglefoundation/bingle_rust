@@ -92,7 +92,7 @@ fn record_reports(eng: &bingle_core::engine::Engine) -> Reports {
     reports
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_registration_over_ipv4_reports_ipv4_in_use() {
@@ -109,7 +109,7 @@ pub fn a_registration_over_ipv4_reports_ipv4_in_use() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn moving_the_registration_to_ipv6_reports_ipv6_in_use() {
@@ -119,9 +119,10 @@ pub fn moving_the_registration_to_ipv6_reports_ipv6_in_use() {
 
     client.lose_ipv4();
     eng.network_change();
+    // The move takes about 1.5 s; the margin is for an overloaded machine (issue #778).
     wait_for(
         "the registration to move to IPv6",
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         || registered_over_ipv6(eng),
     );
     wait_for("IPv6 in use to be reported", Duration::from_secs(5), || {
@@ -139,7 +140,7 @@ pub fn moving_the_registration_to_ipv6_reports_ipv6_in_use() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_failed_relay_exchange_is_reported_without_dropping_listening() {
@@ -166,7 +167,7 @@ pub fn a_failed_relay_exchange_is_reported_without_dropping_listening() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn not_listening_forgets_the_relay_family() {
@@ -189,7 +190,7 @@ pub fn not_listening_forgets_the_relay_family() {
 // successful exchange with the home relay over IPv4 now restores the type, and a change of type
 // alone is reported.
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_successful_ipv4_exchange_restores_a_stale_ipv4_type_and_reports_it() {
@@ -216,7 +217,7 @@ pub fn a_successful_ipv4_exchange_restores_a_stale_ipv4_type_and_reports_it() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_successful_ipv4_exchange_keeps_a_known_ipv4_type() {
@@ -235,7 +236,7 @@ pub fn a_successful_ipv4_exchange_keeps_a_known_ipv4_type() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn ipv4_returning_reports_its_type_once_registered_over_ipv4_again() {
@@ -246,9 +247,10 @@ pub fn ipv4_returning_reports_its_type_once_registered_over_ipv4_again() {
 
     client.lose_ipv4();
     eng.network_change();
+    // The move takes about 1.5 s; the margin is for an overloaded machine (issue #778).
     wait_for(
         "the registration to move to IPv6",
-        Duration::from_secs(15),
+        Duration::from_secs(30),
         || registered_over_ipv6(eng),
     );
     wait_for("IPv4 to be reported lost", Duration::from_secs(5), || {
@@ -288,7 +290,7 @@ pub fn ipv4_returning_reports_its_type_once_registered_over_ipv4_again() {
 // 100 s. A keep-alive to the home relay that fails for lack of any route now sets IPv4 to
 // `NoConnection` at once, unless IPv4 goes through NAT64.
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn no_route_to_the_home_relay_over_ipv4_reports_no_connection_at_once() {
@@ -313,7 +315,7 @@ pub fn no_route_to_the_home_relay_over_ipv4_reports_no_connection_at_once() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn a_failed_exchange_with_a_route_keeps_the_ipv4_type() {
@@ -332,7 +334,7 @@ pub fn a_failed_exchange_with_a_route_keeps_the_ipv4_type() {
     eng.stop();
 }
 
-#[ntest::timeout(40_000)]
+#[ntest::timeout(60_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
 pub fn no_ipv4_route_through_nat64_keeps_the_ipv4_type() {
