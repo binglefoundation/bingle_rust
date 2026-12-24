@@ -1,5 +1,11 @@
 // Aggregator for crypto tests.
 
+#[path = "crypto/alg.rs"]
+pub mod alg;
+
+#[path = "crypto/alg_dummy_scheme.rs"]
+pub mod alg_dummy_scheme;
+
 #[path = "crypto/hpke_seal.rs"]
 pub mod hpke_seal;
 

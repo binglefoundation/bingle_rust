@@ -618,6 +618,7 @@ dependencies = [
  "base64 0.21.7",
  "bingle_core",
  "bingle_test",
+ "blockchain_address_auth",
  "blockchain_ops",
  "chrono",
  "data-encoding",
@@ -820,6 +821,7 @@ dependencies = [
  "algonaut_crypto",
  "ed25519-dalek",
  "p256",
+ "visibility",
 ]
 
 [[package]]
