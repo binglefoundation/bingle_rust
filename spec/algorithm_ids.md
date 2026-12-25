@@ -52,6 +52,34 @@ The store-and-forward envelope's 16-bit `suite_id` (`bingle_core::crypto::sealed
 
 Envelope version 1 frames the encapsulated key as a fixed 32 bytes, so it can carry only suite `0x0001`. Envelope version 2 (#751) length-prefixes it, so any suite here fits.
 
+### Choosing the envelope format
+
+A store-and-forward envelope is sealed while the recipient is offline, so there is no handshake to agree a format, as there is for a live session's Datagram TLS (DTLS). The keys the recipient has published say what it can read (issue #750):
+- Suite `0x0001` seals to a key derived from the recipient's address, which every recipient has.
+- A suite whose key can't be derived, such as X-Wing, seals to a key the recipient has published. A recipient that has published one has the app that reads that suite, so the key is its capability, and no separate record is kept. Where the key is published, and how a withheld key is detected, is decided with #751.
+
+A sender chooses with `bingle_core::crypto::format_choice`, a pure function of:
+- the suites the recipient has published keys for;
+- the sender's own preference order;
+- the highest format it has used with that recipient, pinned in its state file by the recipient's address and never lowered;
+- the deprecation policy (`format_standing`, [deprecation_policy.md](deprecation_policy.md)).
+
+The outcomes:
+- **A format to use:** the best format the recipient reads, not below the pin, that may still be initiated.
+- **Wait:** when the recipient's published keys can't be read now, the sender uses only a pinned format that needs no published key; otherwise the message waits.
+- **Needs update:** when nothing the recipient reads may be sent, the recipient needs to update, and no weaker message is sent.
+
+No published key exists yet, so today every recipient gets envelope version 1.
+
+### Envelopes a reader can't read yet
+
+A Mailbox read removes the message from the node. So a reader that meets an envelope in a newer version it doesn't know keeps the envelope in its state file instead of dropping it, and opens it at a later poll once an update can read it. A sender can therefore use a new format as soon as the recipient can read it, with nothing lost by a recipient that hasn't updated yet. Clients from before this change drop such envelopes; the cut-offs cover them.
+
+The version byte isn't authenticated, and the sender is inside the part the reader can't open, so anyone can post an envelope no update will ever read. Kept envelopes are limited, and no per-sender limit is possible:
+- only a version up to four past the reader's own is kept, and at most 16 KiB; an unknown suite in version 1 is never kept, since version 1 carries only suite `0x0001`;
+- at most 200 are kept, dropping the oldest;
+- each is dropped 60 days (the stop-accepting period) after it was first kept. A retry keeps that time.
+
 ## Formats that fix their algorithms by version
 
 These formats name no algorithm. Their version fixes the algorithms, and a new algorithm means a new version.
@@ -72,4 +100,4 @@ Until #752, the live message signature, the distributed database (DDB) advert an
 - Readers keep reading every version still in use. A version or identifier stops being initiated, then accepted, only at the cut-offs in [deprecation_policy.md](deprecation_policy.md).
 - Adding an algorithm means a row here and an implementation. It doesn't change any format that already carries an identifier. A signature scheme's implementation goes in the shared `blockchain_address_auth` crate, so Bingle, Sidewinder and the relays all verify it; an envelope suite's goes in `bingle_core`.
 - Code reads typed keys and signatures through `Schemes` (`Schemes::new()` in production). A test registers a dummy scheme with it (the shared crate's test-only `test-support` feature) to show the code handles a new scheme with no other change. Production code never registers schemes.
-- Senders choose the format and algorithm from what the recipient can read on chain, never lower than they have used with that recipient before (#750).
+- Senders choose the format and algorithm from what the recipient can read, never lower than they have used with that recipient before ([Choosing the envelope format](#choosing-the-envelope-format)). A live session agrees its suite in the DTLS handshake.

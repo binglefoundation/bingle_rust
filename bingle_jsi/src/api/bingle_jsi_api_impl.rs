@@ -738,10 +738,9 @@ impl BingleJsiApiImpl {
                 };
                 let poll = match polled {
                     Some(Ok(poll)) => poll,
-                    Some(Err(e)) => MailboxPoll {
-                        messages: Vec::new(),
-                        status: MailboxPollStatus::Unreachable(e.to_string()),
-                    },
+                    Some(Err(e)) => {
+                        MailboxPoll::empty(MailboxPollStatus::Unreachable(e.to_string()))
+                    }
                     None => MailboxPoll::skipped(),
                 };
                 let read = poll.messages;
@@ -750,7 +749,16 @@ impl BingleJsiApiImpl {
                         "[mailbox poller] read {} store-and-forward message(s)",
                         read.len()
                     );
-                    // Persist the just-read (and node-dropped) messages so they survive a restart.
+                }
+                if poll.held > 0 {
+                    tracing::warn!(
+                        "[mailbox poller] {} message(s) need an app update to read; kept",
+                        poll.held
+                    );
+                }
+                if !read.is_empty() || poll.held > 0 {
+                    // Persist the just-read (and node-dropped) messages, and any kept for an
+                    // update (#750), so they survive a restart.
                     save_if_configured(&Some(local.clone()), &local_file);
                 }
                 match poll.status {
