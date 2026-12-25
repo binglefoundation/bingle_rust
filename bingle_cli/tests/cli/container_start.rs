@@ -303,3 +303,36 @@ pub fn non_relay_start_does_not_pass_static_ip6() {
     assert!(out.status.success(), "script failed: {}", printed(&out));
     assert!(!h.args().iter().any(|a| a == "--static-ip6"));
 }
+
+#[test]
+pub fn start_passes_dtls13_accept_when_set() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("RELAY", "1"),
+            ("EXTERNAL_IP", "192.0.2.1"),
+            ("DTLS13_ACCEPT", "1"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    let args = h.args();
+    assert!(args.iter().any(|a| a == "--dtls13-accept"), "{args:?}");
+}
+
+#[test]
+pub fn start_leaves_out_dtls13_accept_by_default() {
+    let h = Harness::new();
+    let out = h.run(
+        "docker_start.sh",
+        "BINGLE_CLI",
+        &[
+            ("RELAY", "1"),
+            ("EXTERNAL_IP", "192.0.2.1"),
+            ("DTLS13_ACCEPT", "0"),
+        ],
+    );
+    assert!(out.status.success(), "script failed: {}", printed(&out));
+    assert!(!h.args().iter().any(|a| a == "--dtls13-accept"));
+}

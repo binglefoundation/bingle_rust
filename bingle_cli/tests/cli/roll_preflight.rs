@@ -50,15 +50,17 @@ exit 0
 /// STUB_<stack>_preview and STUB_<stack>_roll (dashes as underscores) name each phase's change set;
 /// the roll falls back to the preview's, and both default to image_only.json. With --gateway-tag
 /// (#718) the change set carries GatewayImageUri too, and the log line ends "with gateway <tag>".
+/// --dtls13-accept <v> adds " dtls13 <v>" to the log line.
 const STUB_DEPLOY: &str = r#"#!/usr/bin/env bash
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/lib/changeset.sh"
-stack="" yes=0 dry=0 gw=""
+stack="" yes=0 dry=0 gw="" dtls=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stack-name) stack=$2; shift 2 ;;
     --gateway-tag) gw=$2; shift 2 ;;
+    --dtls13-accept) dtls=$2; shift 2 ;;
     --handle|--region|--tag|--relay-stack) shift 2 ;;
     --yes) yes=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -88,7 +90,7 @@ aws() {
 CS_PREFIX="[deploy]"
 changeset_apply "$stack" us-east-1 template.yaml "$yes" "$dry" "${images[@]}"
 rc=$?
-echo "$phase $stack $CS_RESULT${gw:+ with gateway $gw}" >>"$STUB_LOG"
+echo "$phase $stack $CS_RESULT${gw:+ with gateway $gw}${dtls:+ dtls13 $dtls}" >>"$STUB_LOG"
 exit $rc
 "#;
 
@@ -565,5 +567,73 @@ pub fn a_dry_run_is_the_pre_flight_alone() {
     assert_eq!(
         roll.log(),
         vec!["preview relay-1 dry-run", "preview relay-2 dry-run"]
+    );
+}
+
+#[test]
+pub fn dtls13_accept_reaches_every_relay_in_the_preview_and_the_roll() {
+    let roll = Roll::new();
+    let out = roll.run(&["--dtls13-accept", "1"], None);
+    let text = printed(&out);
+    assert!(out.status.success(), "the roll failed: {text}");
+    assert_eq!(
+        roll.log(),
+        vec![
+            "preview relay-1 dry-run dtls13 1",
+            "preview relay-2 dry-run dtls13 1",
+            "build",
+            "execute relay-1",
+            "roll relay-1 executed dtls13 1",
+            "execute relay-2",
+            "roll relay-2 executed dtls13 1",
+        ],
+        "each relay's change set sets Dtls13Accept, previewed first"
+    );
+}
+
+#[test]
+pub fn dtls13_accept_takes_only_0_or_1() {
+    let roll = Roll::new();
+    let out = roll.run(&["--dtls13-accept", "yes"], None);
+    assert!(!out.status.success(), "{}", printed(&out));
+    assert!(
+        printed(&out).contains("--dtls13-accept takes 0 or 1"),
+        "{}",
+        printed(&out)
+    );
+    assert!(
+        !roll.log_path().exists() || roll.log().is_empty(),
+        "no stack is touched"
+    );
+}
+
+#[test]
+pub fn dtls13_accept_1_is_refused_on_mainnet() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&["--dtls13-accept", "1"], None);
+    let text = printed(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("--dtls13-accept 1 is for TestNet only"),
+        "{text}"
+    );
+    assert!(
+        roll.log().is_empty(),
+        "no stack is touched: {:?}",
+        roll.log()
+    );
+}
+
+#[test]
+pub fn dtls13_accept_0_rolls_on_mainnet() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&["--dtls13-accept", "0"], None);
+    let text = printed(&out);
+    assert!(out.status.success(), "the roll failed: {text}");
+    assert!(
+        roll.log()
+            .contains(&"roll relay-2 executed dtls13 0".to_string()),
+        "{:?}",
+        roll.log()
     );
 }

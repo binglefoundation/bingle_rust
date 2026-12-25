@@ -26,6 +26,12 @@
       "DefaultValue": "1",
       "ParameterType": "String",
       "NoEcho": false
+    },
+    {
+      "ParameterKey": "Dtls13Accept",
+      "DefaultValue": "0",
+      "ParameterType": "String",
+      "NoEcho": false
     }
   ],
   "Capabilities": [
