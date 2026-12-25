@@ -197,6 +197,13 @@ fn message_to_json(msg: &BingleMessage) -> JsonValue {
     JsonValue::Object(map)
 }
 
+/// The first of `keys` that `val` has as a string.
+fn first_str(val: &JsonValue, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| val.get(*key).and_then(|v| v.as_str()))
+        .map(str::to_string)
+}
+
 /// Convert a serde_json Value back to a BingleMessage (uniffi record).
 fn json_to_message(val: &JsonValue) -> BingleMessage {
     BingleMessage {
@@ -221,10 +228,11 @@ fn json_to_message(val: &JsonValue) -> BingleMessage {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
         data: val.get("data").map(|v| v.to_string()),
-        cipher_suite: val
-            .get("cipherSuite")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
+        // The engine sets the session fields in snake case on a received message (issues #292
+        // and #773); a response from `message_to_json` carries `cipherSuite`.
+        cipher_suite: first_str(val, &["cipherSuite", "cipher_suite"]),
+        protocol_version: first_str(val, &["protocol_version"]),
+        key_exchange_group: first_str(val, &["key_exchange_group"]),
         id: None,
         delivery_route: None,
         delivered_time: None,
@@ -245,6 +253,8 @@ pub fn mailbox_message_to_bingle(m: &bingle_local::api::Message) -> BingleMessag
         text: Some(m.text.clone()),
         data: None,
         cipher_suite: m.cipher_suite.clone(),
+        protocol_version: m.protocol_version.clone(),
+        key_exchange_group: m.key_exchange_group.clone(),
         id: Some(m.id.clone()),
         delivery_route: Some(DeliveryRoute::StoreAndForward),
         delivered_time: m.delivered_time,
@@ -1014,6 +1024,8 @@ pub fn local_message_to_jsi(m: bingle_local::api::Message) -> Message {
         timestamp: m.timestamp,
         text: m.text,
         cipher_suite: m.cipher_suite,
+        protocol_version: m.protocol_version,
+        key_exchange_group: m.key_exchange_group,
         progress: m.progress,
         failure_reason,
         failure_kind: m.failure_kind.map(send_failure_kind_to_ffi),
@@ -3268,6 +3280,8 @@ mod tests {
             timestamp,
             text: "hi".to_string(),
             cipher_suite: None,
+            protocol_version: None,
+            key_exchange_group: None,
             progress: Some(0.0),
             failure_reason: None,
             failure_kind: None,

@@ -9,6 +9,8 @@ pub fn test_only_from_relay_cases() {
         app: None,
         r#type: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None
     })));

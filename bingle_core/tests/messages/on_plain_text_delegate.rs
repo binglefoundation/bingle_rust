@@ -46,6 +46,8 @@ pub fn on_plain_text_calls_handler_implementation() {
         app: None,
         r#type: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None,
     };

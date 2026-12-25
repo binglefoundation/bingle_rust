@@ -283,6 +283,15 @@ pub fn keypair_status_from_facts(
 
 /// A keypair as the state file stores it. The phrase is absent once the key store holds it
 /// (issue #385); a file written before then, or by [`FileKeyStore`], carries it.
+/// What the receiving engine recorded about the live session a message arrived on (issues #292
+/// and #773).
+#[derive(Debug, Clone, Default)]
+struct SessionFields {
+    cipher_suite: Option<String>,
+    protocol_version: Option<String>,
+    key_exchange_group: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedKeypair {
     id: String,
@@ -763,7 +772,10 @@ impl BingleApiLocalImpl {
             recipient_handles,
             timestamp,
             text,
-            cipher_suite,
+            SessionFields {
+                cipher_suite,
+                ..SessionFields::default()
+            },
             None,
             None,
         )?
@@ -793,7 +805,11 @@ impl BingleApiLocalImpl {
             recipient_handles,
             timestamp,
             text,
-            field("cipher_suite"),
+            SessionFields {
+                cipher_suite: field("cipher_suite"),
+                protocol_version: field("protocol_version"),
+                key_exchange_group: field("key_exchange_group"),
+            },
             message.get("sent_time").and_then(|v| v.as_i64()),
             field("signature"),
         )
@@ -809,7 +825,7 @@ impl BingleApiLocalImpl {
         recipient_handles: Vec<String>,
         timestamp: i64,
         text: String,
-        cipher_suite: Option<String>,
+        session: SessionFields,
         sent_time: Option<i64>,
         signature: Option<String>,
     ) -> Result<Option<String>, BingleError> {
@@ -845,7 +861,9 @@ impl BingleApiLocalImpl {
             recipient_handles,
             timestamp,
             text,
-            cipher_suite,
+            cipher_suite: session.cipher_suite,
+            protocol_version: session.protocol_version,
+            key_exchange_group: session.key_exchange_group,
             progress: Some(1.0),
             failure_reason: None,
             failure_kind: None,
@@ -1742,6 +1760,8 @@ impl BingleLocalApi for BingleApiLocalImpl {
             timestamp,
             text,
             cipher_suite: None,
+            protocol_version: None,
+            key_exchange_group: None,
             progress: Some(0.0),
             failure_reason: None,
             failure_kind: None,

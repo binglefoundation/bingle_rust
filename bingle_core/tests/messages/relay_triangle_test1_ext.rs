@@ -194,6 +194,12 @@ pub fn test_relay_ping_handler_honors_exclusions() {
             _id: &str,
         ) {
         }
+        fn get_negotiated_protocol(
+            &self,
+            _endpoint: &NetworkEndpoint,
+        ) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
+            None
+        }
         fn get_cipher_suite(&self, _endpoint: &NetworkEndpoint) -> Option<String> {
             None
         }

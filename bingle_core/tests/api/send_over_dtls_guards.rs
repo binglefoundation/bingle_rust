@@ -179,6 +179,12 @@ impl Dtls for MockDtls {
             .unwrap()
             .push((endpoint.clone(), id.to_string()));
     }
+    fn get_negotiated_protocol(
+        &self,
+        _endpoint: &NetworkEndpoint,
+    ) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
+        None
+    }
     fn get_cipher_suite(
         &self,
         _endpoint: &bingle_core::api::bingle_api::NetworkEndpoint,

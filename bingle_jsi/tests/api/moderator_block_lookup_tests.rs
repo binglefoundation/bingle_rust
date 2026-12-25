@@ -224,6 +224,8 @@ fn message() -> BingleMessage {
         text: Some("hello".to_string()),
         data: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         id: None,
         delivery_route: None,
         delivered_time: None,

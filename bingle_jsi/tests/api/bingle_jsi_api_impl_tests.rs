@@ -1227,6 +1227,8 @@ fn bridge_appends_the_store_and_forward_failure_to_the_reason() {
         timestamp: 1,
         text: "hi".to_string(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(0.0),
         failure_reason: Some("Recipient unreachable — will keep retrying".to_string()),
         failure_kind: None,
@@ -1273,6 +1275,8 @@ fn bridge_carries_store_and_forward_fields_to_jsi() {
         timestamp: 1_700_000_050_000,
         text: "hi from the mailbox".to_string(),
         cipher_suite: None,
+        protocol_version: Some("DTLSv1.3".to_string()),
+        key_exchange_group: Some("X25519MLKEM768".to_string()),
         progress: Some(1.0),
         failure_reason: None,
         failure_kind: None,
@@ -1290,6 +1294,9 @@ fn bridge_carries_store_and_forward_fields_to_jsi() {
     assert_eq!(jsi.sent_time, Some(1_700_000_000_123));
     assert_eq!(jsi.delivered_time, Some(1_700_000_050_000));
     assert_eq!(jsi.signature, Some("AwMDAw==".to_string()));
+    // So do the session's DTLS version and key exchange group (issue #773).
+    assert_eq!(jsi.protocol_version.as_deref(), Some("DTLSv1.3"));
+    assert_eq!(jsi.key_exchange_group.as_deref(), Some("X25519MLKEM768"));
     // The pre-existing fields are unaffected.
     assert_eq!(jsi.sender_handle, "alice");
     assert_eq!(jsi.recipient_handles, vec!["bob".to_string()]);

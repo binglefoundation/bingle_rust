@@ -28,8 +28,19 @@ pub struct PlainTextMessage {
     pub app: Option<Option<String>>, // allow explicit null via Some(None)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<Option<String>>, // allow explicit null via Some(None)
+    /// The cipher suite of the DTLS (Datagram Transport Layer Security) session the message
+    /// arrived on (issue #292). Set by the receiving engine from the session; never taken from the
+    /// sender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cipher_suite: Option<String>,
+    /// The DTLS version of that session, "DTLSv1.2" or "DTLSv1.3" (issue #773). Set by the
+    /// receiving engine like `cipher_suite`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    /// The key exchange group of that session, such as "X25519MLKEM768" (post-quantum) or
+    /// "X25519" (issue #773). Set by the receiving engine like `cipher_suite`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_exchange_group: Option<String>,
     /// Sender-stamped send time (epoch milliseconds), covered by `signature` (issue #94). Absent
     /// from clients that predate signing.
     #[serde(default, skip_serializing_if = "Option::is_none")]

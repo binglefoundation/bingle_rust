@@ -81,6 +81,8 @@ pub fn all_message_samples() -> Vec<(&'static str, Message)> {
                 app: None,
                 r#type: None,
                 cipher_suite: None,
+                protocol_version: None,
+                key_exchange_group: None,
                 sent_time: None,
                 signature: None,
             }),

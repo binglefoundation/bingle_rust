@@ -781,6 +781,44 @@ final class BingleJsiBridgeTests: XCTestCase {
         XCTAssertNil(second?["cipher_suite"] as? String)
     }
 
+    // The session's DTLS version and key exchange group reach JS from getMessages (issue #773).
+    func testGetMessages_includesProtocolVersionAndKeyExchangeGroup() {
+        mockApi.messagesResult = [
+            Message(
+                id: "msg-1",
+                senderHandle: "alice",
+                recipientHandles: ["bob"],
+                timestamp: 1700000000,
+                text: "hi",
+                cipherSuite: "TLS_AES_256_GCM_SHA384",
+                protocolVersion: "DTLSv1.3",
+                keyExchangeGroup: "X25519MLKEM768",
+                progress: 1.0,
+                failureReason: nil,
+                failureKind: nil,
+                sentTime: nil,
+                deliveredTime: nil,
+                signature: nil,
+                deliveryRoute: nil
+            ),
+        ]
+        let expectation = self.expectation(description: "resolve called")
+        var resolvedArray: [[String: Any]]?
+
+        bridge.getMessages(
+            { value in
+                resolvedArray = value as? [[String: Any]]
+                expectation.fulfill()
+            },
+            rejecter: { _, _, _ in XCTFail("unexpected rejection") }
+        )
+
+        waitForExpectations(timeout: 2.0)
+        let first = resolvedArray?[0]
+        XCTAssertEqual(first?["protocol_version"] as? String, "DTLSv1.3")
+        XCTAssertEqual(first?["key_exchange_group"] as? String, "X25519MLKEM768")
+    }
+
     // MARK: - Message id (issue #209)
 
     func testUpdateMessageStatusById_reachesTheApi() {

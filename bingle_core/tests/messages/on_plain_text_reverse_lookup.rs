@@ -63,6 +63,8 @@ fn on_plain_text_uses_reverse_lookup_success() {
         app: None,
         r#type: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None,
     };
@@ -104,6 +106,8 @@ fn on_plain_text_reverse_lookup_not_found_logs_and_skips_callback() {
         app: None,
         r#type: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None,
     };

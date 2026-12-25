@@ -155,6 +155,15 @@ describeOrSkip(`bingle_jsi messaging (${backend})`, () => {
     );
     // The echo arrives on the session this device dialled, which must record its suite (#292).
     assert.ok(echo.cipher_suite, 'the received echo should report its DTLS cipher suite');
+    // And its DTLS version and key exchange group (issue #773): ML-KEM whenever it is DTLS 1.3.
+    assert.ok(
+      ['DTLSv1.2', 'DTLSv1.3'].includes(echo.protocol_version),
+      `the received echo should report its DTLS version, got ${echo.protocol_version}`,
+    );
+    assert.ok(echo.key_exchange_group, 'the received echo should report its key exchange group');
+    if (echo.protocol_version === 'DTLSv1.3') {
+      assert.strictEqual(echo.key_exchange_group, 'X25519MLKEM768');
+    }
     // The echo peer signs its live reply (issue #94): the device keeps the sender's sent time and
     // signature, and the signature verifies over the canonical fields with the echo peer's key.
     assert.strictEqual(typeof echo.sent_time, 'number', 'the echo should carry its sent_time');

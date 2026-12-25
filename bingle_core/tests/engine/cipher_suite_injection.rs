@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use bingle_core::api::bingle_api::{BingleApiBoth, NetworkEndpoint, StartOptions};
+use bingle_core::dtls::dtls13::NegotiatedProtocol;
 use bingle_core::dtls::network_mux_udp::UdpNetworkMux;
 use bingle_core::dtls::{Dtls, HandleMessage, HandlePeerCertificate};
 use bingle_core::engine::Engine;
@@ -144,6 +145,12 @@ impl Dtls for CipherFakeDtls {
     }
     fn expect_peer_id(&self, _endpoint: &bingle_core::api::bingle_api::NetworkEndpoint, _id: &str) {
     }
+    fn get_negotiated_protocol(
+        &self,
+        _endpoint: &NetworkEndpoint,
+    ) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
+        None
+    }
     fn get_cipher_suite(&self, _endpoint: &NetworkEndpoint) -> Option<String> {
         self.cipher_suite.clone()
     }
@@ -154,6 +161,7 @@ impl Dtls for CipherFakeDtls {
 /// Its `get_cipher_suite` returns the configured value so the engine injects it.
 struct FakeServer {
     cipher_suite: Option<String>,
+    protocol: Option<NegotiatedProtocol>,
 }
 
 impl Dtls for FakeServer {
@@ -270,6 +278,9 @@ impl Dtls for FakeServer {
     }
     fn expect_peer_id(&self, _endpoint: &bingle_core::api::bingle_api::NetworkEndpoint, _id: &str) {
     }
+    fn get_negotiated_protocol(&self, _endpoint: &NetworkEndpoint) -> Option<NegotiatedProtocol> {
+        self.protocol.clone()
+    }
     fn get_cipher_suite(&self, _endpoint: &NetworkEndpoint) -> Option<String> {
         self.cipher_suite.clone()
     }
@@ -355,8 +366,21 @@ fn send_unknown_message(
     server_cipher_suite: Option<String>,
     msg_json: serde_json::Value,
 ) {
+    send_with_session(handler, router, server_cipher_suite, None, msg_json);
+}
+
+/// Send a JSON message through the engine handler over a session that negotiated
+/// `server_cipher_suite` and `protocol`.
+fn send_with_session(
+    handler: &HandleMessage,
+    router: Arc<Router>,
+    server_cipher_suite: Option<String>,
+    protocol: Option<NegotiatedProtocol>,
+    msg_json: serde_json::Value,
+) {
     let server = FakeServer {
         cipher_suite: server_cipher_suite,
+        protocol,
     };
     let from_ep = NetworkEndpoint::new_direct("127.0.0.1:9999".parse::<SocketAddr>().unwrap());
     let msg_bytes = serde_json::to_vec(&msg_json).expect("serialize test message");
@@ -452,4 +476,96 @@ pub fn different_cipher_suites_injected_correctly() {
         msgs_b[0].get("cipher_suite").and_then(|v| v.as_str()),
         Some(cipher_b)
     );
+}
+
+fn dtls13() -> NegotiatedProtocol {
+    NegotiatedProtocol {
+        version: "DTLSv1.3".to_string(),
+        group: "X25519MLKEM768".to_string(),
+    }
+}
+
+/// The engine sets the session's protocol version and key exchange group on a received message
+/// (issue #773).
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn protocol_version_and_group_set_from_the_session() {
+    let cipher = "TLS_AES_256_GCM_SHA384";
+    let (handler, captured, router) = build_engine_and_get_handler(Some(cipher.to_string()));
+
+    let msg_json = serde_json::json!({ "app": "test_app", "type": "test_type" });
+    send_with_session(
+        &handler,
+        router,
+        Some(cipher.to_string()),
+        Some(dtls13()),
+        msg_json,
+    );
+
+    let msgs = captured.lock().expect("captured lock");
+    assert_eq!(msgs.len(), 1, "Expected exactly one captured message");
+    assert_eq!(msgs[0]["protocol_version"], "DTLSv1.3");
+    assert_eq!(msgs[0]["key_exchange_group"], "X25519MLKEM768");
+    assert_eq!(msgs[0]["cipher_suite"], cipher);
+}
+
+/// A sender can't set the session fields: what it puts in them is replaced by what the session
+/// negotiated (issue #773).
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn a_sender_cannot_set_the_session_fields() {
+    let cipher = "TLS_AES_256_GCM_SHA384";
+    let (handler, captured, router) = build_engine_and_get_handler(Some(cipher.to_string()));
+
+    let msg_json = serde_json::json!({
+        "app": "test_app",
+        "type": "test_type",
+        "cipher_suite": "SENDER_SUITE",
+        "protocol_version": "DTLSv1.3",
+        "key_exchange_group": "X25519MLKEM768",
+    });
+    let dtls12 = NegotiatedProtocol {
+        version: "DTLSv1.2".to_string(),
+        group: "X25519".to_string(),
+    };
+    send_with_session(
+        &handler,
+        router,
+        Some(cipher.to_string()),
+        Some(dtls12),
+        msg_json,
+    );
+
+    let msgs = captured.lock().expect("captured lock");
+    assert_eq!(msgs.len(), 1, "Expected exactly one captured message");
+    assert_eq!(msgs[0]["cipher_suite"], cipher);
+    assert_eq!(msgs[0]["protocol_version"], "DTLSv1.2");
+    assert_eq!(msgs[0]["key_exchange_group"], "X25519");
+}
+
+/// When the session has nothing to report, the session fields a sender put in a message are
+/// removed rather than passed on (issues #292 and #773).
+#[test]
+#[cfg(not(target_os = "ios"))]
+pub fn sender_session_fields_removed_when_the_session_reports_none() {
+    let (handler, captured, router) = build_engine_and_get_handler(None);
+
+    let msg_json = serde_json::json!({
+        "app": "test_app",
+        "type": "test_type",
+        "cipher_suite": "SENDER_SUITE",
+        "protocol_version": "DTLSv1.3",
+        "key_exchange_group": "X25519MLKEM768",
+    });
+    send_with_session(&handler, router, None, None, msg_json);
+
+    let msgs = captured.lock().expect("captured lock");
+    assert_eq!(msgs.len(), 1, "Expected exactly one captured message");
+    for field in ["cipher_suite", "protocol_version", "key_exchange_group"] {
+        assert!(
+            msgs[0].get(field).is_none(),
+            "{field} from the sender was passed on: {:?}",
+            msgs[0]
+        );
+    }
 }

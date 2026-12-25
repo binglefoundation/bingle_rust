@@ -2009,14 +2009,24 @@ impl Engine {
         }
     }
 
-    /// Inject cipher_suite into raw JSON bytes, parse the message schema, and route to the router.
+    /// Fields the receiving engine sets on each message from the DTLS session it arrived on: the
+    /// cipher suite (issue #292), protocol version and key exchange group (issue #773).
+    const SESSION_FIELDS: [&'static str; 3] =
+        ["cipher_suite", "protocol_version", "key_exchange_group"];
+
+    /// Set the session fields in raw JSON bytes, parse the message schema, and route to the router.
     ///
     /// This is the inner routing step that runs after the engine has validated the sender.
     /// Extracted to a standalone function so that it can be unit-tested independently of the full
     /// DTLS handler closure.
+    ///
+    /// The session fields come only from the session: any the sender put in the message are
+    /// removed first, so a sender can't claim a suite or version its session didn't negotiate.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn route_incoming(
         data: &[u8],
         cipher_suite_opt: Option<&str>,
+        protocol_opt: Option<&crate::dtls::dtls13::NegotiatedProtocol>,
         router: &Arc<crate::messages::router::Router>,
         issuer: &str,
         from: &NetworkEndpoint,
@@ -2025,21 +2035,27 @@ impl Engine {
     ) {
         match std::str::from_utf8(data) {
             Ok(s) => {
-                // Inject cipher_suite into the raw JSON before parsing/routing
-                let s_with_cipher = if let Some(cs) = cipher_suite_opt {
-                    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s) {
-                        if let Some(obj) = v.as_object_mut() {
-                            obj.insert(
-                                "cipher_suite".to_string(),
-                                serde_json::Value::String(cs.to_string()),
-                            );
+                let s_with_cipher = match serde_json::from_str::<serde_json::Value>(s) {
+                    Ok(serde_json::Value::Object(mut obj)) => {
+                        for field in Self::SESSION_FIELDS {
+                            obj.remove(field);
                         }
-                        serde_json::to_string(&v).unwrap_or_else(|_| s.to_string())
-                    } else {
-                        s.to_string()
+                        let derived = [
+                            ("cipher_suite", cipher_suite_opt),
+                            ("protocol_version", protocol_opt.map(|p| p.version.as_str())),
+                            ("key_exchange_group", protocol_opt.map(|p| p.group.as_str())),
+                        ];
+                        for (field, value) in derived {
+                            if let Some(value) = value {
+                                obj.insert(
+                                    field.to_string(),
+                                    serde_json::Value::String(value.to_string()),
+                                );
+                            }
+                        }
+                        serde_json::to_string(&obj).unwrap_or_else(|_| s.to_string())
                     }
-                } else {
-                    s.to_string()
+                    _ => s.to_string(),
                 };
                 match from_json_str(&s_with_cipher) {
                     Ok(msg) => {
@@ -2253,14 +2269,16 @@ impl Engine {
                             // No response tag is normal assuming we are an outbound message
                         }
 
-                    // Get cipher suite from the DTLS session for this endpoint
+                    // What the DTLS session with this endpoint negotiated
                     let cipher_suite_opt: Option<String> = server.get_cipher_suite(from);
+                    let protocol_opt = server.get_negotiated_protocol(from);
 
                     // Route through the message framework for internal handlers (triangle tests etc.)
                     // Use a custom handler when injected (e.g. for tests), otherwise DefaultPrintingHandler.
                     Engine::route_incoming(
                         data,
                         cipher_suite_opt.as_deref(),
+                        protocol_opt.as_ref(),
                         &router_arc,
                         issuer,
                         from,

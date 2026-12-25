@@ -43,6 +43,16 @@ pub struct Peers {
 /// A server that accepts DTLS 1.3 when `accept` is on, and a client that originates it when
 /// `originate` is on, on loopback.
 pub fn peers(originate: bool, accept: bool) -> Peers {
+    peers_seeing_hello(originate, accept, |_server, _from| {})
+}
+
+/// As [`peers`], also calling `on_hello` on the server's receive path with the `Dtls` its message
+/// handler is given and the sender's endpoint, when "hello" arrives.
+pub fn peers_seeing_hello(
+    originate: bool,
+    accept: bool,
+    on_hello: impl Fn(&dyn Dtls, &NetworkEndpoint) + Send + Sync + 'static,
+) -> Peers {
     let certs = pki::generate_ed25519_test_certs();
     let server_mux = Arc::new(UdpNetworkMux::bind(("127.0.0.1", 0)).expect("bind server mux"));
     let server_addr = server_mux.local_addr().expect("server addr");
@@ -55,8 +65,9 @@ pub fn peers(originate: bool, accept: bool) -> Peers {
         .with_server_signing_private_key(certs.server_key.clone())
         .with_ca_cert(certs.ca_crt.clone())
         .with_handle_peer_certificate(mock_peer_cert_handler)
-        .with_handle_message(Arc::new(move |_server, _from, _issuer, data| {
+        .with_handle_message(Arc::new(move |server, from, _issuer, data| {
             if data == b"hello" {
+                on_hello(server, from);
                 seen.store(true, Ordering::SeqCst);
             }
         }));

@@ -31,6 +31,14 @@ export interface BingleMessage {
   /** The cipher suite negotiated for the DTLS session on which this message was received.
    * Derived by the receiving client from the connection; not transmitted on the wire. */
   cipher_suite: string | null;
+  /** The DTLS version of that session, `DTLSv1.2` or `DTLSv1.3` (issue #773). Derived like
+   * `cipher_suite`; absent or null for a message read from the Mailbox and for messages sent or
+   * returned by a request. */
+  protocol_version?: string | null;
+  /** The key exchange group of that session (issue #773): `X25519MLKEM768` when it was
+   * post-quantum, or a classical group such as `X25519`. Absent or null when `protocol_version`
+   * is. The session runs end to end between the two accounts, through any relay. */
+  key_exchange_group?: string | null;
   /** The id this message is stored under in local history (issue #307). Set on a message the
    * store-and-forward Mailbox poller read; absent or null for a live delivery and for messages
    * sent or returned by a request. */
@@ -177,6 +185,14 @@ export interface Message {
    * Mailbox, the suite of its sealed envelope. Derived by the receiving client; not transmitted on
    * the wire. */
   cipher_suite: string | null;
+  /** The DTLS version of the live session the message arrived on, `DTLSv1.2` or `DTLSv1.3`
+   * (issue #773). Null for a message read from a Mailbox, one this client sent, and one stored
+   * before this field existed. */
+  protocol_version?: string | null;
+  /** The key exchange group of that session (issue #773): `X25519MLKEM768` when it was
+   * post-quantum, or a classical group such as `X25519`. Null when `protocol_version` is. The
+   * session runs end to end between the two accounts, through any relay. */
+  key_exchange_group?: string | null;
   /** Delivery progress (0.0 to 1.0) */
   progress: number;
   /** Human-readable reason for the last failure, if any. */

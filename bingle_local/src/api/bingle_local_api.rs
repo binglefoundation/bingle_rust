@@ -93,6 +93,17 @@ pub struct Message {
     /// transmitted on the wire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cipher_suite: Option<String>,
+    /// The DTLS (Datagram Transport Layer Security) version of the live session the message
+    /// arrived on, "DTLSv1.2" or "DTLSv1.3" (issue #773). Derived by the receiving client, like
+    /// [`cipher_suite`](Message::cipher_suite); `None` for a message read from a Mailbox, one this
+    /// client sent, and one stored before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    /// The key exchange group of that session (issue #773): "X25519MLKEM768" when it was
+    /// post-quantum, or a classical group such as "X25519". `None` when
+    /// [`protocol_version`](Message::protocol_version) is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_exchange_group: Option<String>,
     /// Delivery progress from 0.0 to 1.0, where 1.0 means completed, sent, or permanently failed.
     #[serde(default)]
     pub progress: Option<f32>,
@@ -265,6 +276,8 @@ impl Message {
             text: opened.text.clone(),
             // The Mailbox counterpart of the DTLS suite the engine injects into a live message.
             cipher_suite: suite_name(opened.suite_id).map(str::to_string),
+            protocol_version: None,
+            key_exchange_group: None,
             progress: Some(1.0),
             failure_reason: None,
             failure_kind: None,
