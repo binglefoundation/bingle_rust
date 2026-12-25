@@ -12,6 +12,7 @@ fn account(address: &str, local_state: &[(&str, &str)]) -> ScannedAccount {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        auth_addr: None,
     }
 }
 

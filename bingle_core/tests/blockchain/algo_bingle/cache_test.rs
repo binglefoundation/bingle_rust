@@ -10,6 +10,7 @@ fn cached_account(address: &str) -> (String, ScannedAccount) {
         ScannedAccount {
             address: address.to_string(),
             local_state: Vec::new(),
+            auth_addr: None,
         },
     )
 }
