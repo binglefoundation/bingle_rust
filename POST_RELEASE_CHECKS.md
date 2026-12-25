@@ -33,6 +33,18 @@ Every check for 0.4.6 and earlier has run. #687's minified release build check m
   2. With each second account, send three messages each way while both are online.
 - **Passes when:** the leak scans pass, and every message arrives promptly with none shown as failed, on the same relay and across relays.
 
+### #778 The iPhone app's socket works on IPv6-only and NAT64 networks
+
+- **Merged in:** the PR for #778, first released in 0.4.7 if it merges before that release.
+- **Why:** on Apple platforms the app's UDP socket now claims the IPv4 side of its port (a placeholder on `0.0.0.0`) while it binds dual-stack, and falls back to a plain dual-stack bind when the device has no IPv4 to claim. Linux doesn't run this code, so neither CI's unit tests nor the natlab matrix (`bingle_cli` on the Pi) exercise it.
+- **Needs:** the app (bingle_ux_rn) on that release on an iPhone with an account, joined to the natlab lab Wi-Fi; a second account in `bingle_cli chat` on the home network; the phone's mobile data, for a carrier network (often NAT64).
+- **Steps:** on the Pi, pick each preset in turn, and for each one restart the app (so it binds a new socket), wait for it to come online, then send three messages each way with the second account:
+  1. `sudo natlab preset dual`
+  2. `sudo natlab preset nat64`
+  3. `sudo natlab preset v6only`
+  4. Leave the lab Wi-Fi and repeat on mobile data.
+- **Passes when:** the app comes online on every network, and every message arrives promptly with none shown as failed.
+
 ### #735 Android native libraries load with 16 KB memory pages
 
 - **Merged in:** #769, first released in 0.4.7.

@@ -67,19 +67,63 @@ pub enum SocketMode {
 /// Open a UDP socket on the unspecified address of `mode`'s family at `port` (0 for any).
 /// `IPV6_V6ONLY` is always set explicitly: BSD and iOS default it on, Linux and Android off.
 fn open_udp(mode: SocketMode, port: u16) -> std::io::Result<UdpSocket> {
-    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
     match mode {
         SocketMode::V4 => UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)),
-        SocketMode::DualStack | SocketMode::V6Only => {
-            let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-            socket.set_only_v6(mode == SocketMode::V6Only)?;
-            socket.bind(&SockAddr::from(SocketAddr::new(
-                IpAddr::V6(Ipv6Addr::UNSPECIFIED),
-                port,
-            )))?;
-            Ok(socket.into())
+        SocketMode::V6Only => bind_ipv6(port, true),
+        SocketMode::DualStack => bind_dual_stack(port),
+    }
+}
+
+fn bind_ipv6(port: u16, only_v6: bool) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(only_v6)?;
+    socket.bind(&SockAddr::from(SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        port,
+    )))?;
+    Ok(socket.into())
+}
+
+/// Bind a dual-stack socket on `port` (0 for any free port).
+///
+/// On Apple platforms a dual-stack `[::]:P` can be bound while an IPv4-only socket holds
+/// `0.0.0.0:P`, and the IPv4 socket then gets the port's IPv4 traffic: an IPv4 peer would reach
+/// whichever program holds it instead of this node (issue #778). So the IPv4 side of the port is
+/// claimed first, with a placeholder bound to `0.0.0.0:port`, and the dual-stack socket takes the
+/// same port while the placeholder holds it. Once the placeholder closes, the dual-stack socket
+/// gets the IPv4 traffic, and no later `0.0.0.0:P` bind is allowed. A port someone else holds over
+/// IPv4 fails the bind, as it does on Linux, whose kernel refuses the overlap itself.
+#[cfg(target_vendor = "apple")]
+fn bind_dual_stack(port: u16) -> std::io::Result<UdpSocket> {
+    // A few tries, for when the IPv4 allocator picks a port an IPv6 socket already holds.
+    const ATTEMPTS: usize = 8;
+    let mut last_error = None;
+    for _ in 0..ATTEMPTS {
+        let placeholder =
+            match UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)) {
+                Ok(placeholder) => placeholder,
+                // No IPv4 to claim (an IPv6-only host): nothing can take the IPv4 side either.
+                Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                    return bind_ipv6(port, false);
+                }
+                Err(e) => return Err(e),
+            };
+        let chosen = placeholder.local_addr()?.port();
+        match bind_ipv6(chosen, false) {
+            Ok(socket) => return Ok(socket),
+            Err(e) if port == 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
+                last_error = Some(e)
+            }
+            Err(e) => return Err(e),
         }
     }
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("no free dual-stack port")))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn bind_dual_stack(port: u16) -> std::io::Result<UdpSocket> {
+    bind_ipv6(port, false)
 }
 
 /// The mode of an already-bound socket, read back from the OS.

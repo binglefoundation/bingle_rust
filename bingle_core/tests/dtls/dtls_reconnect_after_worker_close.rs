@@ -63,9 +63,12 @@ pub fn dtls_reconnect_after_worker_channel_close() {
 
     thread::sleep(Duration::from_millis(300));
 
-    // --- client 1: first connection --- bind to an OS-assigned port and reuse that exact address
-    // for the reconnect (client 2 below), avoiding the allocate-then-bind race.
-    let mux_cli1 = Arc::new(UdpNetworkMux::bind(("127.0.0.1", 0)).expect("bind client mux 1"));
+    // --- client 1: first connection --- on a port below the ephemeral range, which client 2 below
+    // binds again after client 1 stops. An OS-assigned port could be handed to another test's
+    // `bind(...:0)` while it is free between the two (issue #778).
+    let client_port = test_util::find_unused_loopback_port();
+    let mux_cli1 =
+        Arc::new(UdpNetworkMux::bind(("127.0.0.1", client_port)).expect("bind client mux 1"));
     let client_addr = mux_cli1.local_addr().expect("client addr");
     let client1 = DtlsOpenSsl::new("cli1".to_string())
         .with_client_cert(certs.client_crt.clone())
