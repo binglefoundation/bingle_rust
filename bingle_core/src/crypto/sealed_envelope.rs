@@ -49,6 +49,10 @@ pub const ENVELOPE_VERSION: u8 = 1;
 pub const SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305: u16 =
     SuiteId::HpkeX25519Sha256ChaCha20Poly1305.id();
 
+/// The suite [`SealedEnvelope::seal`] uses, and so the suite of every envelope this client posts
+/// to a Mailbox (issue #295).
+pub const SEAL_SUITE_ID: u16 = SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305;
+
 /// Length of an Algorand identity key (a 32-byte Ed25519 public key).
 const ID_LEN: usize = 32;
 /// Length of the per-message identifier used for the reader's replay dedup.
@@ -224,15 +228,12 @@ impl SealedEnvelope {
     ) -> Result<SealedEnvelope, EnvelopeSealError> {
         let recipient_x =
             ed25519_pub_to_x25519(recipient_ed25519_pub).map_err(EnvelopeSealError::KeyConvert)?;
-        let aad = associated_data(
-            ENVELOPE_VERSION,
-            SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305,
-        );
+        let aad = associated_data(ENVELOPE_VERSION, SEAL_SUITE_ID);
         let (enc, ciphertext) = hpke_seal::seal(&recipient_x, &aad, &inner.to_bytes())
             .map_err(EnvelopeSealError::Hpke)?;
         Ok(SealedEnvelope {
             version: ENVELOPE_VERSION,
-            suite_id: SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305,
+            suite_id: SEAL_SUITE_ID,
             enc,
             ciphertext,
         })

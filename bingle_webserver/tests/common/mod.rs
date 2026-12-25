@@ -9,6 +9,12 @@ use std::sync::{Arc, Mutex};
 pub struct MockBingleApi;
 
 impl BingleApi for MockBingleApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn debug_print_options(&self) {}
     fn list_all_relays(
         &self,
@@ -127,6 +133,12 @@ impl HandleMockBingleApi {
 }
 
 impl BingleApi for HandleMockBingleApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn debug_print_options(&self) {}
     fn list_all_relays(
         &self,
@@ -250,6 +262,12 @@ impl CapturingMockBingleApi {
 }
 
 impl BingleApi for CapturingMockBingleApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn debug_print_options(&self) {}
     fn list_all_relays(
         &self,
@@ -355,6 +373,12 @@ impl TrackingMockBingleApi {
 }
 
 impl BingleApi for TrackingMockBingleApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn debug_print_options(&self) {}
     fn list_all_relays(
         &self,

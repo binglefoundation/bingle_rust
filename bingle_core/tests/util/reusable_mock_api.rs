@@ -52,7 +52,7 @@ pub trait InnerBingleApi {
 
     fn handle_lookup(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
     ) -> Result<
         Option<bingle_core::api::bingle_api::UserId>,
         bingle_core::api::bingle_api::BingleError,
@@ -62,7 +62,7 @@ pub trait InnerBingleApi {
 
     fn handle_lookup_partial(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
     ) -> Result<
         Option<(
             bingle_core::api::bingle_api::UserId,
@@ -91,7 +91,7 @@ pub trait InnerBingleApi {
 
     fn send_message_to_handle(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
         _message: serde_json::Value,
         _progress: Option<Arc<bingle_core::api::bingle_api::ProgressCallback>>,
     ) -> Result<bool, bingle_core::api::bingle_api::BingleError> {
@@ -121,7 +121,7 @@ pub trait InnerBingleApi {
 
     fn send_message_to_handle_with_response(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
         _message: serde_json::Value,
         _progress: Option<Arc<bingle_core::api::bingle_api::ProgressCallback>>,
     ) -> Result<serde_json::Value, bingle_core::api::bingle_api::BingleError> {
@@ -232,6 +232,12 @@ impl MockApiBoth {
 }
 
 impl bingle_core::api::bingle_api::BingleApi for MockApiBoth {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn list_all_relays(
         &self,
         include_self: bool,

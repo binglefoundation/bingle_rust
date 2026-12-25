@@ -15,9 +15,10 @@ use crate::api::{
 };
 use algo_ops::error::AlgoErrorKind;
 use algo_ops::{AlgoChainConfig, AlgoOps};
-use bingle_core::api::bingle_api::{BingleError, SendFailureKind};
+use bingle_core::api::bingle_api::{BingleError, SendFailureKind, SessionSecurity};
 use bingle_core::blockchain::account_status::{StatusReadFailure, resolve_account_status};
 use bingle_core::blockchain::algo_bingle::AlgoBingle;
+use bingle_core::crypto::sealed_envelope::{SEAL_SUITE_ID, suite_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -283,6 +284,12 @@ pub fn keypair_status_from_facts(
 
 /// A keypair as the state file stores it. The phrase is absent once the key store holds it
 /// (issue #385); a file written before then, or by [`FileKeyStore`], carries it.
+/// The name of the suite every envelope this client posts to a Mailbox is sealed with (issue
+/// #295).
+fn envelope_suite() -> Option<String> {
+    suite_name(SEAL_SUITE_ID).map(str::to_string)
+}
+
 /// What the receiving engine recorded about the live session a message arrived on (issues #292
 /// and #773).
 #[derive(Debug, Clone, Default)]
@@ -952,6 +959,17 @@ impl BingleApiLocalImpl {
                     msg.failure_kind = failure_kind;
                 }
                 msg.delivery_route = delivery_route;
+                // What protected the sender's copy (issue #295): the envelope's suite for a
+                // Mailbox hand-off, chosen here; for a direct delivery the session's, which the
+                // sender records afterwards (`record_sent_session_shared`); nothing while pending
+                // or failed, so a value from an earlier attempt is cleared.
+                if msg.delivery_route != Some(DeliveryRoute::Direct) {
+                    msg.cipher_suite = (msg.delivery_route == Some(DeliveryRoute::StoreAndForward))
+                        .then(envelope_suite)
+                        .flatten();
+                    msg.protocol_version = None;
+                    msg.key_exchange_group = None;
+                }
                 if delivery_route.is_some() {
                     // Delivered: any earlier store-and-forward failure no longer applies (#349).
                     msg.store_and_forward_failure = None;
@@ -986,6 +1004,30 @@ impl BingleApiLocalImpl {
             // Nudge after the post (#447): a recipient woken by the alert then finds the message in
             // its Mailbox, rather than polling before it lands.
             self.nudge_recipients(&id, &recipients);
+        }
+        Ok(())
+    }
+
+    /// Record what the session that delivered sent message `id` negotiated (issue #295). Applies
+    /// only to a message completed as [`DeliveryRoute::Direct`]: one handed to a Mailbox keeps its
+    /// envelope's suite, and a pending or failed one keeps none.
+    pub fn record_sent_session_shared(
+        &self,
+        id: &str,
+        session: SessionSecurity,
+    ) -> Result<(), BingleError> {
+        let mut guard = self
+            .messages
+            .lock()
+            .map_err(|e| BingleError::Other(format!("mutex poisoned: {e}")))?;
+        let msg = guard
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| BingleError::Other(format!("Message with id {} not found", id)))?;
+        if msg.delivery_route == Some(DeliveryRoute::Direct) && msg.failure_reason.is_none() {
+            msg.cipher_suite = session.cipher_suite;
+            msg.protocol_version = session.protocol_version;
+            msg.key_exchange_group = session.key_exchange_group;
         }
         Ok(())
     }
@@ -1047,6 +1089,10 @@ impl BingleApiLocalImpl {
                 m.failure_kind = None;
                 m.delivery_route = Some(DeliveryRoute::StoreAndForward);
                 m.store_and_forward_failure = None;
+                // The envelope's suite protected it (issue #295), not a DTLS session.
+                m.cipher_suite = envelope_suite();
+                m.protocol_version = None;
+                m.key_exchange_group = None;
                 true
             }
             ForwardOutcome::Disabled => {
@@ -1792,6 +1838,14 @@ impl BingleLocalApi for BingleApiLocalImpl {
         failure_kind: Option<SendFailureKind>,
     ) -> Result<(), BingleError> {
         self.update_message_status_shared(id, progress, failure_reason, failure_kind)
+    }
+
+    fn record_sent_session(
+        &mut self,
+        id: &str,
+        session: SessionSecurity,
+    ) -> Result<(), BingleError> {
+        self.record_sent_session_shared(id, session)
     }
 
     fn get_pending_messages(&self) -> Result<Vec<Message>, BingleError> {

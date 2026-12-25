@@ -22,7 +22,7 @@ use crate::api::types::{
 };
 use algo_ops::error::AlgoErrorKind;
 use bingle_core::api::bingle_api::{
-    BingleApi, BingleApiBoth, BingleError, SendFailureKind, StartOptions,
+    BingleApi, BingleApiBoth, BingleError, SendFailureKind, SessionSecurity, StartOptions,
 };
 use bingle_core::api::bingle_api_impl::BingleApiImpl;
 use bingle_core::api::network_endpoint::NetworkEndpoint;
@@ -38,7 +38,7 @@ use bingle_local::api::bingle_local_api_impl::{
 };
 use bingle_local::api::notify::build_fresh_register_request;
 use bingle_local::api::pending_sender::{
-    LocalOutboundStore, MessageDelivery, PendingSender, PendingSenderOptions,
+    LocalOutboundStore, MessageDelivery, PendingSender, PendingSenderOptions, common_session,
 };
 use bingle_local::api::{
     DEFAULT_GLOBAL_BLOCK_REFRESH, FileKeyStore, GlobalBlocklist, KeyStore, MailboxConfig,
@@ -1680,10 +1680,17 @@ impl BingleJsiApiImpl {
         // Scheduler -> worker: the pending message to send. Worker -> scheduler: the outcome
         // (id, progress, failure_reason) to persist.
         let (req_tx, req_rx) = std::sync::mpsc::channel::<PendingMsg>();
-        // Worker -> scheduler result: (message id, progress, failure_reason, failure_kind). The typed
-        // kind (issue #99) is carried alongside the human reason so it is persisted on the message.
-        let (res_tx, res_rx) =
-            std::sync::mpsc::channel::<(String, f32, Option<String>, Option<SendFailureKind>)>();
+        // Worker -> scheduler result: (message id, progress, failure_reason, failure_kind, the
+        // session that delivered it). The typed kind (issue #99) is carried alongside the human
+        // reason so it is persisted on the message; the session (issue #295) only on a delivery.
+        type SendResult = (
+            String,
+            f32,
+            Option<String>,
+            Option<SendFailureKind>,
+            Option<SessionSecurity>,
+        );
+        let (res_tx, res_rx) = std::sync::mpsc::channel::<SendResult>();
 
         // Dedicated sender worker: owns every send_message_to_handle call. It blocks here (never on
         // the scheduler) if a send is slow; a panic is contained by catch_unwind so it can't die.
@@ -1711,6 +1718,7 @@ impl BingleJsiApiImpl {
 
                         let mut all_success = true;
                         let mut last_failure: Option<SendFailure> = None;
+                        let mut sessions: Vec<Option<SessionSecurity>> = Vec::new();
                         for handle in &msg.recipient_handles {
                             // The queued timestamp is the signed send time (issue #94), so a
                             // Mailbox fallback seals the same time.
@@ -1754,13 +1762,15 @@ impl BingleJsiApiImpl {
                                 if retryable {
                                     break;
                                 }
+                            } else {
+                                sessions.push(api.sent_session(handle));
                             }
                         }
 
                         // A transient failure keeps the message pending (progress 0.0) for retry;
                         // only a permanent failure is marked terminal (progress 1.0).
                         let result = if all_success {
-                            (id, 1.0_f32, None, None)
+                            (id, 1.0_f32, None, None, Some(common_session(&sessions)))
                         } else {
                             let failure = last_failure.unwrap_or_else(|| SendFailure {
                                 kind: SendFailureKind::Unknown,
@@ -1788,6 +1798,7 @@ impl BingleJsiApiImpl {
                                 progress,
                                 Some(failure.reason),
                                 Some(failure.kind),
+                                None,
                             )
                         };
                         if res_tx.send(result).is_err() {
@@ -1811,9 +1822,12 @@ impl BingleJsiApiImpl {
         while *started.lock().unwrap_or_else(|e| e.into_inner()) {
             // Reap a completed result (blocks up to 200ms — responsive, no busy-spin).
             match res_rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok((id, progress, reason, kind)) => {
+                Ok((id, progress, reason, kind, session)) => {
                     if let Ok(mut guard) = local_api.lock() {
                         let _ = guard.update_message_status(&id, progress, reason, kind);
+                        if let Some(session) = session {
+                            let _ = guard.record_sent_session(&id, session);
+                        }
                     }
                     // Save each outcome, so a kill after it (iOS ends a suspended app without
                     // notice) does not lose it (issue #352).

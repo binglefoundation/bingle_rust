@@ -78,6 +78,13 @@ impl MockBingleApi {
 }
 
 impl BingleApi for MockBingleApi {
+    /// Every send goes out over a DTLS 1.3 session (issue #295).
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        Some(dtls13_session())
+    }
     fn debug_print_options(&self) {}
     fn get_my_id(&self) -> Option<String> {
         Some("test-id".to_string())
@@ -291,6 +298,17 @@ fn test_message_queue_with_mock_progress() {
     assert!(reached_0_5, "Message never reached 50% progress");
     assert!(reached_1_0, "Message never reached 100% progress");
 
+    // The sender's copy records the session that delivered it (issue #295).
+    let sent = jsi
+        .get_messages()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.timestamp == timestamp)
+        .expect("stored");
+    assert_eq!(sent.cipher_suite.as_deref(), Some("TLS_AES_256_GCM_SHA384"));
+    assert_eq!(sent.protocol_version.as_deref(), Some("DTLSv1.3"));
+    assert_eq!(sent.key_exchange_group.as_deref(), Some("X25519MLKEM768"));
+
     // The legacy loop sends the queued timestamp as the signed send time (issue #94).
     let payloads = mock_api.payloads.lock().unwrap().clone();
     assert!(!payloads.is_empty(), "the message was sent");
@@ -414,6 +432,15 @@ fn queued_message_gains_failure_reason_then_clears_on_success() {
 
 // ── Shared pending-message sender (issue #283): `send_pending_messages` on ─────────────────────
 
+/// The session the mock reports every send went out on.
+fn dtls13_session() -> bingle_core::api::bingle_api::SessionSecurity {
+    bingle_core::api::bingle_api::SessionSecurity {
+        cipher_suite: Some("TLS_AES_256_GCM_SHA384".to_string()),
+        protocol_version: Some("DTLSv1.3".to_string()),
+        key_exchange_group: Some("X25519MLKEM768".to_string()),
+    }
+}
+
 pub(crate) fn mock_api(progress_steps: Vec<u8>, fail_first: usize) -> Arc<MockBingleApi> {
     Arc::new(MockBingleApi {
         progress_steps,
@@ -482,6 +509,15 @@ fn shared_sender_delivers_a_pending_message_with_progress() {
         wait_for(&local, timestamp, Duration::from_secs(5), |m| m.progress
             == Some(1.0)),
         "the shared sender should deliver the pending message"
+    );
+    // The sender's copy records the session that delivered it (issue #295).
+    assert!(
+        wait_for(&local, timestamp, Duration::from_secs(5), |m| {
+            m.protocol_version.as_deref() == Some("DTLSv1.3")
+                && m.key_exchange_group.as_deref() == Some("X25519MLKEM768")
+                && m.cipher_suite.as_deref() == Some("TLS_AES_256_GCM_SHA384")
+        }),
+        "the shared sender should record the session on the delivered message"
     );
     jsi.stop().unwrap();
 }

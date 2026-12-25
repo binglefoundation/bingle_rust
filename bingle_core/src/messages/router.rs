@@ -163,6 +163,13 @@ impl BingleApi for LockingApiWrapper {
             .ok_or_else(|| BingleError::Other("API dropped".to_string()))
             .and_then(|a| a.send_message_to_handle(handle, message, progress))
     }
+    fn sent_session_security(
+        &self,
+        user_id: &crate::api::bingle_api::UserId,
+    ) -> Option<crate::api::bingle_api::SessionSecurity> {
+        self.api("sent_session_security")?
+            .sent_session_security(user_id)
+    }
     fn send_message_to_network(
         &self,
         nsk: &NetworkEndpoint,

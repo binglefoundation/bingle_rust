@@ -201,6 +201,10 @@ pub struct BingleApiImpl {
     handle_cache: Mutex<HandleCacheBi>,
     accounts_cache: Arc<Mutex<AccountsCache>>,
     span: Mutex<tracing::Span>,
+    /// What the DTLS session negotiated for the last send to each peer id that went out over it
+    /// (issue #295), recorded as the send completed.
+    sent_sessions:
+        Mutex<std::collections::HashMap<UserId, crate::api::bingle_api::SessionSecurity>>,
 }
 
 impl BingleApiImpl {
@@ -254,6 +258,7 @@ impl BingleApiImpl {
                 handle_cache: Mutex::new(HandleCacheBi::new()),
                 accounts_cache: Arc::new(Mutex::new(AccountsCache::default())),
                 span: Mutex::new(tracing::Span::none()),
+                sent_sessions: Mutex::new(std::collections::HashMap::new()),
             }
         })
     }
@@ -304,6 +309,7 @@ impl BingleApiImpl {
                 handle_cache: Mutex::new(HandleCacheBi::new()),
                 accounts_cache: Arc::new(Mutex::new(AccountsCache::default())),
                 span: Mutex::new(tracing::Span::none()),
+                sent_sessions: Mutex::new(std::collections::HashMap::new()),
             }
         })
     }
@@ -571,6 +577,26 @@ impl BingleApiImpl {
         })
     }
 
+    /// Record what the session with `nsk` negotiated as the last one a send to `user_id` used
+    /// (issue #295). Read straight after the send, so it is the session that carried it.
+    fn record_sent_session(&self, nsk: &NetworkEndpoint, user_id: &UserId) {
+        let session = self.engine.access(|e| {
+            let dtls = e.dtls();
+            let protocol = dtls.get_negotiated_protocol(nsk);
+            crate::api::bingle_api::SessionSecurity {
+                cipher_suite: dtls.get_cipher_suite(nsk),
+                protocol_version: protocol.as_ref().map(|p| p.version.clone()),
+                key_exchange_group: protocol.map(|p| p.group),
+            }
+        });
+        match self.sent_sessions.lock() {
+            Ok(mut sessions) => {
+                sessions.insert(user_id.clone(), session);
+            }
+            Err(e) => warn!("[BingleApiImpl] sent_sessions lock poisoned: {e}"),
+        }
+    }
+
     fn send_over_dtls(
         &self,
         nsk: &NetworkEndpoint,
@@ -648,7 +674,10 @@ impl BingleApiImpl {
         self.engine
             .access(|e| e.dtls().expect_peer_id(nsk, user_id));
         match self.engine.access(|e| e.send_to_peer(nsk, &bytes)) {
-            Ok(_) => Ok(true),
+            Ok(_) => {
+                self.record_sent_session(nsk, user_id);
+                Ok(true)
+            }
             Err(err) => {
                 // The single report of a failed send; an unreachable peer is expected, so not a
                 // warning (issue #278).
@@ -1356,6 +1385,14 @@ impl BingleApi for BingleApiImpl {
                 detail: format!("handle not found: {}", handle),
             })
         }
+    }
+
+    fn sent_session_security(
+        &self,
+        user_id: &UserId,
+    ) -> Option<crate::api::bingle_api::SessionSecurity> {
+        let sessions = self.sent_sessions.lock().ok()?;
+        sessions.get(user_id).cloned()
     }
 
     fn send_message_to_network(

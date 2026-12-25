@@ -171,6 +171,12 @@ describeOrSkip(`bingle_jsi shared pending-message sender (${backend})`, () => {
       // Handed off to the recipient's Mailbox: complete with no failure.
       assert.strictEqual(failed.progress, 1.0);
       assert.strictEqual(failed.delivery_route, 'StoreAndForward');
+      // The envelope's suite protected it, not a DTLS session (issue #295).
+      assert.strictEqual(
+        failed.cipher_suite,
+        'HPKE[DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305]',
+      );
+      assert.ok(failed.protocol_version == null && failed.key_exchange_group == null);
       return;
     }
     const retryable = await call({
@@ -180,6 +186,11 @@ describeOrSkip(`bingle_jsi shared pending-message sender (${backend})`, () => {
     assert.strictEqual(retryable, true, `expected a retryable cause, got ${failed.failure_kind}`);
     assert.ok((failed.progress ?? 1) < 1.0, 'a retryable failure stays pending');
     assert.ok(failed.delivery_route == null, 'a pending send has no delivery route');
+    // A pending send reports no protection yet (issue #295).
+    assert.ok(
+      failed.cipher_suite == null && failed.protocol_version == null && failed.key_exchange_group == null,
+      'a pending send reports no session',
+    );
   });
 
   itWithOffline('keeps the local store responsive while a send is in flight', async () => {

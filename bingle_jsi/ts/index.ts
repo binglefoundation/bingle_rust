@@ -397,8 +397,9 @@ export const BingleJsi = BingleJsiNative as {
       timestamp: number;
       text: string;
       cipher_suite: string | null;
-      // The live session's DTLS version and key exchange group (issue #773); null for a
-      // message read from a Mailbox, one this client sent, and one stored before them.
+      // The DTLS version and key exchange group of the session a message arrived on (issue
+      // #773), or that delivered a message this client sent (issue #295); null for a message
+      // read from or handed to a Mailbox, one pending or failed, and one stored before them.
       protocol_version?: string | null;
       key_exchange_group?: string | null;
       progress?: number;

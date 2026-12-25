@@ -249,12 +249,15 @@ pub struct Message {
     pub text: String,
     /// The cipher suite that protected the message in transit (issue #292): for a message received
     /// over a live session, the suite negotiated for that DTLS session; for one read from a
-    /// Sidewinder Mailbox, the suite of its sealed envelope. Derived by the receiving client; not
+    /// Sidewinder Mailbox, the suite of its sealed envelope. For a message this client sent (issue
+    /// #295): the suite of the session that delivered it, or the envelope's suite when it was
+    /// handed to a Mailbox; `None` while it is pending or failed. Derived by each client; not
     /// transmitted on the wire.
     pub cipher_suite: Option<String>,
     /// The DTLS version of the live session the message arrived on, "DTLSv1.2" or "DTLSv1.3"
-    /// (issue #773). `None` for a message read from a Mailbox, one this client sent, and one
-    /// stored before this field existed.
+    /// (issue #773), or, for a message this client sent, of the session that delivered it (issue
+    /// #295). `None` for a message read from or handed to a Mailbox, one pending or failed, and
+    /// one stored before this field existed.
     #[uniffi(default = None)]
     pub protocol_version: Option<String>,
     /// The key exchange group of that session (issue #773): "X25519MLKEM768" when it was

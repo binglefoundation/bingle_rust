@@ -166,6 +166,26 @@ pub fn engine_basic_bingle_dtls_layer() {
         .ok()
         .and_then(|slot| slot.clone())
         .expect("received message");
+
+    // The sender recorded the session that carried the message (issue #295), and it is what the
+    // recipient reports with the message it received (issues #292 and #773).
+    let sent = client
+        .sent_session_security(&uid)
+        .expect("the sender records the session of a delivered send");
+    assert_eq!(
+        sent.cipher_suite.as_deref(),
+        message["cipher_suite"].as_str()
+    );
+    assert_eq!(
+        sent.protocol_version.as_deref(),
+        message["protocol_version"].as_str()
+    );
+    assert_eq!(
+        sent.key_exchange_group.as_deref(),
+        message["key_exchange_group"].as_str()
+    );
+    assert_eq!(sent.protocol_version.as_deref(), Some("DTLSv1.2"));
+    assert!(sent.cipher_suite.is_some() && sent.key_exchange_group.is_some());
     let client_id = client
         .access_unsafe_for_tests(|c: &mut BingleApiImpl| c.get_my_id())
         .expect("client id Some");

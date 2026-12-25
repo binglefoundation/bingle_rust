@@ -363,6 +363,12 @@ fn send_via_relay(dtls13: bool) -> Option<bingle_core::dtls::dtls13::NegotiatedP
 #[allow(dead_code)]
 struct MockApi;
 impl bingle_core::api::bingle_api::BingleApi for MockApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn list_all_relays(
         &self,
         _include_self: bool,
@@ -397,13 +403,13 @@ impl bingle_core::api::bingle_api::BingleApi for MockApi {
     fn network_change(&self) {}
     fn handle_lookup(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
     ) -> Result<Option<bingle_core::api::bingle_api::UserId>, BingleError> {
         Ok(None)
     }
     fn handle_lookup_partial(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
     ) -> Result<
         Option<(
             bingle_core::api::bingle_api::UserId,
@@ -429,7 +435,7 @@ impl bingle_core::api::bingle_api::BingleApi for MockApi {
     }
     fn send_message_to_handle(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
         _message: serde_json::Value,
         _progress: Option<Arc<bingle_core::api::bingle_api::ProgressCallback>>,
     ) -> Result<bool, BingleError> {
@@ -454,7 +460,7 @@ impl bingle_core::api::bingle_api::BingleApi for MockApi {
     }
     fn send_message_to_handle_with_response(
         &self,
-        _handle: &bingle_core::api::bingle_api::Handle,
+        _user_id: &bingle_core::api::bingle_api::UserId,
         _message: serde_json::Value,
         _progress: Option<Arc<bingle_core::api::bingle_api::ProgressCallback>>,
     ) -> Result<serde_json::Value, BingleError> {

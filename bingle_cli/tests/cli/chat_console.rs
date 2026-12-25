@@ -50,6 +50,12 @@ pub fn plain_console_does_not_use_the_editor() {
 struct NoDelivery;
 
 impl MessageDelivery for NoDelivery {
+    fn sent_session(
+        &self,
+        _recipient: &str,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn deliver(
         &self,
         _recipient: &str,

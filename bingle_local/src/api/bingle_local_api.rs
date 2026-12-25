@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use bingle_core::api::bingle_api::{BingleError, SendFailureKind};
+use bingle_core::api::bingle_api::{BingleError, SendFailureKind, SessionSecurity};
 use bingle_core::crypto::sealed_envelope::{OpenedMessage, suite_name};
 
 /// Enum describing how a contact was added to the local store.
@@ -89,14 +89,17 @@ pub struct Message {
     pub text: String,
     /// The cipher suite that protected the message in transit (issue #292): for a message received
     /// over a live session, the suite negotiated for that DTLS session; for one read from a
-    /// Sidewinder Mailbox, the suite of its sealed envelope. Derived by the receiving client; not
+    /// Sidewinder Mailbox, the suite of its sealed envelope. For a message this client sent (issue
+    /// #295): the suite of the session that delivered it, or the envelope's suite when it was
+    /// handed to a Mailbox; `None` while it is pending or failed. Derived by each client; not
     /// transmitted on the wire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cipher_suite: Option<String>,
     /// The DTLS (Datagram Transport Layer Security) version of the live session the message
-    /// arrived on, "DTLSv1.2" or "DTLSv1.3" (issue #773). Derived by the receiving client, like
-    /// [`cipher_suite`](Message::cipher_suite); `None` for a message read from a Mailbox, one this
-    /// client sent, and one stored before this field existed.
+    /// arrived on, "DTLSv1.2" or "DTLSv1.3" (issue #773), or, for a message this client sent, of
+    /// the session that delivered it (issue #295). Derived like
+    /// [`cipher_suite`](Message::cipher_suite); `None` for a message read from or handed to a
+    /// Mailbox, one pending or failed, and one stored before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<String>,
     /// The key exchange group of that session (issue #773): "X25519MLKEM768" when it was
@@ -577,6 +580,15 @@ pub trait BingleLocalApi: Send + Sync {
         progress: f32,
         failure_reason: Option<String>,
         failure_kind: Option<SendFailureKind>,
+    ) -> Result<(), BingleError>;
+
+    /// Record what the DTLS session that delivered sent message `id` negotiated (issue #295),
+    /// after its delivery was recorded. Kept only when the message was delivered direct: one
+    /// handed to a Mailbox keeps its envelope's suite, and a pending or failed one keeps none.
+    fn record_sent_session(
+        &mut self,
+        id: &str,
+        session: SessionSecurity,
     ) -> Result<(), BingleError>;
 
     /// Get all messages that are pending (progress < 1.0).

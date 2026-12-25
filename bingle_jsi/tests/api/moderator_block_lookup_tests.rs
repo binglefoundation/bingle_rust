@@ -68,6 +68,12 @@ impl BingleApiInternal for DirectoryApi {
 }
 
 impl BingleApi for DirectoryApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn debug_print_options(&self) {}
     fn get_my_id(&self) -> Option<String> {
         Some("MEADDRESS".to_string())

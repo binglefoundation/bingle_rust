@@ -53,6 +53,13 @@ impl ScriptedMailboxLocal {
 }
 
 impl BingleLocalApi for ScriptedMailboxLocal {
+    fn record_sent_session(
+        &mut self,
+        _id: &str,
+        _session: bingle_core::api::bingle_api::SessionSecurity,
+    ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
+        Ok(())
+    }
     fn generate_keypair(&mut self) -> Result<Keypair, BingleError> {
         self.inner.generate_keypair()
     }

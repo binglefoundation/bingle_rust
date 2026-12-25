@@ -48,6 +48,12 @@ impl MockDelivery {
 }
 
 impl MessageDelivery for MockDelivery {
+    fn sent_session(
+        &self,
+        _recipient: &str,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn deliver(
         &self,
         _recipient: &str,
