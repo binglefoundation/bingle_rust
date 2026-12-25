@@ -13,6 +13,11 @@
 #         parse and print an inventory file, then exit (no AWS or git needed)
 #   scripts/roll_relays.sh --allow-earlier    # TestNet: roll an earlier staging commit on purpose
 #   scripts/roll_relays.sh --force            # roll even though the network already runs this commit
+#   scripts/roll_relays.sh --dtls13-accept 1  # also set every relay stack's Dtls13Accept, so the
+#                                             # relays answer DTLS 1.3 as well as 1.2 (#770); 0 turns
+#                                             # it off. Left out, each stack keeps its value. With
+#                                             # --force it changes the setting on the commit the
+#                                             # network already runs
 #
 # Run it after `source ~/.config/bingle/bingle_env.sh testnet|mainnet`, which signs in to AWS and
 # sets BINGLE_NETWORK and BINGLE_RELAYS_FILE. The relays come from that inventory file (the format
@@ -195,6 +200,7 @@ DRY_RUN=0
 YES=0
 ALLOW_EARLIER=0
 FORCE=0
+DTLS13_ACCEPT=""
 CHECK_ACCOUNT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -202,6 +208,9 @@ while [[ $# -gt 0 ]]; do
     --yes) YES=1; shift ;;
     --allow-earlier) ALLOW_EARLIER=1; shift ;;
     --force) FORCE=1; shift ;;
+    --dtls13-accept)
+      [[ "${2:-}" == 0 || "${2:-}" == 1 ]] || die "--dtls13-accept takes 0 or 1"
+      DTLS13_ACCEPT=$2; shift 2 ;;
     --check-relays) [[ -n "${2:-}" ]] || die "--check-relays needs an account name"; CHECK_ACCOUNT=$2; shift 2 ;;
     --check-inventory)
       [[ -n "${2:-}" ]] || die "--check-inventory needs a file"
@@ -364,6 +373,7 @@ trap cleanup EXIT
 relay_args() {
   local g
   [[ "${R_MODE[$1]}" == express ]] && echo --express
+  [[ -z "$DTLS13_ACCEPT" ]] || printf '%s\n' --dtls13-accept "$DTLS13_ACCEPT"
   g=$(gateway_of_relay "$1")
   [[ -z "$g" ]] || printf '%s\n' --gateway-tag "$TAG"
 }

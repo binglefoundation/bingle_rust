@@ -28,6 +28,12 @@ Parameters:
     AllowedValues: [ '0', '1' ]
     Description: "'1' migrates the relay account from a blessed ancestor app at start, when it is not yet registered on the configured app"
 
+  Dtls13Accept:
+    Type: String
+    Default: '0'
+    AllowedValues: [ '0', '1' ]
+    Description: "'1' starts the relay with --dtls13-accept, so it answers DTLS 1.3 as well as 1.2 (#770). Set with aws/deploy_relay.sh or scripts/roll_relays.sh --dtls13-accept"
+
   # The email gateway (#473, #672): `logclient` and the mailer, run as two more containers in this
   # task, so they share its Fargate task and public IPv4 address. Set only by aws/deploy_gateway.sh,
   # from the gateway stack (aws/gateway_stack.yaml), which owns the gateway's storage, network
@@ -307,6 +313,8 @@ Resources:
               Value: '1'
             - Name: AUTO_MIGRATE
               Value: !Ref AutoMigrate
+            - Name: DTLS13_ACCEPT
+              Value: !Ref Dtls13Accept
             - Name: PORT
               Value: !Ref RelayPort
             - Name: NAT_MODE
