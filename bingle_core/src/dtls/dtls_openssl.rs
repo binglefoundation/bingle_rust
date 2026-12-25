@@ -339,12 +339,23 @@ pub mod openssl_impl {
     }
     type PeerStates = Arc<Mutex<HashMap<crate::api::bingle_api::NetworkEndpointKey, PeerState>>>;
 
-    fn next_peer_generation(current_generation: u64) -> u64 {
-        let mut next_generation = current_generation.wrapping_add(1);
-        if next_generation == 0 {
-            next_generation = 1;
+    /// Whether a read failed because the session's queue was closed under it. OpenSSL 4 reports
+    /// the end of the queue as "unexpected eof while reading" (issue #775).
+    fn is_closed_queue(e: &str) -> bool {
+        e.contains("unexpected eof while reading")
+    }
+
+    /// Issues the generation that marks which thread owns a peer's state. One counter serves every
+    /// peer of a `DtlsOpenSsl`, so a generation is never issued twice, even after a peer's state is
+    /// removed (`forget_peer`) and made again: a stale thread's generation can't match the state
+    /// that replaced it (issue #775). Generation 0 means "not owned" and is never issued.
+    #[derive(Debug, Default)]
+    pub(crate) struct Generations(std::sync::atomic::AtomicU64);
+
+    impl Generations {
+        fn next(&self) -> u64 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
         }
-        next_generation
     }
 
     fn new_peer_state(generation: u64) -> PeerState {
@@ -362,14 +373,6 @@ pub mod openssl_impl {
             last_received: std::time::Instant::now(),
             pending_accept: None,
         }
-    }
-
-    /// The generation for whatever replaces `ps`: past both its own and its pending handshake's,
-    /// so a generation is never reused for the same endpoint and a stale thread can't claim the
-    /// replacement.
-    fn successor_generation(ps: &PeerState) -> u64 {
-        let pending = ps.pending_accept.as_ref().map_or(0, |p| p.generation);
-        next_peer_generation(ps.generation.max(pending))
     }
 
     /// Simultaneous-connect tie-break (issue #288): when two peers dial each other at once, the one
@@ -818,6 +821,18 @@ pub mod openssl_impl {
                         break;
                     }
                     continue;
+                }
+                Err(e) if is_closed_queue(&e) => {
+                    // The session's queue was closed (`forget_peer`, `stop`, or a replacement):
+                    // OpenSSL 4 reports that as an unexpected end of file where OpenSSL 3 ended
+                    // quietly (issue #775). It's the normal way a session ends here.
+                    info_theme!(
+                        themes::DTLS,
+                        "[DtlsOpenSsl:{}][read-loop {}] queue closed",
+                        log_tag,
+                        from
+                    );
+                    break;
                 }
                 Err(e) => {
                     info_theme!(
@@ -1580,6 +1595,8 @@ pub mod openssl_impl {
         // Where an inbound `Ssl` beside an established session keeps the flag its cookie verify
         // callback sets (issue #761, `PendingAccept::cookie_verified`).
         cookie_verified_index: openssl::ex_data::Index<openssl::ssl::Ssl, CookieVerified>,
+        // Issues the generations that mark which thread owns each peer's state (issue #775).
+        generations: Arc<Generations>,
 
         // State placeholders
         // Prepared DTLS server acceptor (DTLSv1.2), built on start()
@@ -1621,6 +1638,7 @@ pub mod openssl_impl {
         peer_key_index: openssl::ex_data::Index<openssl::ssl::Ssl, String>,
         cookie_verified_index: openssl::ex_data::Index<openssl::ssl::Ssl, CookieVerified>,
         accept_handshake_timeout: std::time::Duration,
+        generations: Arc<Generations>,
     }
 
     /// A handshake's "the client returned a valid cookie" flag (issue #761).
@@ -1671,6 +1689,7 @@ pub mod openssl_impl {
                     .expect("DTLS peer key ex_data index"),
                 cookie_verified_index: openssl::ssl::Ssl::new_ex_index::<CookieVerified>()
                     .expect("DTLS cookie verified ex_data index"),
+                generations: Arc::new(Generations::default()),
                 acceptor: Mutex::new(None),
                 peer_states: peers,
                 expected_peer_ids: ExpectedPeerIds::default(),
@@ -1830,6 +1849,18 @@ pub mod openssl_impl {
         fn dtls13_originate(&self) -> bool {
             self.dtls13_originate
                 .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Test hook: the generation of the peer state for `endpoint`, if there is one (issue
+        /// #775).
+        #[cfg(feature = "test-hooks")]
+        pub fn peer_generation_for_tests(
+            &self,
+            endpoint: &crate::api::bingle_api::NetworkEndpoint,
+        ) -> Option<u64> {
+            let key = endpoint.get_key()?;
+            let map = self.peer_states.lock().ok()?;
+            map.get(&key).map(|ps| ps.generation)
         }
 
         /// The protocol version and key exchange group negotiated with `endpoint`, once its
@@ -2188,6 +2219,7 @@ pub mod openssl_impl {
                 peer_key_index,
                 cookie_verified_index,
                 accept_handshake_timeout,
+                generations,
             } = ctx.clone();
             let public_endpoint: &Mutex<PublicEndpoints> = &public_endpoint;
             let tracing_span = tracing::info_span!("BingleApi", handle = %handle);
@@ -2270,7 +2302,7 @@ pub mod openssl_impl {
                         );
                         return;
                     }
-                    let next_generation = next_peer_generation(ps.generation);
+                    let next_generation = generations.next();
                     tracing::info!(
                         "[DtlsOpenSsl:::accept] simultaneous connect with {}: {} is the designated server; yielding outbound connect and accepting (generation={})",
                         from,
@@ -2347,7 +2379,7 @@ pub mod openssl_impl {
                             None,
                         )
                     } else {
-                        let generation = successor_generation(ps);
+                        let generation = generations.next();
                         let queue = Arc::new(AsyncPeerQueue::new(ASYNC_PEER_QUEUE_CAPACITY));
                         let verified: CookieVerified =
                             Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2375,7 +2407,7 @@ pub mod openssl_impl {
                     // Otherwise a local send could create an outbound connect on this queue in the gap
                     // and its client stream would read the peer's ClientHello (issue #288).
                     let accept_generation = if ps.writer.is_none() {
-                        let generation = next_peer_generation(ps.generation);
+                        let generation = generations.next();
                         ps.generation = generation;
                         let (placeholder_tx, _placeholder_rx) = mpsc::channel::<Vec<u8>>();
                         // A placeholder writer, so later packets from this peer are queued rather
@@ -2540,6 +2572,7 @@ pub mod openssl_impl {
                 peer_key_index: self.peer_key_index,
                 cookie_verified_index: self.cookie_verified_index,
                 accept_handshake_timeout: self.accept_handshake_timeout(),
+                generations: self.generations.clone(),
             };
 
             // Install a DTLS packet handler that queues datagrams and sets up per-peer SslStreams on first packet.
@@ -2669,7 +2702,7 @@ pub mod openssl_impl {
                             old.last_received.elapsed(),
                             idle_limit
                         );
-                        let next_generation = successor_generation(&old);
+                        let next_generation = self.generations.next();
                         close_peer_state(old);
                         map.insert(key_to.clone(), new_peer_state(next_generation));
                     }
@@ -2783,7 +2816,7 @@ pub mod openssl_impl {
                         std::time::Instant::now() + connect_deadline,
                     );
                 }
-                let owner_generation = successor_generation(ps);
+                let owner_generation = self.generations.next();
                 ps.generation = owner_generation;
                 let async_q_arc = ps.async_queue.clone();
 
