@@ -18,7 +18,9 @@
 #                      aws-open aws-restricted aws-portrestricted aws-symmetric
 #                      v4-lost-and-back (#707) network-gone (#706) network-gone-v6 (#720)
 #                      v6-lost (#689) move-to-aws-open (#721, needs --aws)
-#   --binary           an aarch64 Linux bingle_cli to use instead of building this checkout
+#   --binary           an aarch64 Linux bingle_cli to use instead of building this checkout; the run
+#                      prints the commit it was built from, and stops before any preset if it
+#                      doesn't accept every --cli-args flag
 #   --node-file        the Algorand node file (default nodely_staging_testnet_node.json); TestNet only
 #   --aws              a natlab checkout: bring its AWS entry node up first (aws/natlab_aws.sh up, about
 #                      5 minutes, using the shell's AWS credentials) and take it down when the run ends,
@@ -104,6 +106,20 @@ scp -q "$BINARY" "$HOST:$REMOTE_DIR/bingle_cli"
 scp -q "$NODE_FILE" "$HOST:$REMOTE_DIR/node.json"
 scp -q "$EXPECT_FILE" "$HOST:$REMOTE_DIR/expect.conf"
 scp -q "$REPO_ROOT/scripts/natlab/matrix_remote.sh" "$HOST:$REMOTE_DIR/matrix_remote.sh"
+
+# Before the AWS entry node and the presets, check that this bingle_cli knows every --cli-args flag:
+# one it doesn't know makes every preset fail after its full wait (a stale --binary did, #785).
+# `run` parses all its options before it does anything else, so a final option no bingle_cli knows
+# shows the flags before it were accepted. The startup line names the commit the binary was built from.
+ARG_CHECK=--natlab-arg-check
+check_out=$(ssh -o BatchMode=yes "$HOST" "cd /tmp && \$HOME/$REMOTE_DIR/bingle_cli run --handle natlab-arg-check $CLI_ARGS $ARG_CHECK 2>&1" || true)
+built_from=$(sed -n 's/.*(git \([0-9a-f]*\),.*/\1/p' <<<"$check_out" | head -1)
+echo "==> bingle_cli was built from ${built_from:-an unknown commit}"
+if ! grep -q -- "Unknown option: $ARG_CHECK" <<<"$check_out"; then
+  die "bingle_cli doesn't accept --cli-args '$CLI_ARGS':"$'\n'"$(grep -m1 -i 'error' <<<"$check_out")"
+fi
+head_commit=$(git -C "$REPO_ROOT" rev-parse HEAD)
+[[ -z $built_from || $built_from == "$head_commit" ]] || echo "==> note: this checkout is at $head_commit, not the commit the binary was built from"
 
 AWS_UP=0
 # shellcheck disable=SC2329 # invoked by the EXIT trap
