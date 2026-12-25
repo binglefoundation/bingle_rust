@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bingle_core::api::bingle_api::{BingleApi, BingleError, ProgressCallback};
+use bingle_core::api::bingle_api::{BingleApi, BingleError, ProgressCallback, SessionSecurity};
 use bingle_local::api::pending_sender::{
     MessageDelivery, NOT_CONNECTED, NotSentReason, SendOutcome, SendReport, ShutdownReport,
 };
@@ -73,6 +73,17 @@ impl<A: BingleApi> MessageDelivery for ChatDelivery<A> {
             self.api
                 .send_message_to_handle(&recipient, message, progress)
         }
+    }
+
+    fn sent_session(&self, recipient: &str) -> Option<SessionSecurity> {
+        let recipient = recipient.to_string();
+        let user_id = if is_account_id(&recipient) {
+            recipient
+        } else {
+            // The send just resolved this handle, so the lookup is answered from the handle cache.
+            self.api.handle_lookup(&recipient).ok().flatten()?
+        };
+        self.api.sent_session_security(&user_id)
     }
 }
 

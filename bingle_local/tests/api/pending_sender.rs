@@ -6,7 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use bingle_core::api::bingle_api::{BingleError, ProgressCallback, SendFailureKind};
+use bingle_core::api::bingle_api::{
+    BingleError, ProgressCallback, SendFailureKind, SessionSecurity,
+};
+use bingle_core::crypto::sealed_envelope::{SEAL_SUITE_ID, suite_name};
+use bingle_local::api::Message;
 use bingle_local::api::bingle_local_api::BingleLocalApi;
 use bingle_local::api::pending_sender::{
     LocalOutboundStore, MessageDelivery, NOT_CONNECTED, NotSentReason, PendingSender,
@@ -33,6 +37,8 @@ struct MockDelivery {
     scripts: Mutex<HashMap<String, VecDeque<Scripted>>>,
     calls: Mutex<Vec<String>>,
     payloads: Mutex<Vec<JsonValue>>,
+    /// The session each recipient's delivery reports (issue #295); none when absent.
+    sessions: Mutex<HashMap<String, SessionSecurity>>,
 }
 
 impl MockDelivery {
@@ -41,7 +47,15 @@ impl MockDelivery {
             scripts: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
             payloads: Mutex::new(Vec::new()),
+            sessions: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn session(&self, recipient: &str, session: SessionSecurity) {
+        self.sessions
+            .lock()
+            .expect("sessions")
+            .insert(recipient.to_string(), session);
     }
 
     fn script(&self, recipient: &str, results: Vec<Scripted>) {
@@ -97,6 +111,14 @@ impl MessageDelivery for MockDelivery {
                 Ok(true)
             }
         }
+    }
+
+    fn sent_session(&self, recipient: &str) -> Option<SessionSecurity> {
+        self.sessions
+            .lock()
+            .expect("sessions")
+            .get(recipient)
+            .cloned()
     }
 }
 
@@ -943,4 +965,156 @@ fn becoming_ready_before_the_timeout_sends_direct() {
     let report = rx.recv_timeout(REPORT_TIMEOUT).expect("delivered report");
     assert_eq!(report.outcome, SendOutcome::Delivered);
     assert_eq!(delivery.calls(), vec!["bob".to_string()]);
+}
+
+// The sender's copy of a sent message reports what protected it (issue #295).
+
+fn session(version: &str, group: &str) -> SessionSecurity {
+    SessionSecurity {
+        cipher_suite: Some("TLS_AES_256_GCM_SHA384".to_string()),
+        protocol_version: Some(version.to_string()),
+        key_exchange_group: Some(group.to_string()),
+    }
+}
+
+fn message_at(local: &BingleApiLocalImpl, timestamp: i64) -> Message {
+    local
+        .get_messages()
+        .expect("messages")
+        .into_iter()
+        .find(|m| m.timestamp == timestamp)
+        .expect("stored")
+}
+
+fn session_of(local: &BingleApiLocalImpl, timestamp: i64) -> SessionSecurity {
+    let m = message_at(local, timestamp);
+    SessionSecurity {
+        cipher_suite: m.cipher_suite,
+        protocol_version: m.protocol_version,
+        key_exchange_group: m.key_exchange_group,
+    }
+}
+
+#[test]
+fn a_direct_send_records_the_session_that_delivered_it() {
+    let local = local_store(LocalApiConfig::default());
+    let ts = queue(&local, 1, &["bob"], "hi");
+    let delivery = MockDelivery::new();
+    delivery.session("bob", session("DTLSv1.3", "X25519MLKEM768"));
+    let (_sender, rx) = start(&local, delivery, fast_options(), ready());
+
+    let report = rx.recv_timeout(REPORT_TIMEOUT).expect("report");
+    assert_eq!(report.outcome, SendOutcome::Delivered);
+    assert_eq!(
+        session_of(&local, ts),
+        session("DTLSv1.3", "X25519MLKEM768")
+    );
+}
+
+#[test]
+fn a_send_to_several_recipients_records_only_what_their_sessions_agree_on() {
+    let local = local_store(LocalApiConfig::default());
+    let ts = queue(&local, 1, &["bob", "carol"], "hi");
+    let delivery = MockDelivery::new();
+    delivery.session("bob", session("DTLSv1.3", "X25519MLKEM768"));
+    delivery.session("carol", session("DTLSv1.2", "X25519"));
+    let (_sender, rx) = start(&local, delivery, fast_options(), ready());
+
+    let report = rx.recv_timeout(REPORT_TIMEOUT).expect("report");
+    assert_eq!(report.outcome, SendOutcome::Delivered);
+    let recorded = session_of(&local, ts);
+    assert_eq!(
+        recorded.cipher_suite.as_deref(),
+        Some("TLS_AES_256_GCM_SHA384")
+    );
+    assert_eq!(
+        recorded.protocol_version, None,
+        "the sessions' versions differ"
+    );
+    assert_eq!(
+        recorded.key_exchange_group, None,
+        "the sessions' groups differ"
+    );
+}
+
+#[test]
+fn a_forwarded_send_records_the_envelope_suite() {
+    let local = gated_store(Some(MailboxConfig::discovered(1)));
+    let ts = queue(&local, 1, &["bob"], "hi");
+    local.mark_forwarded_for_tests(&local.id_of_timestamp_for_tests(ts), "bob");
+    let delivery = MockDelivery::new();
+    delivery.script("bob", vec![Scripted::Transient]);
+    let (_sender, rx) = start(&local, delivery, fast_options(), ready());
+
+    let report = rx.recv_timeout(REPORT_TIMEOUT).expect("report");
+    assert!(
+        matches!(report.outcome, SendOutcome::Forwarded(_)),
+        "{report:?}"
+    );
+    let recorded = session_of(&local, ts);
+    assert_eq!(
+        recorded.cipher_suite.as_deref(),
+        suite_name(SEAL_SUITE_ID),
+        "the envelope's suite"
+    );
+    assert!(suite_name(SEAL_SUITE_ID).is_some());
+    assert_eq!(recorded.protocol_version, None);
+    assert_eq!(recorded.key_exchange_group, None);
+}
+
+#[test]
+fn a_direct_send_after_a_mailbox_post_keeps_the_envelope_suite() {
+    let local = gated_store(Some(MailboxConfig::discovered(1)));
+    let ts = queue(&local, 1, &["bob"], "hi");
+    local.mark_forwarded_for_tests(&local.id_of_timestamp_for_tests(ts), "bob");
+    let delivery = MockDelivery::new();
+    delivery.session("bob", session("DTLSv1.3", "X25519MLKEM768"));
+    let (_sender, rx) = start(&local, delivery, fast_options(), ready());
+
+    rx.recv_timeout(REPORT_TIMEOUT).expect("report");
+    assert_eq!(route_of(&local, ts), Some(DeliveryRoute::StoreAndForward));
+    let recorded = session_of(&local, ts);
+    assert_eq!(recorded.cipher_suite.as_deref(), suite_name(SEAL_SUITE_ID));
+    assert_eq!(recorded.protocol_version, None);
+    assert_eq!(recorded.key_exchange_group, None);
+}
+
+#[test]
+fn a_pending_or_failed_send_records_no_session() {
+    let local = local_store(LocalApiConfig::default());
+    let pending = queue(&local, 1, &["bob"], "pending");
+    let failed = queue(&local, 2, &["carol"], "failed");
+    let delivery = MockDelivery::new();
+    delivery.script("bob", vec![Scripted::Transient]);
+    delivery.script("carol", vec![Scripted::Permanent]);
+    delivery.session("bob", session("DTLSv1.3", "X25519MLKEM768"));
+    delivery.session("carol", session("DTLSv1.3", "X25519MLKEM768"));
+    let (_sender, rx) = start(&local, delivery, fast_options(), ready());
+
+    rx.recv_timeout(REPORT_TIMEOUT).expect("first report");
+    rx.recv_timeout(REPORT_TIMEOUT).expect("second report");
+    assert_eq!(session_of(&local, pending), SessionSecurity::default());
+    assert_eq!(session_of(&local, failed), SessionSecurity::default());
+}
+
+#[test]
+fn a_message_going_back_to_pending_loses_its_recorded_session() {
+    let local = local_store(LocalApiConfig::default());
+    let ts = queue(&local, 1, &["bob"], "hi");
+    let id = local.id_of_timestamp_for_tests(ts);
+    local
+        .update_message_status_shared(&id, 1.0, None, None)
+        .expect("delivered");
+    local
+        .record_sent_session_shared(&id, session("DTLSv1.3", "X25519MLKEM768"))
+        .expect("record");
+    assert_eq!(
+        session_of(&local, ts),
+        session("DTLSv1.3", "X25519MLKEM768")
+    );
+
+    local
+        .update_message_status_shared(&id, 0.0, Some("retrying".to_string()), None)
+        .expect("pending");
+    assert_eq!(session_of(&local, ts), SessionSecurity::default());
 }

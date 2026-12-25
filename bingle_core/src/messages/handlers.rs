@@ -378,6 +378,12 @@ impl BingleApi for BothAsApi {
     ) -> Result<bool, BingleError> {
         self.inner.send_message_to_handle(handle, message, progress)
     }
+    fn sent_session_security(
+        &self,
+        user_id: &crate::api::bingle_api::UserId,
+    ) -> Option<crate::api::bingle_api::SessionSecurity> {
+        self.inner.sent_session_security(user_id)
+    }
     fn send_message_to_network(
         &self,
         nsk: &crate::api::bingle_api::NetworkEndpoint,

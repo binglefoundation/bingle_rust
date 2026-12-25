@@ -164,6 +164,13 @@ describeOrSkip(`bingle_jsi messaging (${backend})`, () => {
     if (echo.protocol_version === 'DTLSv1.3') {
       assert.strictEqual(echo.key_exchange_group, 'X25519MLKEM768');
     }
+    // The sender's copy records the session that delivered it (issue #295): the session the echo
+    // came back on, so the same suite, version and group.
+    const mine = messages.find((x: any) => x.text === text);
+    assert.ok(mine, `the sent message "${text}" should be stored`);
+    for (const field of ['cipher_suite', 'protocol_version', 'key_exchange_group']) {
+      assert.strictEqual(mine[field], echo[field], `the sent message's ${field} should match the echo's`);
+    }
     // The echo peer signs its live reply (issue #94): the device keeps the sender's sent time and
     // signature, and the signature verifies over the canonical fields with the echo peer's key.
     assert.strictEqual(typeof echo.sent_time, 'number', 'the echo should carry its sent_time');

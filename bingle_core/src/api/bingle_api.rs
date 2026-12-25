@@ -15,6 +15,19 @@ use serde_json::Value as JsonValue;
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// What a DTLS (Datagram Transport Layer Security) session negotiated: its cipher suite (issue
+/// #292), version and key exchange group (issue #773). Each is `None` when the session didn't
+/// report it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSecurity {
+    /// The OpenSSL name of the cipher suite.
+    pub cipher_suite: Option<String>,
+    /// "DTLSv1.2" or "DTLSv1.3".
+    pub protocol_version: Option<String>,
+    /// Such as "X25519MLKEM768" (post-quantum) or "X25519".
+    pub key_exchange_group: Option<String>,
+}
+
 /// Typed cause of an outbound-message send failure (issue #99).
 ///
 /// Emitted at the point in the send pipeline where the cause is actually known, so the reason is
@@ -817,6 +830,12 @@ pub trait BingleApi: Send + Sync {
         message: JsonValue,
         progress: Option<Arc<ProgressCallback>>,
     ) -> Result<bool, BingleError>;
+
+    /// What the DTLS session that carried the last message this client delivered to `user_id`
+    /// negotiated (issue #295): read from the session the send went out on, as the send
+    /// completed, so a later reconnect or re-route doesn't change it. `None` when nothing has been
+    /// delivered to `user_id` over DTLS since this client started.
+    fn sent_session_security(&self, user_id: &UserId) -> Option<SessionSecurity>;
 
     /// Send a message when we have the endpoint NetworkSourceKey and the id.
     fn send_message_to_network(

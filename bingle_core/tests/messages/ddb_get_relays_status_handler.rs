@@ -15,6 +15,12 @@ use bingle_core::messages::types::*;
 #[derive(Clone)]
 struct MockApi;
 impl BingleApi for MockApi {
+    fn sent_session_security(
+        &self,
+        _user_id: &bingle_core::api::bingle_api::UserId,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn list_all_relays(
         &self,
         _include_self: bool,

@@ -564,6 +564,11 @@ exchange group. The receiving engine sets all three from the session the message
 removes any value the sender put in them. A relayed message's session runs above the TURN layer,
 between the two nodes, so these fields describe the whole path, not only the hop from the relay.
 
+The sender's copy of a sent message carries the same three fields (issue #295), from the session
+that delivered it, read as the send completes; so both ends report the same session. A message
+handed to a Mailbox instead reports the sealed envelope's suite and no version or group, and a
+pending or failed send reports none.
+
 Notes on modeling:
 - OpenAPI 3.0 only supports a single-field discriminator, so we model the (`app`, `type`) based
   polymorphism with `oneOf` and schema constraints. Specific typed messages can be defined by

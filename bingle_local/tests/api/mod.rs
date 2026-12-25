@@ -12,6 +12,13 @@ struct DummyLocal {
 }
 
 impl BingleLocalApi for DummyLocal {
+    fn record_sent_session(
+        &mut self,
+        _id: &str,
+        _session: bingle_core::api::bingle_api::SessionSecurity,
+    ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
+        Ok(())
+    }
     fn generate_keypair(&mut self) -> Result<Keypair, String> {
         let kp = Keypair { id: "TEST_ID".into(), passphrase: "TEST_PASSPHRASE".into() };
         self.keypair = Some(kp.clone());

@@ -287,6 +287,12 @@ fn offline_send_survives_and_is_read_on_reconnect() {
 struct UnreachablePeer;
 
 impl bingle_local::api::pending_sender::MessageDelivery for UnreachablePeer {
+    fn sent_session(
+        &self,
+        _recipient: &str,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn deliver(
         &self,
         _recipient: &str,

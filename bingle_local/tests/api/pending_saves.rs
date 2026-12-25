@@ -188,6 +188,12 @@ fn a_store_with_no_state_file_never_saves() {
 struct ProgressThenOffline;
 
 impl MessageDelivery for ProgressThenOffline {
+    fn sent_session(
+        &self,
+        _recipient: &str,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn deliver(
         &self,
         _recipient: &str,
@@ -211,6 +217,12 @@ impl MessageDelivery for ProgressThenOffline {
 struct HundredThenOffline;
 
 impl MessageDelivery for HundredThenOffline {
+    fn sent_session(
+        &self,
+        _recipient: &str,
+    ) -> Option<bingle_core::api::bingle_api::SessionSecurity> {
+        None
+    }
     fn deliver(
         &self,
         _recipient: &str,
@@ -262,6 +274,13 @@ impl OutboundStore for RecordingStore {
     }
     fn display_failure_reason(&self, id: &str) -> Option<String> {
         self.inner.display_failure_reason(id)
+    }
+    fn record_sent_session(
+        &self,
+        id: &str,
+        session: bingle_core::api::bingle_api::SessionSecurity,
+    ) -> Result<(), BingleError> {
+        self.inner.record_sent_session(id, session)
     }
 }
 

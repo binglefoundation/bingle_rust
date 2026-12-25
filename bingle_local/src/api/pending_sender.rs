@@ -37,7 +37,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bingle_core::api::bingle_api::{BingleApiBoth, BingleError, ProgressCallback, SendFailureKind};
+use bingle_core::api::bingle_api::{
+    BingleApiBoth, BingleError, ProgressCallback, SendFailureKind, SessionSecurity,
+};
 use serde_json::{Value as JsonValue, json};
 
 use crate::api::bingle_local_api::{BingleLocalApi, Message};
@@ -75,6 +77,10 @@ pub trait OutboundStore: Send + Sync {
     /// The message's failure reason as shown to the user, with any store-and-forward failure
     /// appended (issue #349); `None` when it has no failure or is not found.
     fn display_failure_reason(&self, id: &str) -> Option<String>;
+
+    /// Record what the session that delivered message `id` negotiated (issue #295), after its
+    /// delivery was recorded. Kept only when the message was delivered direct.
+    fn record_sent_session(&self, id: &str, session: SessionSecurity) -> Result<(), BingleError>;
 }
 
 /// An [`OutboundStore`] over a [`BingleApiLocalImpl`] handle that also saves the state file, when
@@ -211,6 +217,14 @@ impl OutboundStore for LocalOutboundStore {
             .find(|m| m.id == id)?
             .display_failure_reason()
     }
+
+    fn record_sent_session(&self, id: &str, session: SessionSecurity) -> Result<(), BingleError> {
+        self.local.record_sent_session_shared(id, session)?;
+        if let Some(path) = &self.state_file {
+            self.save_outcome(id, path);
+        }
+        Ok(())
+    }
 }
 
 /// How the [`PendingSender`] delivers one message to one recipient. Abstracted so the sender is
@@ -225,6 +239,10 @@ pub trait MessageDelivery: Send + Sync {
         message: JsonValue,
         progress: Option<Arc<ProgressCallback>>,
     ) -> Result<bool, BingleError>;
+
+    /// What the session that carried the last delivery to `recipient` negotiated (issue #295), or
+    /// `None` when it isn't known.
+    fn sent_session(&self, recipient: &str) -> Option<SessionSecurity>;
 }
 
 impl MessageDelivery for Arc<dyn BingleApiBoth> {
@@ -235,6 +253,33 @@ impl MessageDelivery for Arc<dyn BingleApiBoth> {
         progress: Option<Arc<ProgressCallback>>,
     ) -> Result<bool, BingleError> {
         self.send_message_to_handle(&recipient.to_string(), message, progress)
+    }
+
+    fn sent_session(&self, recipient: &str) -> Option<SessionSecurity> {
+        // The send just resolved this handle, so the lookup is answered from the handle cache.
+        let user_id = self.handle_lookup(&recipient.to_string()).ok().flatten()?;
+        self.sent_session_security(&user_id)
+    }
+}
+
+/// The session fields every recipient's session agrees on (issue #295): a field the sessions
+/// differ on, or that any of them lacks, is `None`, so a message to several recipients claims no
+/// more than its least protected delivery.
+pub fn common_session(sessions: &[Option<SessionSecurity>]) -> SessionSecurity {
+    fn agreed(values: Vec<Option<&String>>) -> Option<String> {
+        let first = values.first().copied().flatten()?;
+        values
+            .iter()
+            .all(|v| *v == Some(first))
+            .then(|| first.clone())
+    }
+    let field = |get: fn(&SessionSecurity) -> Option<&String>| {
+        agreed(sessions.iter().map(|s| s.as_ref().and_then(get)).collect())
+    };
+    SessionSecurity {
+        cipher_suite: field(|s| s.cipher_suite.as_ref()),
+        protocol_version: field(|s| s.protocol_version.as_ref()),
+        key_exchange_group: field(|s| s.key_exchange_group.as_ref()),
     }
 }
 
@@ -870,6 +915,7 @@ fn send_one(
     let forwarding = store.store_and_forward_send();
 
     let mut last_failure: Option<SendFailure> = None;
+    let mut sessions: Vec<Option<SessionSecurity>> = Vec::new();
     for recipient in &msg.recipient_handles {
         let recently_offline = forwarding
             && offline
@@ -924,6 +970,7 @@ fn send_one(
                 if let Ok(mut o) = offline.lock() {
                     o.clear(recipient);
                 }
+                sessions.push(delivery.sent_session(recipient));
             }
             Some(failure) => {
                 if indicates_peer_offline(failure.kind) {
@@ -957,6 +1004,7 @@ fn send_one(
     let outcome = match last_failure {
         None => {
             let _ = store.update_message_status(id, 1.0, None, None);
+            let _ = store.record_sent_session(id, common_session(&sessions));
             SendOutcome::Delivered
         }
         Some(failure) => {

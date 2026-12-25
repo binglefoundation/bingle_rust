@@ -26,6 +26,13 @@ impl ControllableLocalApi {
 }
 
 impl BingleLocalApi for ControllableLocalApi {
+    fn record_sent_session(
+        &mut self,
+        _id: &str,
+        _session: bingle_core::api::bingle_api::SessionSecurity,
+    ) -> Result<(), bingle_core::api::bingle_api::BingleError> {
+        Ok(())
+    }
     fn generate_keypair(&mut self) -> Result<Keypair, BingleError> {
         let kp = Keypair {
             id: "TEST_ID".into(),
