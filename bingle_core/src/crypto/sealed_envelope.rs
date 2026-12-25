@@ -36,6 +36,7 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::{OsRng, RngCore};
 
+use crate::crypto::alg::SuiteId;
 use crate::crypto::hpke_seal::{self, ENC_LEN};
 use crate::crypto::key_convert::{ed25519_pub_to_x25519, ed25519_secret_to_x25519};
 
@@ -43,8 +44,10 @@ use crate::crypto::key_convert::{ed25519_pub_to_x25519, ed25519_secret_to_x25519
 pub const ENVELOPE_VERSION: u8 = 1;
 
 /// Cipher-suite identifier for HPKE base mode over `DHKEM(X25519, HKDF-SHA256)`, HKDF-SHA256, and
-/// ChaCha20-Poly1305 — the one suite implemented by [`crate::crypto::hpke_seal`].
-pub const SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305: u16 = 0x0001;
+/// ChaCha20-Poly1305 — the one suite implemented by [`crate::crypto::hpke_seal`]. Its registry
+/// entry is [`SuiteId::HpkeX25519Sha256ChaCha20Poly1305`].
+pub const SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305: u16 =
+    SuiteId::HpkeX25519Sha256ChaCha20Poly1305.id();
 
 /// Length of an Algorand identity key (a 32-byte Ed25519 public key).
 const ID_LEN: usize = 32;
@@ -61,14 +64,9 @@ const INNER_HEADER_LEN: usize = ID_LEN + SENT_TIME_LEN + MESSAGE_ID_LEN + SIGNAT
 const ENVELOPE_HEADER_LEN: usize = 1 + 2 + ENC_LEN;
 
 /// Returns the human-readable cipher-suite name for `suite_id`, or `None` if it is not a suite this
-/// build understands.
+/// build understands (see [`SuiteId::from_id`]).
 pub fn suite_name(suite_id: u16) -> Option<&'static str> {
-    match suite_id {
-        SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305 => {
-            Some("HPKE[DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305]")
-        }
-        _ => None,
-    }
+    SuiteId::from_id(suite_id).ok().map(SuiteId::name)
 }
 
 /// Builds the canonical byte encoding of the signed field set `{ sender_id, recipient_id, text,

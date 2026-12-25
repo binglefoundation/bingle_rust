@@ -90,6 +90,10 @@ bingle_core = { path = ".", features = ["test-hooks"] }
 # `test-support` exposes `arc4_frame_args`, so tests that build raw app calls on purpose (the
 # multi-signer register collision group, issue #366) frame ARC-4 args through AlgoOps, not by hand.
 algo_ops = { version = "0.11.1", features = ["test-support"] }
+# `test-support` lets the #749 test register a dummy signature scheme (`RegisteredScheme`,
+# `Schemes::with`). Test-only: production code never registers schemes. The same crate algo_ops
+# re-exports, so the types are shared.
+blockchain_address_auth = { version = "0.11.1", features = ["test-support"] }
 # Tampering with the registration service's msgpack transactions in the #344 tests.
 rmpv = "1"
 

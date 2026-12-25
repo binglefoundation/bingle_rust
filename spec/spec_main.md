@@ -643,6 +643,10 @@ This causes the epoch number to be incremented, indicating a new configuration -
 
 !include ../generated/message_reference.md
 
+# Algorithm identifiers
+
+Signed and encrypted formats name their algorithms with identifiers from one registry, or carry a version that fixes them; an unknown identifier is an error, never a guess. Signatures on Bingle records are checked against the signing address, so a rekeyed address verifies with its authorised key. See [algorithm_ids.md](algorithm_ids.md) for the registry and the rules.
+
 # Blockchain interface
 
 Bingle uses a DAPP and asset (BINGLE$) on the Algorand blockchain to provide a PKI, user identification by handle, root relay IP lookup, fee collection and relay payment.

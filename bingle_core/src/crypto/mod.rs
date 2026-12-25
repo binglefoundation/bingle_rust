@@ -1,5 +1,7 @@
 //! Cryptographic helpers for Bingle store-and-forward messaging.
 //!
+//! - [`alg`] — the algorithm identifier registry (`spec/algorithm_ids.md`): signature schemes and
+//!   typed keys from the shared address verifier, envelope suites, and Bingle's address authority.
 //! - [`key_convert`] — deterministic Ed25519 ⇄ X25519 conversion that maps Algorand identity keys
 //!   into the X25519 domain used by hybrid public key encryption (HPKE).
 //! - [`hpke_seal`] — the seal-at-rest primitive: single-shot HPKE seal/unseal to a recipient's
@@ -10,6 +12,7 @@
 //! - [`live_signature`] — the sender's signature on a live text message, over the same canonical
 //!   field set as the envelope (issue #94).
 
+pub mod alg;
 pub mod hpke_seal;
 pub mod key_convert;
 pub mod live_signature;
