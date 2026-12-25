@@ -104,10 +104,19 @@ pub struct LocalState {
     // recipient's address (issue #750). The format choice never goes below it, so losing sight of
     // a recipient's published key can't downgrade what it is sent. Persisted (see save/load).
     pub(super) format_pins: Mutex<BTreeMap<String, u32>>,
-    // Mailbox envelopes in a version or suite this build can't read, oldest first (issue #750). The
+    // Mailbox envelopes in a newer version this build can't read, oldest first (issue #750). The
     // read removed them from the node, so they are kept here and opened after an upgrade, rather
-    // than lost. Persisted (see save/load).
-    pub(super) held_envelopes: Mutex<Vec<Vec<u8>>>,
+    // than lost, within the limits in `store_and_forward`. Persisted (see save/load).
+    pub(super) held_envelopes: Mutex<Vec<HeldEnvelope>>,
+}
+
+/// A Mailbox envelope kept until an update can read it (issue #750).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeldEnvelope {
+    /// The envelope as read from the Mailbox.
+    pub(super) bytes: Vec<u8>,
+    /// When it was first kept (Unix seconds). A retry keeps this, so it expires on time.
+    pub(super) kept_at: u64,
 }
 
 impl LocalState {

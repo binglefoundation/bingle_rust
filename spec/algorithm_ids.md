@@ -73,7 +73,12 @@ No published key exists yet, so today every recipient gets envelope version 1.
 
 ### Envelopes a reader can't read yet
 
-A Mailbox read removes the message from the node. So a reader that meets an envelope version or suite it doesn't know keeps the envelope in its state file instead of dropping it, and opens it at a later poll once an update can read it. At most 1,000 are kept, dropping the oldest. A sender can therefore use a new format as soon as the recipient can read it, with nothing lost by a recipient that hasn't updated yet. Clients from before this change drop such envelopes; the cut-offs cover them.
+A Mailbox read removes the message from the node. So a reader that meets an envelope in a newer version it doesn't know keeps the envelope in its state file instead of dropping it, and opens it at a later poll once an update can read it. A sender can therefore use a new format as soon as the recipient can read it, with nothing lost by a recipient that hasn't updated yet. Clients from before this change drop such envelopes; the cut-offs cover them.
+
+The version byte isn't authenticated, and the sender is inside the part the reader can't open, so anyone can post an envelope no update will ever read. Kept envelopes are limited, and no per-sender limit is possible:
+- only a version up to four past the reader's own is kept, and at most 16 KiB; an unknown suite in version 1 is never kept, since version 1 carries only suite `0x0001`;
+- at most 200 are kept, dropping the oldest;
+- each is dropped 60 days (the stop-accepting period) after it was first kept. A retry keeps that time.
 
 ## Formats that fix their algorithms by version
 

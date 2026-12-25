@@ -19,10 +19,33 @@ use bingle_core::crypto::format_choice::{
 };
 use bingle_core::crypto::sealed_envelope::{ENVELOPE_VERSION, EnvelopeOpenError};
 use bingle_core::util::deprecation::{self, FormatId, format_standing};
-
-/// The most Mailbox messages kept until an update can read them (#750).
-pub const MAX_HELD_ENVELOPES: usize = 1000;
 use bingle_core::util::time::now_millis;
+
+use super::local_state::HeldEnvelope;
+
+// Limits on the envelopes kept until an update can read them (#750). The version byte isn't
+// authenticated and the sender is inside the part this build can't open, so anyone can post an
+// envelope that no update will read: these bound what such junk costs.
+
+/// The most Mailbox messages kept until an update can read them; past that the oldest is dropped.
+pub const MAX_HELD_ENVELOPES: usize = 200;
+/// Days a kept envelope waits for an update before it is dropped: the deprecation policy's
+/// stop-accepting period, by which a sender's newer format has had time to reach every store.
+pub const HELD_ENVELOPE_DAYS: u64 = deprecation::STOP_ACCEPTING_DAYS;
+/// The largest envelope kept, in bytes. A post-quantum envelope (#751) is a few kilobytes.
+pub const MAX_HELD_ENVELOPE_BYTES: usize = 16 * 1024;
+/// The newest envelope version kept: a few versions past this build's. A version further ahead is
+/// not one a near update would read.
+pub const MAX_HELD_ENVELOPE_VERSION: u8 = ENVELOPE_VERSION + 4;
+
+/// Whether an envelope this build couldn't open with `error` is worth keeping for an update: a
+/// newer version within reach, not too large. An unknown suite in version 1 is never kept, since
+/// version 1 can carry only suite `0x0001`.
+pub fn worth_keeping(error: &EnvelopeOpenError, bytes: &[u8]) -> bool {
+    matches!(error, EnvelopeOpenError::UnknownVersion(v)
+        if *v > ENVELOPE_VERSION && *v <= MAX_HELD_ENVELOPE_VERSION)
+        && bytes.len() <= MAX_HELD_ENVELOPE_BYTES
+}
 use std::collections::{BTreeMap, HashSet};
 
 /// What a store-and-forward post-on-delivery-fail attempt achieved (#214, #349).
@@ -523,10 +546,14 @@ impl BingleApiLocalImpl {
         let mut sequence: u64 = 0;
         // First the envelopes kept because an earlier version couldn't read them (#750), which need
         // no node: any this build reads are opened and stored like new ones; the rest are kept.
-        for bytes in self.take_held_envelopes() {
-            if let Some(message) =
-                self.open_mailbox_entry(private_key, &bytes, &bgl, own_handle.as_deref())
-            {
+        for held in self.take_held_envelopes(deprecation::now_secs()) {
+            if let Some(message) = self.open_mailbox_entry(
+                private_key,
+                &held.bytes,
+                held.kept_at,
+                &bgl,
+                own_handle.as_deref(),
+            ) {
                 observer.on_poll_progress(MailboxPollProgress::Read(Box::new(message.clone())));
                 read.insert((message.order_time(), sequence), message);
                 sequence += 1;
@@ -590,9 +617,13 @@ impl BingleApiLocalImpl {
                 },
             };
             for bytes in entries {
-                let Some(message) =
-                    self.open_mailbox_entry(private_key, &bytes, &bgl, own_handle.as_deref())
-                else {
+                let Some(message) = self.open_mailbox_entry(
+                    private_key,
+                    &bytes,
+                    deprecation::now_secs(),
+                    &bgl,
+                    own_handle.as_deref(),
+                ) else {
                     continue;
                 };
                 observer.on_poll_progress(MailboxPollProgress::Read(Box::new(message.clone())));
@@ -612,9 +643,9 @@ impl BingleApiLocalImpl {
         })
     }
 
-    /// Keep an envelope this build can't read, to open after an update (#750). At most
-    /// [`MAX_HELD_ENVELOPES`] are kept; past that the oldest is dropped.
-    fn hold_envelope(&self, bytes: &[u8]) {
+    /// Keep an envelope this build can't read, first kept at `kept_at`, to open after an update
+    /// (#750). At most [`MAX_HELD_ENVELOPES`] are kept; past that the oldest is dropped.
+    fn hold_envelope(&self, bytes: &[u8], kept_at: u64) {
         if let Ok(mut held) = self.held_envelopes.lock() {
             if held.len() >= MAX_HELD_ENVELOPES {
                 tracing::warn!(
@@ -622,16 +653,33 @@ impl BingleApiLocalImpl {
                 );
                 held.remove(0);
             }
-            held.push(bytes.to_vec());
+            held.push(HeldEnvelope {
+                bytes: bytes.to_vec(),
+                kept_at,
+            });
         }
     }
 
-    /// Remove and return every kept envelope, oldest first.
-    fn take_held_envelopes(&self) -> Vec<Vec<u8>> {
-        self.held_envelopes
+    /// Remove and return every kept envelope, oldest first, dropping those kept for more than
+    /// [`HELD_ENVELOPE_DAYS`] by `now` (Unix seconds).
+    fn take_held_envelopes(&self, now: u64) -> Vec<HeldEnvelope> {
+        let held = self
+            .held_envelopes
             .lock()
             .map(|mut held| std::mem::take(&mut *held))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let count = held.len();
+        let live: Vec<HeldEnvelope> = held
+            .into_iter()
+            .filter(|h| now < h.kept_at.saturating_add(HELD_ENVELOPE_DAYS * 86_400))
+            .collect();
+        if live.len() < count {
+            tracing::warn!(
+                "[poll_mailbox] dropping {} message(s) no update read within {HELD_ENVELOPE_DAYS} days",
+                count - live.len()
+            );
+        }
+        live
     }
 
     /// How many Mailbox messages are kept until an update can read them (#750). The app can tell
@@ -640,21 +688,23 @@ impl BingleApiLocalImpl {
         self.held_envelopes.lock().map_or(0, |held| held.len())
     }
 
-    /// Keep `bytes` as an envelope waiting for an update, as a Mailbox read does. For tests that
-    /// load the state with envelopes a newer sender wrote.
+    /// Keep `bytes` as an envelope waiting for an update since `kept_at` (Unix seconds), as a
+    /// Mailbox read does. For tests that load the state with envelopes a newer sender wrote.
     #[doc(hidden)]
-    pub fn hold_envelope_for_tests(&self, bytes: &[u8]) {
-        self.hold_envelope(bytes);
+    pub fn hold_envelope_for_tests(&self, bytes: &[u8], kept_at: u64) {
+        self.hold_envelope(bytes, kept_at);
     }
 
     /// Open one message read from the Mailbox, attribute it to its sender, and store it, returning it;
     /// `None` when it is dropped. The read already removed it from the node, so a message that cannot
     /// be opened, comes from a blocked sender (bingle_ux_rn #34) or one a moderator blocked (#95), or
-    /// copies one already received directly (issue #355) is gone.
+    /// copies one already received directly (issue #355) is gone. An envelope in a newer version is
+    /// kept instead, with `kept_at` as when it was first kept (#750).
     fn open_mailbox_entry(
         &self,
         private_key: [u8; 32],
         bytes: &[u8],
+        kept_at: u64,
         bgl: &AlgoBingle,
         own_handle: Option<&str>,
     ) -> Option<Message> {
@@ -672,15 +722,13 @@ impl BingleApiLocalImpl {
             bytes,
         ) {
             Ok(o) => o,
-            // A newer sender used a version or suite this build can't read. The read removed it
-            // from the node, so keep it to open after an update rather than lose it (#750).
-            Err(
-                e @ (EnvelopeOpenError::UnknownVersion(_) | EnvelopeOpenError::UnknownSuite(_)),
-            ) => {
+            // A newer sender used a version this build can't read. The read removed it from the
+            // node, so keep it to open after an update rather than lose it (#750).
+            Err(e) if worth_keeping(&e, bytes) => {
                 tracing::warn!(
                     "[poll_mailbox] keeping a message this version can't read ({e}) until an update"
                 );
-                self.hold_envelope(bytes);
+                self.hold_envelope(bytes, kept_at);
                 return None;
             }
             Err(e) => {
