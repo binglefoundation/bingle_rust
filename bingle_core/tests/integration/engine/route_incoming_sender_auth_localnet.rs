@@ -170,6 +170,12 @@ impl Dtls for FakeDtls {
     }
     fn expect_peer_id(&self, _endpoint: &bingle_core::api::bingle_api::NetworkEndpoint, _id: &str) {
     }
+    fn get_negotiated_protocol(
+        &self,
+        _endpoint: &NetworkEndpoint,
+    ) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
+        None
+    }
     fn get_cipher_suite(&self, _endpoint: &NetworkEndpoint) -> Option<String> {
         None
     }
@@ -461,6 +467,8 @@ fn fire_plain_text(handler: &HandleMessage, router: Arc<Router>, issuer: &str) {
         app: None,
         r#type: None,
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None,
     };

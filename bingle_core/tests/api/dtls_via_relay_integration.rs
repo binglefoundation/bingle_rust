@@ -331,6 +331,8 @@ fn send_via_relay(dtls13: bool) -> Option<bingle_core::dtls::dtls13::NegotiatedP
         r#type: None,
         text: "Via relay".to_string(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         sent_time: None,
         signature: None,
     });

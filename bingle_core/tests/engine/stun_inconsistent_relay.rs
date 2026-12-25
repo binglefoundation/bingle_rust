@@ -143,6 +143,12 @@ impl Dtls for NullDtls {
     }
     fn expect_peer_id(&self, _endpoint: &bingle_core::api::bingle_api::NetworkEndpoint, _id: &str) {
     }
+    fn get_negotiated_protocol(
+        &self,
+        _endpoint: &NetworkEndpoint,
+    ) -> Option<bingle_core::dtls::dtls13::NegotiatedProtocol> {
+        None
+    }
     fn get_cipher_suite(&self, _endpoint: &NetworkEndpoint) -> Option<String> {
         None
     }

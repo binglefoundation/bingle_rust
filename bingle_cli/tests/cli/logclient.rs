@@ -61,6 +61,8 @@ fn mailbox_message(sender: &str, text: &str, sent_time: i64) -> Message {
         timestamp: sent_time + 5_000,
         text: text.to_string(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(1.0),
         failure_reason: None,
         failure_kind: None,

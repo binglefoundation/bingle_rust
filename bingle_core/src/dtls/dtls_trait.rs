@@ -198,6 +198,17 @@ pub trait Dtls {
     fn get_cipher_suite(&self, endpoint: &NetworkEndpoint) -> Option<String>;
 
     /**
+     * Get the protocol version and key exchange group negotiated for the DTLS session with the
+     * given endpoint (issue #773). Returns None if the handshake has not completed yet or the
+     * endpoint is unknown. Like the cipher suite, this is derived from the connection and is not
+     * transmitted on the wire.
+     */
+    fn get_negotiated_protocol(
+        &self,
+        endpoint: &NetworkEndpoint,
+    ) -> Option<crate::dtls::dtls13::NegotiatedProtocol>;
+
+    /**
      * Expect `id` to be the verified identity of the peer at `endpoint`. Until it is replaced or
      * the peer is forgotten, a send to `endpoint` fails, and closes the session, when the peer's
      * verified id is not `id`. On a new session the check runs before any application data is

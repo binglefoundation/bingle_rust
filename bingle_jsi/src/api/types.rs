@@ -28,6 +28,15 @@ pub struct BingleMessage {
     /// The cipher suite negotiated for the DTLS session on which this message was received.
     /// Derived by the receiving client from the connection; not transmitted on the wire.
     pub cipher_suite: Option<String>,
+    /// The DTLS version of that session, "DTLSv1.2" or "DTLSv1.3" (issue #773). Derived like
+    /// `cipher_suite`; `None` for a message read from the Mailbox and for messages sent or
+    /// returned by a request.
+    #[uniffi(default = None)]
+    pub protocol_version: Option<String>,
+    /// The key exchange group of that session (issue #773): "X25519MLKEM768" when it was
+    /// post-quantum, or a classical group such as "X25519". `None` when `protocol_version` is.
+    #[uniffi(default = None)]
+    pub key_exchange_group: Option<String>,
     /// The id this message is stored under in local history (issue #307), as in [`Message::id`].
     /// Set on a message read from the store-and-forward Mailbox; `None` for a live delivery and
     /// for messages sent or returned by a request.
@@ -243,6 +252,15 @@ pub struct Message {
     /// Sidewinder Mailbox, the suite of its sealed envelope. Derived by the receiving client; not
     /// transmitted on the wire.
     pub cipher_suite: Option<String>,
+    /// The DTLS version of the live session the message arrived on, "DTLSv1.2" or "DTLSv1.3"
+    /// (issue #773). `None` for a message read from a Mailbox, one this client sent, and one
+    /// stored before this field existed.
+    #[uniffi(default = None)]
+    pub protocol_version: Option<String>,
+    /// The key exchange group of that session (issue #773): "X25519MLKEM768" when it was
+    /// post-quantum, or a classical group such as "X25519". `None` when `protocol_version` is.
+    #[uniffi(default = None)]
+    pub key_exchange_group: Option<String>,
     pub progress: Option<f32>,
     /// Human-readable failure reason for display. Unchanged from before issue #99; kept so existing
     /// clients keep working.

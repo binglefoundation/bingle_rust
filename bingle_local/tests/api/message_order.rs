@@ -20,6 +20,8 @@ fn message(timestamp: i64, sent_time: Option<i64>, delivered_time: Option<i64>) 
         timestamp,
         text: format!("m{timestamp}"),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(0.0),
         failure_reason: None,
         failure_kind: None,

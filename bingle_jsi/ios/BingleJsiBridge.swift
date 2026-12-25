@@ -994,6 +994,9 @@ class BingleJsiBridge: RCTEventEmitter {
                         "timestamp": $0.timestamp,
                         "text": $0.text,
                         "cipher_suite": $0.cipherSuite as Any,
+                        // The live session's DTLS version and key exchange group (issue #773).
+                        "protocol_version": $0.protocolVersion as Any,
+                        "key_exchange_group": $0.keyExchangeGroup as Any,
                         "progress": $0.progress as Any,
                         "failure_reason": $0.failureReason as Any,
                         // Typed failure cause (issue #99). Without this the kind is plumbed through
@@ -1570,6 +1573,9 @@ class MessageCallbackBridge: MessageCallback {
                 "text": message.text as Any,
                 "data": message.data as Any,
                 "cipher_suite": message.cipherSuite as Any,
+                // The live session's DTLS version and key exchange group (issue #773).
+                "protocol_version": message.protocolVersion as Any,
+                "key_exchange_group": message.keyExchangeGroup as Any,
                 // Stored id, route and Mailbox read time (issue #307); set for a store-and-forward
                 // message read by the Mailbox poller, route `Direct` for a live delivery.
                 "id": message.id as Any,

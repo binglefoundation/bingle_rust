@@ -1500,6 +1500,14 @@ pub mod openssl_impl {
                 Err(_) => None,
             }
         }
+        fn get_negotiated_protocol(
+            &self,
+            endpoint: &NetworkEndpoint,
+        ) -> Option<crate::dtls::dtls13::NegotiatedProtocol> {
+            let key = endpoint.get_key()?;
+            let map = self.0.lock().ok()?;
+            map.get(&key).and_then(|ps| ps.protocol.clone())
+        }
         fn forget_peers(&self) {}
         fn forget_peer(&self, endpoint: &NetworkEndpoint) {
             if let Some(key) = endpoint.get_key()
@@ -1865,7 +1873,6 @@ pub mod openssl_impl {
 
         /// The protocol version and key exchange group negotiated with `endpoint`, once its
         /// handshake has completed.
-        #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
         pub fn negotiated_protocol(
             &self,
             endpoint: &crate::api::bingle_api::NetworkEndpoint,
@@ -3339,6 +3346,13 @@ pub mod openssl_impl {
                 Ok(m) => m.get(&key).and_then(|ps| ps.cipher_suite.clone()),
                 Err(_) => None,
             }
+        }
+
+        fn get_negotiated_protocol(
+            &self,
+            endpoint: &NetworkEndpoint,
+        ) -> Option<crate::dtls::dtls13::NegotiatedProtocol> {
+            self.negotiated_protocol(endpoint)
         }
 
         fn forget_peers(&self) {

@@ -45,6 +45,15 @@ Every check for 0.4.6 and earlier has run. #687's minified release build check m
   4. Leave the lab Wi-Fi and repeat on mobile data.
 - **Passes when:** the app comes online on every network, and every message arrives promptly with none shown as failed.
 
+### #773 Received messages report their DTLS version and key exchange group in the app
+
+- **Merged in:** the PR for #773, first released in 0.4.7 if it merges before that release.
+- **Needs:** a Debug build of the app (bingle_ux_rn) on that release, on an iPhone and on an Android device, each with an account; React Native DevTools; a second account in `bingle_cli chat`, run once as is and once with `--dtls13-originate`, for the DTLS 1.3 run, the app started with `dtls13_accept: true` in its config so it answers DTLS 1.3.
+- **Steps:** on each device, with each run of the second account:
+  1. Send a message from `bingle_cli chat` to the phone's account.
+  2. In DevTools, read the `onMessage` event's `message`, and the message `getMessages` returns for it.
+- **Passes when:** both carry `protocol_version` and `key_exchange_group` beside `cipher_suite`: `DTLSv1.3` and `X25519MLKEM768` when the session negotiated DTLS 1.3, and `DTLSv1.2` with a classical group otherwise.
+
 ### #735 Android native libraries load with 16 KB memory pages
 
 - **Merged in:** #769, first released in 0.4.7.

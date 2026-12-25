@@ -353,6 +353,8 @@ fn mailbox_message(id: &str, sender: &str, text: &str) -> Message {
         timestamp: 1_700_000_050_000,
         text: text.to_string(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(1.0),
         failure_reason: None,
         failure_kind: None,

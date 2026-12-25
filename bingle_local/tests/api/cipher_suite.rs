@@ -71,3 +71,40 @@ fn a_message_received_over_a_live_session_keeps_its_dtls_suite() {
     let stored = api.get_messages().expect("messages");
     assert_eq!(stored[0].cipher_suite.as_deref(), Some(DTLS_SUITE));
 }
+
+#[test]
+fn a_live_message_keeps_its_dtls_version_and_key_exchange_group() {
+    let api = BingleApiLocalImpl::new(LocalApiConfig::default());
+    let message = serde_json::json!({
+        "text": "hi",
+        "cipher_suite": DTLS_SUITE,
+        "protocol_version": "DTLSv1.3",
+        "key_exchange_group": "X25519MLKEM768",
+    });
+    api.add_received_message_shared("alice".to_string(), vec!["me".to_string()], 1, &message)
+        .expect("add message");
+
+    let stored = api.get_messages().expect("messages");
+    assert_eq!(stored[0].cipher_suite.as_deref(), Some(DTLS_SUITE));
+    assert_eq!(stored[0].protocol_version.as_deref(), Some("DTLSv1.3"));
+    assert_eq!(
+        stored[0].key_exchange_group.as_deref(),
+        Some("X25519MLKEM768")
+    );
+}
+
+#[test]
+fn a_message_stored_before_the_session_fields_existed_still_loads() {
+    let stored = serde_json::json!({
+        "id": "0a0b",
+        "sender_handle": "alice",
+        "recipient_handles": ["me"],
+        "timestamp": 1,
+        "text": "hi",
+        "cipher_suite": DTLS_SUITE,
+        "progress": 1.0,
+    });
+    let msg: Message = serde_json::from_value(stored).expect("an older message loads");
+    assert_eq!(msg.protocol_version, None);
+    assert_eq!(msg.key_exchange_group, None);
+}

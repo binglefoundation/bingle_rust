@@ -79,6 +79,8 @@ fn get_messages_returns_clone() {
         timestamp: 9,
         text: "zzz".into(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(1.0),
         failure_reason: None,
         failure_kind: None,

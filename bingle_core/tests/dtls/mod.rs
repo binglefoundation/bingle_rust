@@ -129,3 +129,6 @@ pub mod network_mux_ipv4_port_claim;
 
 #[path = "dtls_session_generation.rs"]
 pub mod dtls_session_generation;
+
+#[path = "dtls_session_protocol_on_receive.rs"]
+pub mod dtls_session_protocol_on_receive;

@@ -397,6 +397,10 @@ export const BingleJsi = BingleJsiNative as {
       timestamp: number;
       text: string;
       cipher_suite: string | null;
+      // The live session's DTLS version and key exchange group (issue #773); null for a
+      // message read from a Mailbox, one this client sent, and one stored before them.
+      protocol_version?: string | null;
+      key_exchange_group?: string | null;
       progress?: number;
       failure_reason?: string | null;
       // Typed failure cause (issue #99); absent while pending or delivered. Derive retryability

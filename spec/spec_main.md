@@ -558,6 +558,12 @@ All messages carry a `cipher_suite` field (nullable string) indicating the ciphe
 that was in use on the connection when the message was received. This field is derived by
 the receiving client from the connection and is not transmitted on the wire.
 
+Beside it, `protocol_version` (`DTLSv1.2` or `DTLSv1.3`) and `key_exchange_group` (such as the
+post-quantum `X25519MLKEM768`, or the classical `X25519`) report the session's DTLS version and key
+exchange group. The receiving engine sets all three from the session the message arrived on and
+removes any value the sender put in them. A relayed message's session runs above the TURN layer,
+between the two nodes, so these fields describe the whole path, not only the hop from the relay.
+
 Notes on modeling:
 - OpenAPI 3.0 only supports a single-field discriminator, so we model the (`app`, `type`) based
   polymorphism with `oneOf` and schema constraints. Specific typed messages can be defined by

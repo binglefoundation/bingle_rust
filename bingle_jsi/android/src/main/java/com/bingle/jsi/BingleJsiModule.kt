@@ -969,6 +969,9 @@ class BingleJsiModule(reactContext: ReactApplicationContext) :
                     map.putDouble("timestamp", m.timestamp.toDouble())
                     map.putString("text", m.text)
                     if (m.cipherSuite != null) map.putString("cipher_suite", m.cipherSuite) else map.putNull("cipher_suite")
+                    // The live session's DTLS version and key exchange group (issue #773).
+                    if (m.protocolVersion != null) map.putString("protocol_version", m.protocolVersion) else map.putNull("protocol_version")
+                    if (m.keyExchangeGroup != null) map.putString("key_exchange_group", m.keyExchangeGroup) else map.putNull("key_exchange_group")
                     map.putDouble("progress", (m.progress ?: 0.0f).toDouble())
                     if (m.failureReason != null) map.putString("failure_reason", m.failureReason) else map.putNull("failure_reason")
                     // Typed failure cause (issue #99); without this the kind never reaches JS.
@@ -1474,6 +1477,9 @@ class MessageCallbackBridge(private val reactContext: ReactApplicationContext) :
         if (message.text != null) msgMap.putString("text", message.text) else msgMap.putNull("text")
         if (message.data != null) msgMap.putString("data", message.data) else msgMap.putNull("data")
         if (message.cipherSuite != null) msgMap.putString("cipher_suite", message.cipherSuite) else msgMap.putNull("cipher_suite")
+        // The live session's DTLS version and key exchange group (issue #773).
+        if (message.protocolVersion != null) msgMap.putString("protocol_version", message.protocolVersion) else msgMap.putNull("protocol_version")
+        if (message.keyExchangeGroup != null) msgMap.putString("key_exchange_group", message.keyExchangeGroup) else msgMap.putNull("key_exchange_group")
         // Stored id, route and Mailbox read time (issue #307); set for a store-and-forward message
         // read by the Mailbox poller, route `Direct` for a live delivery.
         if (message.id != null) msgMap.putString("id", message.id) else msgMap.putNull("id")

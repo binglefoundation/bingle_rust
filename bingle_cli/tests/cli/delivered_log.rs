@@ -14,6 +14,8 @@ fn message(id: &str, sender: &str, text: &str, sent_time: Option<i64>) -> Messag
         timestamp: SENT + 1_000,
         text: text.to_string(),
         cipher_suite: None,
+        protocol_version: None,
+        key_exchange_group: None,
         progress: Some(1.0),
         failure_reason: None,
         failure_kind: None,
