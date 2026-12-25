@@ -41,9 +41,9 @@ None is replaced yet. Each gets its `REPLACEMENTS` entry, and so its dates, once
 
 ## Applying the rule
 
-Senders and readers apply `format_standing(format, now)` through the format choice in #750:
-- A sender doesn't choose a format a node may no longer initiate with.
-- A reader refuses a format a node may no longer accept.
+Senders and readers apply `format_standing(format, now)` (see "Choosing the envelope format" in [algorithm_ids.md](algorithm_ids.md)):
+- A sender doesn't choose a format a node may no longer initiate with (`bingle_core::crypto::format_choice`).
+- A reader refuses a format a node may no longer accept. The store-and-forward reader drops an envelope in a format past its stop-accepting cut-off.
 
 The device's clock gives `now`. A user who winds their clock back only keeps their own node using the old format a little longer; their peers still refuse it on their own clocks.
 

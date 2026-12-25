@@ -78,17 +78,25 @@ pub fn poll_shared(local: &BingleApiLocalImpl, state_file: Option<&str>) -> Vec<
     // Routine, every poll cycle: trace keeps it out of the debug log (issue #402). A poll that reads
     // messages or fails still logs below.
     tracing::trace!("chat: polling mailbox");
-    let read = match local.poll_mailbox() {
-        Ok(read) => read,
+    let poll = match local.poll_mailbox_outcome() {
+        Ok(poll) => poll,
         Err(e) => {
             tracing::warn!("chat: mailbox poll failed: {e}");
             return Vec::new();
         }
     };
+    let read = poll.messages;
     if !read.is_empty() {
         tracing::info!("chat: read {} message(s) from the mailbox", read.len());
     }
-    if !read.is_empty()
+    if poll.held > 0 {
+        tracing::warn!(
+            "chat: {} message(s) need a newer bingle_cli to read; kept until then",
+            poll.held
+        );
+    }
+    // Save what was read, and anything kept for an update (#750), so it survives a restart.
+    if (!read.is_empty() || poll.held > 0)
         && let Some(path) = state_file
         && let Err(e) = local.save(path)
     {

@@ -14,6 +14,14 @@ use crate::api::sidewinder;
 use algo_ops::AlgoOps;
 use bingle_core::api::bingle_api::BingleError;
 use bingle_core::blockchain::algo_bingle::AlgoBingle;
+use bingle_core::crypto::format_choice::{
+    Choice, EnvelopeFormat, NO_PUBLISHED_SUITES, SendFormat, choose_envelope,
+};
+use bingle_core::crypto::sealed_envelope::{ENVELOPE_VERSION, EnvelopeOpenError};
+use bingle_core::util::deprecation::{self, FormatId, format_standing};
+
+/// The most Mailbox messages kept until an update can read them (#750).
+pub const MAX_HELD_ENVELOPES: usize = 1000;
 use bingle_core::util::time::now_millis;
 use std::collections::{BTreeMap, HashSet};
 
@@ -53,6 +61,23 @@ impl BingleApiLocalImpl {
     /// observable by that path and by tests.
     pub fn store_and_forward_send(&self) -> bool {
         self.config().store_and_forward_send
+    }
+
+    /// Record that envelope format `rank` was used with `address`, so the format choice never goes
+    /// below it with that recipient (#750). A lower rank leaves the pin as it is.
+    pub fn pin_format(&self, address: &str, rank: u32) {
+        if let Ok(mut pins) = self.format_pins.lock() {
+            let pin = pins.entry(address.to_string()).or_insert(rank);
+            *pin = (*pin).max(rank);
+        }
+    }
+
+    /// The envelope format rank pinned for `address`, if a format was used with it (#750).
+    pub fn pinned_format(&self, address: &str) -> Option<u32> {
+        self.format_pins
+            .lock()
+            .ok()
+            .and_then(|pins| pins.get(address).copied())
     }
 
     /// Whether the receive-side store-and-forward gate is on (epic #200, story #212): the
@@ -330,12 +355,46 @@ impl BingleApiLocalImpl {
                     continue;
                 }
             };
-            let sealed = match bingle_core::crypto::sealed_envelope::seal_from_private_key(
-                private_key,
-                recipient_pub,
-                sent_time,
-                text,
+            // Choose the format from the keys the recipient has published, never below the format
+            // already used with it (#750). No key can be published yet: the post-quantum suite's
+            // key (#751) is the first, and #751 reads it here.
+            let pinned = self.pinned_format(&address);
+            let format = match choose_envelope(
+                Some(NO_PUBLISHED_SUITES),
+                pinned,
+                deprecation::now_secs(),
             ) {
+                Choice::Use(format) => format,
+                Choice::Wait => {
+                    tracing::warn!(
+                        "[forward_to_mailbox] the keys '{handle}' published can't be read; will retry"
+                    );
+                    notes.push(format!(
+                        "could not read the keys '{handle}' published; will retry"
+                    ));
+                    continue;
+                }
+                Choice::NeedsUpdate => {
+                    tracing::warn!(
+                        "[forward_to_mailbox] '{handle}' reads no format this app may send"
+                    );
+                    notes.push(format!(
+                        "'{handle}' needs to update Bingler to receive messages while offline"
+                    ));
+                    continue;
+                }
+            };
+            let sealed = match format {
+                EnvelopeFormat::V1X25519 => {
+                    bingle_core::crypto::sealed_envelope::seal_from_private_key(
+                        private_key,
+                        recipient_pub,
+                        sent_time,
+                        text,
+                    )
+                }
+            };
+            let sealed = match sealed {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     tracing::warn!(
@@ -350,6 +409,7 @@ impl BingleApiLocalImpl {
                     if let Ok(mut guard) = self.forwarded_messages.lock() {
                         guard.insert((message_id.to_string(), handle.clone()));
                     }
+                    self.pin_format(&address, format.rank());
                     tracing::info!(
                         "[forward_to_mailbox] posted message {message_id} to '{handle}' Mailbox"
                     );
@@ -453,6 +513,27 @@ impl BingleApiLocalImpl {
             }
         };
         let bgl = AlgoBingle::new(ops, self.config().app_id, self.config().asset_id);
+        // Our own handle is the recipient of everything in our Mailbox.
+        let own_handle = self.sender_handle().ok();
+
+        // Accumulate into a structure kept ordered by `Message::order_time` (#69). The key pairs that
+        // time with a read-sequence number, so messages with equal times keep their read order and
+        // none are dropped.
+        let mut read: BTreeMap<(i64, u64), Message> = BTreeMap::new();
+        let mut sequence: u64 = 0;
+        // First the envelopes kept because an earlier version couldn't read them (#750), which need
+        // no node: any this build reads are opened and stored like new ones; the rest are kept.
+        for bytes in self.take_held_envelopes() {
+            if let Some(message) =
+                self.open_mailbox_entry(private_key, &bytes, &bgl, own_handle.as_deref())
+            {
+                observer.on_poll_progress(MailboxPollProgress::Read(Box::new(message.clone())));
+                read.insert((message.order_time(), sequence), message);
+                sequence += 1;
+            }
+        }
+        let held_before = self.held_envelope_count();
+
         // `mut`: post/pop take `&mut self` — on the discovered transport they fail over to another
         // node and re-resolve, which mutates the retained node set / active client.
         // A node is configured, so failing to build the client means none could be resolved or
@@ -463,19 +544,12 @@ impl BingleApiLocalImpl {
             Err(e) => {
                 tracing::warn!("[poll_mailbox] could not connect to a Mailbox node ({e})");
                 return Ok(MailboxPoll {
-                    messages: Vec::new(),
+                    messages: read.into_values().collect(),
                     status: MailboxPollStatus::Unreachable(e.to_string()),
+                    held: 0,
                 });
             }
         };
-        // Our own handle is the recipient of everything in our Mailbox.
-        let own_handle = self.sender_handle().ok();
-
-        // Accumulate into a structure kept ordered by `Message::order_time` (#69). The key pairs that
-        // time with a read-sequence number, so messages with equal times keep their read order and
-        // none are dropped.
-        let mut read: BTreeMap<(i64, u64), Message> = BTreeMap::new();
-        let mut sequence: u64 = 0;
         // Read in batches with `take` while the node has it (Sidewinder #626): one transaction, and so
         // one finality wait, per batch rather than per message. Otherwise one `pop` per message, and
         // a last empty one.
@@ -534,7 +608,43 @@ impl BingleApiLocalImpl {
         Ok(MailboxPoll {
             messages: read.into_values().collect(),
             status,
+            held: self.held_envelope_count().saturating_sub(held_before),
         })
+    }
+
+    /// Keep an envelope this build can't read, to open after an update (#750). At most
+    /// [`MAX_HELD_ENVELOPES`] are kept; past that the oldest is dropped.
+    fn hold_envelope(&self, bytes: &[u8]) {
+        if let Ok(mut held) = self.held_envelopes.lock() {
+            if held.len() >= MAX_HELD_ENVELOPES {
+                tracing::warn!(
+                    "[poll_mailbox] {MAX_HELD_ENVELOPES} messages are waiting for an update; dropping the oldest"
+                );
+                held.remove(0);
+            }
+            held.push(bytes.to_vec());
+        }
+    }
+
+    /// Remove and return every kept envelope, oldest first.
+    fn take_held_envelopes(&self) -> Vec<Vec<u8>> {
+        self.held_envelopes
+            .lock()
+            .map(|mut held| std::mem::take(&mut *held))
+            .unwrap_or_default()
+    }
+
+    /// How many Mailbox messages are kept until an update can read them (#750). The app can tell
+    /// the user to update to read them.
+    pub fn held_envelope_count(&self) -> usize {
+        self.held_envelopes.lock().map_or(0, |held| held.len())
+    }
+
+    /// Keep `bytes` as an envelope waiting for an update, as a Mailbox read does. For tests that
+    /// load the state with envelopes a newer sender wrote.
+    #[doc(hidden)]
+    pub fn hold_envelope_for_tests(&self, bytes: &[u8]) {
+        self.hold_envelope(bytes);
     }
 
     /// Open one message read from the Mailbox, attribute it to its sender, and store it, returning it;
@@ -548,17 +658,36 @@ impl BingleApiLocalImpl {
         bgl: &AlgoBingle,
         own_handle: Option<&str>,
     ) -> Option<Message> {
-        let opened =
-            match bingle_core::crypto::sealed_envelope::unseal_with_private_key(private_key, bytes)
-            {
-                Ok(o) => o,
-                Err(e) => {
-                    tracing::warn!(
-                        "[poll_mailbox] failed to open a mailbox message ({e}); dropping"
-                    );
-                    return None;
-                }
-            };
+        // An envelope version 1 past its stop-accepting cut-off is refused (#750, #753).
+        if bytes.first() == Some(&ENVELOPE_VERSION)
+            && !format_standing(FormatId::EnvelopeV1, deprecation::now_secs()).may_accept()
+        {
+            tracing::warn!(
+                "[poll_mailbox] dropping a message in envelope version 1, which is retired"
+            );
+            return None;
+        }
+        let opened = match bingle_core::crypto::sealed_envelope::unseal_with_private_key(
+            private_key,
+            bytes,
+        ) {
+            Ok(o) => o,
+            // A newer sender used a version or suite this build can't read. The read removed it
+            // from the node, so keep it to open after an update rather than lose it (#750).
+            Err(
+                e @ (EnvelopeOpenError::UnknownVersion(_) | EnvelopeOpenError::UnknownSuite(_)),
+            ) => {
+                tracing::warn!(
+                    "[poll_mailbox] keeping a message this version can't read ({e}) until an update"
+                );
+                self.hold_envelope(bytes);
+                return None;
+            }
+            Err(e) => {
+                tracing::warn!("[poll_mailbox] failed to open a mailbox message ({e}); dropping");
+                return None;
+            }
+        };
 
         // Attribute the message to the sender's handle, resolved from the authenticated sender
         // address; fall back to the address string when the handle cannot be resolved.

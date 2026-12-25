@@ -340,15 +340,15 @@ fn drained(messages: Vec<Message>) -> MailboxPoll {
     MailboxPoll {
         messages,
         status: MailboxPollStatus::Drained,
+        held: 0,
     }
 }
 
 /// A poll that could not reach the node.
 fn unreachable() -> MailboxPoll {
-    MailboxPoll {
-        messages: vec![],
-        status: MailboxPollStatus::Unreachable("node not reachable".to_string()),
-    }
+    MailboxPoll::empty(MailboxPollStatus::Unreachable(
+        "node not reachable".to_string(),
+    ))
 }
 
 /// A message as a Mailbox read stores it: received, store-and-forward, with a delivered time.

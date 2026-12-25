@@ -6,6 +6,9 @@ pub mod alg;
 #[path = "crypto/alg_dummy_scheme.rs"]
 pub mod alg_dummy_scheme;
 
+#[path = "crypto/format_choice.rs"]
+pub mod format_choice;
+
 #[path = "crypto/hpke_seal.rs"]
 pub mod hpke_seal;
 
