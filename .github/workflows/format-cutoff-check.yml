@@ -1,0 +1,32 @@
+name: format-cutoff-check
+
+# Weekly: open an issue when a format replacement's cut-off is close, so its date is confirmed or
+# moved before newer nodes stop initiating with the old format (issue #753). See
+# scripts/check_format_cutoffs.sh and spec/deprecation_policy.md.
+on:
+  schedule:
+    - cron: "0 20 * * 0"   # Sundays 20:00 UTC (Monday morning in New Zealand)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check format cut-offs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check_format_cutoffs.sh

@@ -17,6 +17,9 @@ pub mod periodic_task;
 pub mod reusable_mock_api;
 pub mod version;
 
+#[path = "deprecation.rs"]
+pub mod deprecation;
+
 #[path = "cli_parse_test.rs"]
 pub mod cli_parse_test;
 

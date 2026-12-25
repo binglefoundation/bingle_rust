@@ -653,6 +653,8 @@ This causes the epoch number to be incremented, indicating a new configuration -
 
 Signed and encrypted formats name their algorithms with identifiers from one registry, or carry a version that fixes them; an unknown identifier is an error, never a guess. Signatures on Bingle records are checked against the signing address, so a rekeyed address verifies with its authorised key. See [algorithm_ids.md](algorithm_ids.md) for the registry and the rules.
 
+Old formats are retired quickly. When a format is replaced, a node that has the replacement stops initiating with the old format 30 days after the replacement went live in both app stores, and stops accepting it 60 days after; upgrading always fixes an old client. See [deprecation_policy.md](deprecation_policy.md).
+
 # Blockchain interface
 
 Bingle uses a DAPP and asset (BINGLE$) on the Algorand blockchain to provide a PKI, user identification by handle, root relay IP lookup, fee collection and relay payment.

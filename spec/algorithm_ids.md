@@ -8,7 +8,7 @@ The code is `bingle_core::crypto::alg`. Signature schemes, typed keys and typed 
 
 - **In use:** implemented; formats may write it.
 - **Reserved:** the number is set aside for a planned algorithm. Not implemented: readers refuse it like any unknown identifier. The details may change until the algorithm is implemented, when the entry becomes in use.
-- **Retired:** no longer written or accepted (after its sunset, see the deprecation policy, #753). The number is never reused.
+- **Retired:** no longer written or accepted (after its sunset, see [deprecation_policy.md](deprecation_policy.md)). The number is never reused.
 
 ## Signature schemes
 
@@ -69,7 +69,7 @@ Until #752, the live message signature, the distributed database (DDB) advert an
 ## Rules
 
 - A reader that meets an identifier or version it doesn't know refuses the record with an explicit error. It never falls back to another algorithm.
-- Readers keep reading every version still in use. A version or identifier stops being read only at its sunset, under the deprecation policy (#753).
+- Readers keep reading every version still in use. A version or identifier stops being initiated, then accepted, only at the cut-offs in [deprecation_policy.md](deprecation_policy.md).
 - Adding an algorithm means a row here and an implementation. It doesn't change any format that already carries an identifier. A signature scheme's implementation goes in the shared `blockchain_address_auth` crate, so Bingle, Sidewinder and the relays all verify it; an envelope suite's goes in `bingle_core`.
 - Code reads typed keys and signatures through `Schemes` (`Schemes::new()` in production). A test registers a dummy scheme with it (the shared crate's test-only `test-support` feature) to show the code handles a new scheme with no other change. Production code never registers schemes.
 - Senders choose the format and algorithm from what the recipient can read on chain, never lower than they have used with that recipient before (#750).
