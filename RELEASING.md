@@ -100,6 +100,17 @@ Move the app's version and its `react-native-bingle-jsi` dependency to the relea
 
 [`POST_RELEASE_CHECKS.md`](POST_RELEASE_CHECKS.md) lists the checks that can only run after a release: on a device, in the app, or on MainNet. `scripts/release.sh` prints the ones for changes the release ships when it finishes (entries in both the released commit and staging, so a check for a change merged after the released commit waits for the next release). Run each one whose change this release ships, post the result on its issue, and remove the entry once it passes.
 
+### Retiring a format
+
+The policy is [`spec/deprecation_policy.md`](spec/deprecation_policy.md). A node that has a format's replacement stops initiating with the old format 30 days after the replacement went live, and stops accepting it 60 days after.
+
+1. **Ship the replacement.** Release the app version that writes the new format. Roll the relays (and the Sidewinder nodes) first, so they read it before any client writes it.
+2. **Wait until it is live in both stores.** Note the date the app version is live in both the App Store and Google Play.
+3. **Open a tracking issue** for the replacement's dates, for example "Retire `envelope-v1`: cut-offs from 2027-03-01".
+4. **Add the entry in a later release.** Add `Replacement { format, live_since, issue }` to `REPLACEMENTS` in `bingle_core::util::deprecation`, with that date and the tracking issue. Give both cut-off dates in the release notes.
+5. **Before each cut-off**, the weekly `format-cutoff-check` workflow opens an issue (from 21 days before the stop-initiating date). Confirm the date, and that no build in App Store review still needs the old format, or move `live_since` in a release before the cut-off. To see what is due at any time: `scripts/check_format_cutoffs.sh --dry-run`.
+6. **After the stop-accepting date**, a later release can remove the code for the old format. Keep the entry, and never reuse the format id.
+
 ## What is published
 
 | Package | Registry | What it is |
