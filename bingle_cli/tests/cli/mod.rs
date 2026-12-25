@@ -41,6 +41,8 @@ pub mod maildir;
 pub mod mailer;
 #[path = "passphrase_args.rs"]
 pub mod passphrase_args;
+#[path = "relay_dtls13.rs"]
+pub mod relay_dtls13;
 #[path = "relay_ipv6.rs"]
 pub mod relay_ipv6;
 #[path = "roll_guard.rs"]

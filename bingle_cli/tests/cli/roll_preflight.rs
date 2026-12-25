@@ -606,3 +606,34 @@ pub fn dtls13_accept_takes_only_0_or_1() {
         "no stack is touched"
     );
 }
+
+#[test]
+pub fn dtls13_accept_1_is_refused_on_mainnet() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&["--dtls13-accept", "1"], None);
+    let text = printed(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("--dtls13-accept 1 is for TestNet only"),
+        "{text}"
+    );
+    assert!(
+        roll.log().is_empty(),
+        "no stack is touched: {:?}",
+        roll.log()
+    );
+}
+
+#[test]
+pub fn dtls13_accept_0_rolls_on_mainnet() {
+    let roll = Roll::with_gateway();
+    let out = roll.run(&["--dtls13-accept", "0"], None);
+    let text = printed(&out);
+    assert!(out.status.success(), "the roll failed: {text}");
+    assert!(
+        roll.log()
+            .contains(&"roll relay-2 executed dtls13 0".to_string()),
+        "{:?}",
+        roll.log()
+    );
+}

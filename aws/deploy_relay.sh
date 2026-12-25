@@ -32,7 +32,8 @@
 #                          is not yet registered on the configured app (no manual `bingle_cli migrate`)
 #   --dtls13-accept <0|1>  1 starts the relay with --dtls13-accept, so it answers DTLS 1.3 as well
 #                          as 1.2 (#770); 0 turns that off. Left out, an existing stack keeps its
-#                          Dtls13Accept value and a new one gets 0
+#                          Dtls13Accept value and a new one gets 0. 1 is refused for a relay
+#                          whose node file is a MainNet one (TestNet field tests only, #762)
 #   --gateway-tag <tag>    With --redeploy-only, on an express relay stack that runs the email gateway
 #                          (#672): also push the gateway image <gateway-repo-name>:<tag> and change
 #                          the stack's GatewayImageUri in the same change set as ImageUri, so the
@@ -194,6 +195,29 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
     REDEPLOY_TEMPLATE="aws/relay_stack.yaml"
   fi
   echo "[deploy] Stack '$STACK_NAME' was made from $REDEPLOY_TEMPLATE"
+fi
+
+# A full deploy names every parameter, so it keeps the stack's Dtls13Accept unless --dtls13-accept
+# changes it (a stack from before the parameter reads as None, which is 0). A redeploy left without
+# the option keeps the stack's value through the change set.
+stack_parameter() { # <key>: the stack's value of that parameter, or None
+  aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='$1'] | [0].ParameterValue" --output text
+}
+if [[ $REDEPLOY_ONLY -eq 0 && -z "$DTLS13_ACCEPT" ]]; then
+  DTLS13_ACCEPT=0
+  if [[ $STACK_EXISTS -eq 1 && "$(stack_parameter Dtls13Accept)" == 1 ]]; then
+    DTLS13_ACCEPT=1
+  fi
+fi
+# DTLS 1.3 is for field tests on TestNet until #762 turns it on, so refuse to turn it on for a
+# MainNet relay, which runs a MainNet node file. Turning it off is always allowed.
+if [[ "$DTLS13_ACCEPT" == 1 ]]; then
+  RELAY_NODE_FILE=$NODE_FILE
+  [[ $REDEPLOY_ONLY -eq 1 ]] && RELAY_NODE_FILE=$(stack_parameter NodeFile)
+  if [[ "$RELAY_NODE_FILE" == *mainnet* ]]; then
+    echo "[deploy] ✗ --dtls13-accept 1 is for TestNet relays only, and '$STACK_NAME' runs the MainNet node file $RELAY_NODE_FILE (#762)." >&2
+    exit 1
+  fi
 fi
 
 # --gateway-tag changes the gateway image of a relay stack that already runs it: only an express
@@ -463,14 +487,6 @@ else
   DEPLOYMENT_BEFORE=""
   if [[ $STACK_EXISTS -eq 1 ]]; then
     DEPLOYMENT_BEFORE=$(primary_deployment_id)
-  fi
-  # A full deploy names every parameter, so keep the stack's Dtls13Accept unless --dtls13-accept
-  # changes it (a stack from before the parameter reads as None, which is 0).
-  if [[ -z "$DTLS13_ACCEPT" ]]; then
-    DTLS13_ACCEPT=0
-    if [[ $STACK_EXISTS -eq 1 && "$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='Dtls13Accept'] | [0].ParameterValue" --output text)" == 1 ]]; then
-      DTLS13_ACCEPT=1
-    fi
   fi
   if [[ $EXPRESS -eq 1 ]]; then
     TEMPLATE_FILE="aws/relay_express.yaml"
