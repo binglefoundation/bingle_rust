@@ -79,6 +79,15 @@ check "a parameter without =value refuses" 2 "$?"
 changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params6.json" 2>/dev/null
 check "no image parameter refuses" 2 "$?"
 
+# a setting changed in the same change set as the image: a new parameter given a value takes it, and
+# an existing one given a value changes (Dtls13Accept, set by roll_relays.sh --dtls13-accept)
+changeset_parameters "$FIXTURES/template_summary.json" "$FIXTURES/stack.json" "$tmp/params7.json" ImageUri=x NewSetting=0 NatMode=Full 2>"$tmp/notes7"
+check "a setting with the image builds" 0 "$?"
+check "a setting with the image: given values set, the rest previous" \
+  'ImageUri=x Handle=previous Passphrase=previous NatMode=Full NewSetting=0' \
+  "$(python3 -c 'import json,sys; print(" ".join(p["ParameterKey"] + "=" + ("previous" if p.get("UsePreviousValue") else p["ParameterValue"]) for p in json.load(open(sys.argv[1]))))' "$tmp/params7.json")"
+check "a new parameter given a value is not reported as taking its default" 0 "$(grep -c "NewSetting takes its default" "$tmp/notes7")"
+
 # changeset_apply's flow, with aws stubbed by a function: it logs each call and serves the fixture
 # named by STUB_CHANGESET as the change set. Nothing reaches AWS.
 STUB_LOG="$tmp/aws.log"

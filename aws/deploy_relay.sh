@@ -30,6 +30,10 @@
 #                          has an InstanceType parameter), and --express must agree with it
 #   --auto-migrate         At start, migrate the relay account from a blessed ancestor app when it
 #                          is not yet registered on the configured app (no manual `bingle_cli migrate`)
+#   --dtls13-accept <0|1>  1 starts the relay with --dtls13-accept, so it answers DTLS 1.3 as well
+#                          as 1.2 (#770); 0 turns that off. Left out, an existing stack keeps its
+#                          Dtls13Accept value and a new one gets 0. 1 is refused for a relay
+#                          whose node file is a MainNet one (TestNet field tests only, #762)
 #   --gateway-tag <tag>    With --redeploy-only, on an express relay stack that runs the email gateway
 #                          (#672): also push the gateway image <gateway-repo-name>:<tag> and change
 #                          the stack's GatewayImageUri in the same change set as ImageUri, so the
@@ -75,6 +79,7 @@ ROLLOUT_TIMEOUT=600
 TAG="latest"
 EXPRESS=0
 AUTO_MIGRATE=0
+DTLS13_ACCEPT=""
 NO_BUILD=0
 YES=0
 DRY_RUN=0
@@ -105,6 +110,7 @@ usage() {
   echo "  --no-build             Deploy the local image <repo-name>:<tag> instead of building it"
   echo "  --express              Use simplified Fargate-based deployment (faster)"
   echo "  --auto-migrate         At start, migrate the relay account from a blessed ancestor app if needed"
+  echo "  --dtls13-accept <0|1>  1 answers DTLS 1.3 as well as 1.2; left out, an existing stack keeps its value"
   echo "  --cost-tag <tag>       Cost allocation tag (default: $COST_TAG)"
   echo "  --gateway-tag <tag>    With --redeploy-only, also change the email gateway's image, in the same change set"
   echo "  --gateway-repo-name <name>  ECR repository of the gateway image (default: $GATEWAY_REPO_NAME)"
@@ -127,6 +133,7 @@ while [[ $# -gt 0 ]]; do
     --no-build) NO_BUILD=1; shift ;;
     --express) EXPRESS=1; shift ;;
     --auto-migrate) AUTO_MIGRATE=1; shift ;;
+    --dtls13-accept) DTLS13_ACCEPT="${2:-}"; shift 2 ;;
     --cost-tag) COST_TAG="$2"; shift 2 ;;
     --yes) YES=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -141,6 +148,10 @@ done
 # without one).
 if [[ -z "$HANDLE" ]] || [[ -z "$PASSPHRASE" && $REDEPLOY_ONLY -eq 0 ]]; then
   echo "Error: --handle is required, and --passphrase unless --redeploy-only."
+  usage
+fi
+if [[ -n "$DTLS13_ACCEPT" && "$DTLS13_ACCEPT" != 0 && "$DTLS13_ACCEPT" != 1 ]]; then
+  echo "Error: --dtls13-accept takes 0 or 1."
   usage
 fi
 if [[ $REDEPLOY_ONLY -eq 0 && ( $DRY_RUN -eq 1 || $YES -eq 1 || -n "$GATEWAY_TAG" ) ]]; then
@@ -184,6 +195,29 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
     REDEPLOY_TEMPLATE="aws/relay_stack.yaml"
   fi
   echo "[deploy] Stack '$STACK_NAME' was made from $REDEPLOY_TEMPLATE"
+fi
+
+# A full deploy names every parameter, so it keeps the stack's Dtls13Accept unless --dtls13-accept
+# changes it (a stack from before the parameter reads as None, which is 0). A redeploy left without
+# the option keeps the stack's value through the change set.
+stack_parameter() { # <key>: the stack's value of that parameter, or None
+  aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='$1'] | [0].ParameterValue" --output text
+}
+if [[ $REDEPLOY_ONLY -eq 0 && -z "$DTLS13_ACCEPT" ]]; then
+  DTLS13_ACCEPT=0
+  if [[ $STACK_EXISTS -eq 1 && "$(stack_parameter Dtls13Accept)" == 1 ]]; then
+    DTLS13_ACCEPT=1
+  fi
+fi
+# DTLS 1.3 is for field tests on TestNet until #762 turns it on, so refuse to turn it on for a
+# MainNet relay, which runs a MainNet node file. Turning it off is always allowed.
+if [[ "$DTLS13_ACCEPT" == 1 ]]; then
+  RELAY_NODE_FILE=$NODE_FILE
+  [[ $REDEPLOY_ONLY -eq 1 ]] && RELAY_NODE_FILE=$(stack_parameter NodeFile)
+  if [[ "$RELAY_NODE_FILE" == *mainnet* ]]; then
+    echo "[deploy] ✗ --dtls13-accept 1 is for TestNet relays only, and '$STACK_NAME' runs the MainNet node file $RELAY_NODE_FILE (#762)." >&2
+    exit 1
+  fi
 fi
 
 # --gateway-tag changes the gateway image of a relay stack that already runs it: only an express
@@ -250,6 +284,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
     echo "[deploy] Dry run: and gateway image $GATEWAY_IMAGE_REF"
     IMAGE_PARAMS+=("GatewayImageUri=$GATEWAY_IMAGE_REF")
   fi
+  [[ -n "$DTLS13_ACCEPT" ]] && IMAGE_PARAMS+=("Dtls13Accept=$DTLS13_ACCEPT")
   changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" "$YES" 1 "${IMAGE_PARAMS[@]}" || exit 1
   exit 0
 fi
@@ -439,6 +474,7 @@ if [[ $REDEPLOY_ONLY -eq 1 ]]; then
   DEPLOYMENT_BEFORE=$(primary_deployment_id)
   IMAGE_PARAMS=("ImageUri=$IMAGE_REF")
   [[ -n "$GATEWAY_IMAGE_REF" ]] && IMAGE_PARAMS+=("GatewayImageUri=$GATEWAY_IMAGE_REF")
+  [[ -n "$DTLS13_ACCEPT" ]] && IMAGE_PARAMS+=("Dtls13Accept=$DTLS13_ACCEPT")
   if ! changeset_apply "$STACK_NAME" "$REGION" "$REDEPLOY_TEMPLATE" "$YES" 0 "${IMAGE_PARAMS[@]}"; then
     [[ "$CS_RESULT" == update-failed ]] && show_relay_failure_logs
     exit 1
@@ -468,7 +504,8 @@ else
         NatMode="$NAT_MODE" \
         NodeFile="$NODE_FILE" \
         CostTag="$COST_TAG" \
-        AutoMigrate="$AUTO_MIGRATE"; then
+        AutoMigrate="$AUTO_MIGRATE" \
+        Dtls13Accept="$DTLS13_ACCEPT"; then
       show_relay_failure_logs
       exit 1
     fi
@@ -489,7 +526,8 @@ else
         NatMode="$NAT_MODE" \
         NodeFile="$NODE_FILE" \
         CostTag="$COST_TAG" \
-        AutoMigrate="$AUTO_MIGRATE"; then
+        AutoMigrate="$AUTO_MIGRATE" \
+        Dtls13Accept="$DTLS13_ACCEPT"; then
       show_relay_failure_logs
       exit 1
     fi

@@ -45,6 +45,12 @@ Parameters:
     AllowedValues: [ '0', '1' ]
     Description: "'1' migrates the relay account from a blessed ancestor app at start, when it is not yet registered on the configured app"
 
+  Dtls13Accept:
+    Type: String
+    Default: '0'
+    AllowedValues: [ '0', '1' ]
+    Description: "'1' starts the relay with --dtls13-accept, so it answers DTLS 1.3 as well as 1.2 (#770). Set with aws/deploy_relay.sh or scripts/roll_relays.sh --dtls13-accept"
+
   LatestECSAMI:
     Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
     Default: '/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id'
@@ -342,6 +348,8 @@ Resources:
               Value: '1'
             - Name: AUTO_MIGRATE
               Value: !Ref AutoMigrate
+            - Name: DTLS13_ACCEPT
+              Value: !Ref Dtls13Accept
           Secrets:
             - Name: PASSPHRASE
               ValueFrom: !Ref RelayPassphraseSecret

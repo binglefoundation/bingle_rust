@@ -16,7 +16,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-const STACK: &str = "bingle-relay-test";
+pub const STACK: &str = "bingle-relay-test";
 const ENI: &str = "eni-0123456789abcdef0";
 const IMAGE: &str = "111111111111.dkr.ecr.us-east-1.amazonaws.com/bingle-relay@sha256:bbbb";
 
@@ -35,6 +35,8 @@ case "$1 $2" in
   "cloudformation describe-stacks")
     if [[ "$query" == *InstanceType* ]]; then
       if [[ "$STUB_MODE" == ec2 ]]; then echo t4g.micro; else echo None; fi
+    elif [[ "$query" == *NodeFile* ]]; then
+      echo "$STUB_NODE_FILE"
     elif [[ "$args" == *"--output json"* ]]; then
       cat "$STUB_FIXTURES/stack.json"
     fi ;;
@@ -84,17 +86,25 @@ fn write_exe(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
-struct Deploy {
+/// The deploy harness, shared with relay_dtls13.rs. `node_file` is the stack's NodeFile.
+pub struct Deploy {
     dir: TempDir,
     mode: &'static str,
     eni_ipv6: u32,
     subnet_ipv6: &'static str,
     assign_fails: bool,
+    pub node_file: &'static str,
+}
+
+impl Default for Deploy {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Deploy {
     /// An ec2 stack whose interface has no IPv6 address, on a subnet with an IPv6 block.
-    fn new() -> Deploy {
+    pub fn new() -> Deploy {
         let dir = tempfile::tempdir().expect("tempdir");
         for sub in ["stubs", "state", "tmp"] {
             fs::create_dir_all(dir.path().join(sub)).expect("mkdir");
@@ -111,10 +121,11 @@ impl Deploy {
             eni_ipv6: 0,
             subnet_ipv6: "2600:1f18:abcd:1200::/64",
             assign_fails: false,
+            node_file: "/app/nodely_staging_testnet_node.json",
         }
     }
 
-    fn run(&self, extra: &[&str]) -> Output {
+    pub fn run(&self, extra: &[&str]) -> Output {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let path = format!(
             "{}:{}",
@@ -152,6 +163,7 @@ impl Deploy {
                 if self.assign_fails { "1" } else { "0" },
             )
             .env("STUB_IMAGE", IMAGE)
+            .env("STUB_NODE_FILE", self.node_file)
             .env("STUB_LOG", self.dir.path().join("log"))
             .env("STUB_STATE", self.dir.path().join("state"))
             .env(
@@ -162,7 +174,7 @@ impl Deploy {
             .expect("run deploy_relay.sh")
     }
 
-    fn log(&self) -> Vec<String> {
+    pub fn log(&self) -> Vec<String> {
         fs::read_to_string(self.dir.path().join("log"))
             .expect("read log")
             .lines()
@@ -171,7 +183,7 @@ impl Deploy {
     }
 }
 
-fn printed(out: &Output) -> String {
+pub fn printed(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),

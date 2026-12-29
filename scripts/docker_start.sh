@@ -21,6 +21,8 @@ set -euo pipefail
 #   NAT_MODE    - Direct|Full|Restricted (default Direct)
 #   AUTO_MIGRATE - set to 1 to pass --auto-migrate: at start, migrate the account from a blessed
 #                  ancestor app when it is not yet registered on the configured app
+#   DTLS13_ACCEPT - set to 1 to pass --dtls13-accept: answer DTLS 1.3 as well as 1.2 when a peer
+#                  connects (#770); a relay stack sets it from its Dtls13Accept parameter
 #   BINGLE_CLI  - path of the bingle_cli binary (default /app/bingle_cli), for tests
 #   PASSPHRASE_DIR - directory for the short-lived phrase file (default /dev/shm, else TMPDIR or /tmp)
 
@@ -202,6 +204,10 @@ CMD+=("--stun-servers-file" "$STUN_FILE" "--node-file" "$NODE_FILE")
 
 if [[ "${AUTO_MIGRATE:-0}" == "1" ]]; then
   CMD+=("--auto-migrate")
+fi
+
+if [[ "${DTLS13_ACCEPT:-0}" == "1" ]]; then
+  CMD+=("--dtls13-accept")
 fi
 
 if [[ "${AWS:-0}" == "1" ]]; then
