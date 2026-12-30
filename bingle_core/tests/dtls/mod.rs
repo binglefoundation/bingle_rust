@@ -123,6 +123,8 @@ pub mod dtls13_switches;
 
 #[path = "dtls_debug_unified_header.rs"]
 pub mod dtls_debug_unified_header;
+#[path = "dtls_mtu.rs"]
+pub mod dtls_mtu;
 
 #[path = "network_mux_ipv4_port_claim.rs"]
 pub mod network_mux_ipv4_port_claim;

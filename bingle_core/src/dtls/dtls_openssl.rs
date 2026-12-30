@@ -931,6 +931,20 @@ pub mod openssl_impl {
         }
     }
 
+    /// Fix the session's MTU at `DTLS_MTU`, so OpenSSL sizes handshake datagrams to fit any IPv6
+    /// path, relayed or not, instead of its 256-byte minimum (#790). OpenSSL sets the MTU per
+    /// connection, not per context, and keeps it through the clear at handshake start only with
+    /// `SslOptions::NO_QUERY_MTU`, which both contexts set (see `dtls_mtu`).
+    fn set_dtls_mtu(ssl: &mut openssl::ssl::SslRef) {
+        if let Err(e) = ssl.set_mtu(crate::dtls::dtls_mtu::DTLS_MTU) {
+            tracing::warn!(
+                "[DtlsOpenSsl] set_mtu({}) failed: {}",
+                crate::dtls::dtls_mtu::DTLS_MTU,
+                e
+            );
+        }
+    }
+
     // trace at ERROR level when using these
     #[inline]
     pub fn configure_dtls12_connector(
@@ -945,7 +959,11 @@ pub mod openssl_impl {
             builder.set_security_level(0);
         }
         builder.set_options(
-            SslOptions::NO_DTLSV1 | SslOptions::NO_COMPRESSION | SslOptions::NO_RENEGOTIATION,
+            SslOptions::NO_DTLSV1
+                | SslOptions::NO_COMPRESSION
+                | SslOptions::NO_RENEGOTIATION
+                // Keeps the MTU set on each Ssl (dtls_mtu, #790) through the clear at handshake start.
+                | SslOptions::NO_QUERY_MTU,
         );
         builder
             .set_min_proto_version(Some(openssl::ssl::SslVersion::DTLS1_2))
@@ -970,7 +988,11 @@ pub mod openssl_impl {
             builder.set_keylog_callback(keylog_callback("server", handle));
         }
         builder.set_options(
-            SslOptions::NO_DTLSV1 | SslOptions::NO_COMPRESSION | SslOptions::NO_RENEGOTIATION,
+            SslOptions::NO_DTLSV1
+                | SslOptions::NO_COMPRESSION
+                | SslOptions::NO_RENEGOTIATION
+                // Keeps the MTU set on each Ssl (dtls_mtu, #790) through the clear at handshake start.
+                | SslOptions::NO_QUERY_MTU,
         );
         builder
             .set_min_proto_version(Some(openssl::ssl::SslVersion::DTLS1_2))
@@ -2502,6 +2524,7 @@ pub mod openssl_impl {
                 );
                 let mut ssl = openssl::ssl::Ssl::new(acceptor.context()).expect("ssl new");
                 ssl.set_accept_state();
+                set_dtls_mtu(&mut ssl);
                 // The cookie callbacks bind the cookie to this peer's endpoint key.
                 ssl.set_ex_data(
                     peer_key_index,
@@ -2796,6 +2819,7 @@ pub mod openssl_impl {
                 .into_ssl("localhost")
                 .map_err(|e| e.to_string())?;
             ssl.set_connect_state();
+            set_dtls_mtu(&mut ssl);
 
             // Create SslStream and publish writer/worker in peer_states BEFORE the handshake.
             let (stream_arc, peer_handle, owner_generation) = {
