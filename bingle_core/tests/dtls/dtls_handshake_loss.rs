@@ -277,9 +277,12 @@ pub fn dtls13_a_lost_first_server_hello_fragment_is_sent_again() {
 #[ntest::timeout(30_000)]
 #[test]
 #[cfg(not(target_os = "ios"))]
-pub fn dtls13_a_lost_later_server_hello_fragment_is_sent_again() {
+pub fn dtls13_a_lost_later_fragment_of_the_server_flight_is_sent_again() {
     let p = pair(true);
-    let (rule, lost) = lose_nth(4, |d| handshake_type(d) == Some(SERVER_HELLO));
+    // At the 1,225-byte MTU (#790) the ServerHello fits one datagram, and the server's encrypted
+    // flight (EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify, Finished)
+    // takes two: lose the second.
+    let (rule, lost) = lose_nth(2, is_encrypted_dtls13);
     p.server_mux.set_drop_for_tests(Some(rule));
     send_recovers_dtls13(&p, &lost);
 }

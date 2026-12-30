@@ -53,6 +53,20 @@ pub fn peers_seeing_hello(
     accept: bool,
     on_hello: impl Fn(&dyn Dtls, &NetworkEndpoint) + Send + Sync + 'static,
 ) -> Peers {
+    peers_receiving(originate, accept, move |server, from, data| {
+        if data == b"hello" {
+            on_hello(server, from);
+        }
+    })
+}
+
+/// As [`peers`], also calling `on_message` on the server's receive path with every message it
+/// receives (`delivered` is still set by "hello" alone).
+pub fn peers_receiving(
+    originate: bool,
+    accept: bool,
+    on_message: impl Fn(&dyn Dtls, &NetworkEndpoint, &[u8]) + Send + Sync + 'static,
+) -> Peers {
     let certs = pki::generate_ed25519_test_certs();
     let server_mux = Arc::new(UdpNetworkMux::bind(("127.0.0.1", 0)).expect("bind server mux"));
     let server_addr = server_mux.local_addr().expect("server addr");
@@ -66,8 +80,8 @@ pub fn peers_seeing_hello(
         .with_ca_cert(certs.ca_crt.clone())
         .with_handle_peer_certificate(mock_peer_cert_handler)
         .with_handle_message(Arc::new(move |server, from, _issuer, data| {
+            on_message(server, from, data);
             if data == b"hello" {
-                on_hello(server, from);
                 seen.store(true, Ordering::SeqCst);
             }
         }));
