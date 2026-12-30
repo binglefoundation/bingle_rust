@@ -4,7 +4,12 @@
 //! peers stop talking to it, and upgrading always fixes that. Nothing is read from the chain and
 //! nothing expires by itself. The policy is `spec/deprecation_policy.md`.
 //!
-//! Senders and readers apply [`format_standing`] through the format choice (#750).
+//! A new format that an older reader can't read gets a start date (issue #751): a node initiates
+//! with it only [`START_INITIATING_DAYS`] after the app that reads it went live, so a peer has had
+//! time to update before it is sent.
+//!
+//! Senders and readers apply [`format_standing`] and [`may_start`] through the format choice
+//! (#750).
 
 /// Seconds in a day.
 const DAY_SECS: u64 = 86_400;
@@ -16,8 +21,8 @@ pub const STOP_ACCEPTING_DAYS: u64 = 60;
 // A node stops initiating with a format before it stops accepting it.
 const _: () = assert!(STOP_INITIATING_DAYS < STOP_ACCEPTING_DAYS);
 
-/// A format that can be retired. The identifiers are listed in `spec/deprecation_policy.md`; an id
-/// is never reused.
+/// A format with dates: one that can be retired, or one that starts on a date. The identifiers are
+/// listed in `spec/deprecation_policy.md`; an id is never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum FormatId {
@@ -30,14 +35,17 @@ pub enum FormatId {
     /// Sidewinder's original signed-transaction form, whose 32-byte sender is taken as an Ed25519
     /// key. Replaced by the typed form tracked in the Sidewinder repository.
     SidewinderUntypedTransaction = 0x0003,
+    /// The store-and-forward envelope version 2 (#751), started on its start date.
+    EnvelopeV2 = 0x0004,
 }
 
 impl FormatId {
     /// Every format the code knows.
-    pub const ALL: [FormatId; 3] = [
+    pub const ALL: [FormatId; 4] = [
         FormatId::EnvelopeV1,
         FormatId::UntypedSignature,
         FormatId::SidewinderUntypedTransaction,
+        FormatId::EnvelopeV2,
     ];
 
     /// The 16-bit identifier.
@@ -56,6 +64,7 @@ impl FormatId {
             FormatId::EnvelopeV1 => "envelope-v1",
             FormatId::UntypedSignature => "untyped-signature",
             FormatId::SidewinderUntypedTransaction => "sidewinder-untyped-transaction",
+            FormatId::EnvelopeV2 => "envelope-v2",
         }
     }
 }
@@ -156,6 +165,48 @@ pub fn format_standing_in(
 /// The standing of `format` at `now` under the replacements in force ([`REPLACEMENTS`]).
 pub fn format_standing(format: FormatId, now: u64) -> FormatStanding {
     format_standing_in(REPLACEMENTS, format, now)
+}
+
+/// Days after the app that reads a new format went live from which a node initiates with it: as
+/// long as the old format is still initiated once replaced, so a peer has as long to update.
+pub const START_INITIATING_DAYS: u64 = STOP_INITIATING_DAYS;
+
+/// A new format's start: the date the app that reads it went live in both the App Store and Google
+/// Play. A node initiates with the format [`START_INITIATING_DAYS`] after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    /// The new format.
+    pub format: FormatId,
+    /// When the app that reads it was live in both stores (Unix seconds, UTC).
+    pub readable_since: u64,
+    /// The issue that tracks this entry's date, as for a [`Replacement`].
+    pub issue: u32,
+}
+
+impl Start {
+    /// From this time a node initiates with the format.
+    pub fn start_initiating_at(&self) -> u64 {
+        self.readable_since
+            .saturating_add(START_INITIATING_DAYS * DAY_SECS)
+    }
+}
+
+/// The start dates in force, each added by a release after the app that reads the format went live
+/// in both stores. None yet. A format that needs a start date and has no entry is never initiated.
+pub const STARTS: &[Start] = &[];
+
+/// Whether a node may initiate with `format` at `now` under `starts`: only once its start date is
+/// in `starts` and has passed.
+pub fn may_start_in(starts: &[Start], format: FormatId, now: u64) -> bool {
+    starts
+        .iter()
+        .find(|s| s.format == format)
+        .is_some_and(|s| now >= s.start_initiating_at())
+}
+
+/// Whether a node may initiate with `format` at `now` under the start dates in force ([`STARTS`]).
+pub fn may_start(format: FormatId, now: u64) -> bool {
+    may_start_in(STARTS, format, now)
 }
 
 /// The current time as Unix seconds, from this device's clock.

@@ -1,8 +1,10 @@
-// The deprecation policy in code (issue #753): format replacements and their cut-offs.
+// The deprecation policy in code (issue #753): format replacements and their cut-offs, and new
+// formats' start dates (issue #751).
 
 use bingle_core::util::deprecation::{
-    FormatId, FormatStanding, REPLACEMENTS, Replacement, STOP_ACCEPTING_DAYS, STOP_INITIATING_DAYS,
-    format_standing, format_standing_in, now_secs,
+    FormatId, FormatStanding, REPLACEMENTS, Replacement, START_INITIATING_DAYS, STARTS,
+    STOP_ACCEPTING_DAYS, STOP_INITIATING_DAYS, Start, format_standing, format_standing_in,
+    may_start, may_start_in, now_secs,
 };
 
 const DAY: u64 = 86_400;
@@ -71,7 +73,44 @@ fn format_ids_are_the_registered_ones() {
     assert_eq!(FormatId::EnvelopeV1.id(), 0x0001);
     assert_eq!(FormatId::UntypedSignature.id(), 0x0002);
     assert_eq!(FormatId::SidewinderUntypedTransaction.id(), 0x0003);
-    assert_eq!(FormatId::from_id(0x0004), None);
+    assert_eq!(FormatId::EnvelopeV2.id(), 0x0004);
+    assert_eq!(FormatId::from_id(0x0005), None);
+}
+
+#[test]
+fn a_new_format_starts_after_the_app_that_reads_it_is_live() {
+    let start = Start {
+        format: FormatId::EnvelopeV2,
+        readable_since: LIVE,
+        issue: 1,
+    };
+    assert_eq!(
+        start.start_initiating_at(),
+        LIVE + START_INITIATING_DAYS * DAY
+    );
+    // As long as an old format is still initiated once replaced.
+    assert_eq!(START_INITIATING_DAYS, STOP_INITIATING_DAYS);
+    let at = |now| may_start_in(&[start], FormatId::EnvelopeV2, now);
+    assert!(!at(LIVE));
+    assert!(!at(start.start_initiating_at() - 1));
+    assert!(at(start.start_initiating_at()));
+    // A format with no start date is never started.
+    assert!(!may_start_in(&[], FormatId::EnvelopeV2, u64::MAX));
+}
+
+#[test]
+fn the_start_dates_in_force_are_well_formed() {
+    for (i, s) in STARTS.iter().enumerate() {
+        assert_ne!(s.issue, 0, "{s:?} has no tracking issue");
+        assert!(
+            STARTS[..i].iter().all(|o| o.format != s.format),
+            "{s:?} twice"
+        );
+        assert_eq!(
+            may_start(s.format, now_secs()),
+            now_secs() >= s.start_initiating_at()
+        );
+    }
 }
 
 #[test]

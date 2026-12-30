@@ -20,9 +20,9 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use algo_ops::blockchain_address_auth::{
-    AddressAuthority, AlgorandAddress, AuthSnapshot, AuthState, AuthStates, Authorisation,
-    Authorities, Decision, DenyReason, MemoryAuthStates, Schemes, SigScheme, TypedPublicKey,
-    TypedSignature, VerifyError, verify_for_address,
+    AddressAuthority, AlgorandAddress, AuthRule, AuthSnapshot, AuthState, AuthStates,
+    Authorisation, Authorities, Decision, DenyReason, MemoryAuthStates, Schemes, SigScheme,
+    TypedPublicKey, TypedSignature, VerifyError, verify_for_address,
 };
 
 /// An identifier this build doesn't implement.
@@ -139,8 +139,46 @@ impl BingleAuthority {
     }
 }
 
+impl BingleAuthority {
+    /// The authority a store-and-forward reader uses (issue #751): Algorand's rules over `states`,
+    /// and, while no snapshot is held for an address, its own key.
+    ///
+    /// A reader doesn't keep every sender's rekey state yet. Without a snapshot, [`Self::new`]
+    /// refuses every key, so an envelope from a sender the reader knows nothing about could never
+    /// be read. This accepts the address's own key in that case, which is what envelope version 1
+    /// trusts: its sender is identified by that key. When a snapshot is held, Algorand's rules
+    /// decide, so a rekeyed sender's authorised key is accepted and its old key refused. Once
+    /// readers keep senders' rekey state (#794), this fallback goes.
+    pub fn reading_envelopes(states: Arc<dyn AuthStates>) -> Self {
+        BingleAuthority {
+            rules: Authorities::algorand(states.clone()).first(OwnKeyWhileUnknown { states }),
+        }
+    }
+}
+
 impl AddressAuthority for BingleAuthority {
     fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
         self.rules.decide(address, signer)
+    }
+}
+
+/// Accepts an address's own Ed25519 key while no snapshot of the address's rekey state is held,
+/// and abstains otherwise (see [`BingleAuthority::reading_envelopes`]).
+struct OwnKeyWhileUnknown {
+    states: Arc<dyn AuthStates>,
+}
+
+impl AddressAuthority for OwnKeyWhileUnknown {
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
+        if AlgorandAddress::of_key(signer) == Some(*address)
+            && self.states.snapshot(address).is_none()
+        {
+            Decision::Allow(Authorisation {
+                rule: AuthRule::OwnKey,
+                round: None,
+            })
+        } else {
+            Decision::Abstain
+        }
     }
 }

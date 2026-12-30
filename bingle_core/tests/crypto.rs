@@ -20,3 +20,6 @@ pub mod live_signature;
 
 #[path = "crypto/sealed_envelope.rs"]
 pub mod sealed_envelope;
+
+#[path = "crypto/sealed_envelope_v2.rs"]
+pub mod sealed_envelope_v2;

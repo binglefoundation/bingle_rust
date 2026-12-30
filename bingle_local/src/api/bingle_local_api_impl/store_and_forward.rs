@@ -14,10 +14,14 @@ use crate::api::sidewinder;
 use algo_ops::AlgoOps;
 use bingle_core::api::bingle_api::BingleError;
 use bingle_core::blockchain::algo_bingle::AlgoBingle;
+use bingle_core::crypto::alg::{BingleAuthority, MemoryAuthStates, Schemes};
+use bingle_core::crypto::envelope_suite::Suites;
 use bingle_core::crypto::format_choice::{
     Choice, EnvelopeFormat, NO_PUBLISHED_SUITES, SendFormat, choose_envelope,
 };
-use bingle_core::crypto::sealed_envelope::{ENVELOPE_VERSION, EnvelopeOpenError};
+use bingle_core::crypto::sealed_envelope::{
+    ENVELOPE_V1, ENVELOPE_VERSION, EnvelopeOpenError, EnvelopeReader,
+};
 use bingle_core::util::deprecation::{self, FormatId, format_standing};
 use bingle_core::util::time::now_millis;
 
@@ -45,6 +49,24 @@ pub fn worth_keeping(error: &EnvelopeOpenError, bytes: &[u8]) -> bool {
     matches!(error, EnvelopeOpenError::UnknownVersion(v)
         if *v > ENVELOPE_VERSION && *v <= MAX_HELD_ENVELOPE_VERSION)
         && bytes.len() <= MAX_HELD_ENVELOPE_BYTES
+}
+
+/// How long a sender's rekey snapshot stays current. The reader holds none yet, so this only
+/// bounds snapshots added later.
+const SENDER_AUTH_STATE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+/// The reader for Mailbox envelopes of every version this build reads (#751).
+///
+/// A version 2 envelope's signer is checked against the sender's address. The reader doesn't keep
+/// senders' rekey state yet, so it accepts an address's own key, as version 1 does, and refuses a
+/// key a rekeyed sender now signs with, until it keeps senders' rekey state (#794).
+fn envelope_reader() -> EnvelopeReader {
+    let states = std::sync::Arc::new(MemoryAuthStates::new(SENDER_AUTH_STATE_MAX_AGE));
+    EnvelopeReader::new(
+        Suites::new(),
+        Schemes::new(),
+        Box::new(BingleAuthority::reading_envelopes(states)),
+    )
 }
 use std::collections::{BTreeMap, HashSet};
 
@@ -380,7 +402,8 @@ impl BingleApiLocalImpl {
             };
             // Choose the format from the keys the recipient has published, never below the format
             // already used with it (#750). No key can be published yet: the post-quantum suite's
-            // key (#751) is the first, and #751 reads it here.
+            // key is the first, read from the Sidewinder key directory (#793). Version 2 waits
+            // for its start date (#751).
             let pinned = self.pinned_format(&address);
             let format = match choose_envelope(
                 Some(NO_PUBLISHED_SUITES),
@@ -410,6 +433,14 @@ impl BingleApiLocalImpl {
             let sealed = match format {
                 EnvelopeFormat::V1X25519 => {
                     bingle_core::crypto::sealed_envelope::seal_from_private_key(
+                        private_key,
+                        recipient_pub,
+                        sent_time,
+                        text,
+                    )
+                }
+                EnvelopeFormat::V2X25519 => {
+                    bingle_core::crypto::sealed_envelope::seal_v2_from_private_key(
                         private_key,
                         recipient_pub,
                         sent_time,
@@ -709,7 +740,7 @@ impl BingleApiLocalImpl {
         own_handle: Option<&str>,
     ) -> Option<Message> {
         // An envelope version 1 past its stop-accepting cut-off is refused (#750, #753).
-        if bytes.first() == Some(&ENVELOPE_VERSION)
+        if bytes.first() == Some(&ENVELOPE_V1)
             && !format_standing(FormatId::EnvelopeV1, deprecation::now_secs()).may_accept()
         {
             tracing::warn!(
@@ -717,10 +748,7 @@ impl BingleApiLocalImpl {
             );
             return None;
         }
-        let opened = match bingle_core::crypto::sealed_envelope::unseal_with_private_key(
-            private_key,
-            bytes,
-        ) {
+        let opened = match envelope_reader().open_with_private_key(private_key, bytes) {
             Ok(o) => o,
             // A newer sender used a version this build can't read. The read removed it from the
             // node, so keep it to open after an update rather than lose it (#750).

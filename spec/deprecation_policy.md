@@ -27,7 +27,17 @@ Relays and Sidewinder nodes read the replacement before any client writes it, so
 
 ## App Store review
 
-No cut-off or relay roll may stop a build that is in App Store review from working. A build in review already writes the latest formats, so this matters only if an older build is being reviewed. The weekly check's issue covers it before each cut-off.
+No cut-off, start date or relay roll may stop a build that is in App Store review from working. A build in review already writes the latest formats, so this matters only if an older build is being reviewed. The weekly check's issue covers it before each cut-off.
+
+## Starting a new format
+
+A new format that older readers can't read, such as envelope version 2, isn't sent as soon as it ships. If it were, a peer still on an older app would lose those messages. So a node starts initiating with it **30 days after the app that reads it went live in both stores**: the same time a peer gets to update once an old format is replaced.
+
+- **The date.** As for a replacement, the date goes into the code in a release after it is known: a `Start { format, readable_since, issue }` entry in `STARTS` (`bingle_core::util::deprecation`). A format that needs a start date and has none is never initiated.
+- **Tracking.** Each entry names a tracking issue. The weekly check opens an issue from 21 days before the start date, asking someone to confirm the date.
+- **Kept envelopes.** Readers from #750 on keep an envelope in a version they can't read, and open it after an update. So only readers older than that lose a message sent after the start date.
+
+Once the new format starts, it is usually the replacement of an old one. That replacement's `REPLACEMENTS` entry counts from the date the app that writes the new format went live.
 
 ## Format ids
 
@@ -36,13 +46,14 @@ No cut-off or relay roll may stop a build that is in App Store review from worki
 | `0x0001` | Store-and-forward envelope version 1 | Envelope version 2 (#751) |
 | `0x0002` | Signatures that name no scheme (read as Ed25519): the live message signature, DDB (distributed database) advert and relay signatures, the relay IPv6 endpoint record version `0x81`, the notify envelope | Typed signatures (#752) |
 | `0x0003` | Sidewinder's original signed-transaction form (the 32-byte sender taken as an Ed25519 key) | The typed form, tracked in the Sidewinder repository |
+| `0x0004` | Store-and-forward envelope version 2: a new format, with a start date | — |
 
-None is replaced yet. Each gets its `REPLACEMENTS` entry, and so its dates, once its replacement is live in both stores. An id is never reused.
+None is replaced or started yet. Each gets its `REPLACEMENTS` or `STARTS` entry, and so its dates, once the app is live in both stores. An id is never reused.
 
 ## Applying the rule
 
-Senders and readers apply `format_standing(format, now)` (see "Choosing the envelope format" in [algorithm_ids.md](algorithm_ids.md)):
-- A sender doesn't choose a format a node may no longer initiate with (`bingle_core::crypto::format_choice`).
+Senders and readers apply `format_standing(format, now)` and `may_start(format, now)` (see "Choosing the envelope format" in [algorithm_ids.md](algorithm_ids.md)):
+- A sender doesn't choose a format a node may no longer initiate with, or a new format before its start date (`bingle_core::crypto::format_choice`).
 - A reader refuses a format a node may no longer accept. The store-and-forward reader drops an envelope in a format past its stop-accepting cut-off.
 
 The device's clock gives `now`. A user who winds their clock back only keeps their own node using the old format a little longer; their peers still refuse it on their own clocks.
@@ -53,4 +64,4 @@ Where a replacement needs new keys (post-quantum keys), the rekey window of the 
 
 ## Releasing
 
-See "Retiring a format" in [RELEASING.md](../RELEASING.md).
+See "Starting a format" and "Retiring a format" in [RELEASING.md](../RELEASING.md).

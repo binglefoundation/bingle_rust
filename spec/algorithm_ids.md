@@ -52,24 +52,42 @@ The store-and-forward envelope's 16-bit `suite_id` (`bingle_core::crypto::sealed
 
 Envelope version 1 frames the encapsulated key as a fixed 32 bytes, so it can carry only suite `0x0001`. Envelope version 2 (#751) length-prefixes it, so any suite here fits.
 
+### Envelope version 2
+
+```text
+SealedEnvelope v2 = version:u8 (2) | suite_id:u16 | enc_len:u16 | enc:[enc_len] | ciphertext
+InnerPayload v2   = sender_id:[32] | sent_time:i64 | message_id:[16] | signer:TypedPublicKey | signature:TypedSignature | text
+```
+
+All integers are big-endian.
+- **The header is bound.** `version`, `suite_id` and `enc_len` are the AEAD's associated data, so changing any of them fails authentication.
+- **The suite is looked up by id.** The code finds it in `bingle_core::crypto::envelope_suite::Suites` and calls it; the framing doesn't depend on any suite. Adding a suite means a row above, an `EnvelopeSuite` implementation and a line in `Suites::new()`. A test adds a dummy suite with a 48-byte encapsulated key through `Suites::with` (only with the `test-hooks` feature), to show the framing needs no change. Production code never adds suites.
+- **The sender and the signer.** `sender_id` is the sender's Algorand address, and `signer` is the key that signed. The signature covers the same canonical fields as version 1, `sender_id | recipient_id | sent_time | text`. It is checked with `verify_for_address` against the sender's address, so the signer may be a key the address is rekeyed to.
+- **Readers.** A reader opens both versions with `EnvelopeReader`, until version 1's cut-off.
+
+**A reader doesn't keep senders' rekey state yet.** `BingleAuthority::reading_envelopes` therefore accepts an address's own key while no snapshot of its rekey state is held. That is what version 1 trusts. Until readers keep that state (#794), it has two effects:
+- a rekeyed sender's messages, signed with the key it was rekeyed to, are refused;
+- a message signed with the sender's original key is still accepted after the sender has rekeyed away from it.
+
 ### Choosing the envelope format
 
 A store-and-forward envelope is sealed while the recipient is offline, so there is no handshake to agree a format, as there is for a live session's Datagram TLS (DTLS). The keys the recipient has published say what it can read (issue #750):
 - Suite `0x0001` seals to a key derived from the recipient's address, which every recipient has.
-- A suite whose key can't be derived, such as X-Wing, seals to a key the recipient has published. A recipient that has published one has the app that reads that suite, so the key is its capability, and no separate record is kept. Where the key is published, and how a withheld key is detected, is decided with #751.
+- A suite whose key can't be derived, such as X-Wing, seals to a key the recipient has published. A recipient that has published one has the app that reads that suite, so the key is its capability, and no separate record is kept. Keys are published in a Sidewinder key directory (#793).
 
 A sender chooses with `bingle_core::crypto::format_choice`, a pure function of:
 - the suites the recipient has published keys for;
 - the sender's own preference order;
 - the highest format it has used with that recipient, pinned in its state file by the recipient's address and never lowered;
-- the deprecation policy (`format_standing`, [deprecation_policy.md](deprecation_policy.md)).
+- the deprecation policy (`format_standing`, [deprecation_policy.md](deprecation_policy.md));
+- new formats' start dates (`may_start`): a format an older reader can't read is initiated only from its start date.
 
 The outcomes:
-- **A format to use:** the best format the recipient reads, not below the pin, that may still be initiated.
+- **A format to use:** the best format the recipient reads, not below the pin, that may be initiated now.
 - **Wait:** when the recipient's published keys can't be read now, the sender uses only a pinned format that needs no published key; otherwise the message waits.
 - **Needs update:** when nothing the recipient reads may be sent, the recipient needs to update, and no weaker message is sent.
 
-No published key exists yet, so today every recipient gets envelope version 1.
+This build prefers envelope version 2 with suite `0x0001`, which needs no published key, but no start date is set for it yet. So, until a release sets one, every recipient gets envelope version 1.
 
 ### Envelopes a reader can't read yet
 
@@ -86,7 +104,7 @@ These formats name no algorithm. Their version fixes the algorithms, and a new a
 
 | Format | Version | Algorithms |
 |---|---|---|
-| Store-and-forward envelope, inner signature (`sealed_envelope`) | `ENVELOPE_VERSION` 1 | Ed25519 inner signature; the sender id is the Ed25519 key. Version 2 (#751) carries a typed key and signature |
+| Store-and-forward envelope version 1, inner signature (`sealed_envelope`) | `ENVELOPE_V1` | Ed25519 inner signature; the sender id is the Ed25519 key. Version 2 carries a typed key and signature, and names its suite ([Envelope version 2](#envelope-version-2)) |
 | Sealed state file (`blockchain_account_vault` `sealed_store`) | `SEALED_STORE_VERSION` 1 | AES-256-GCM payload, HKDF-SHA256 key derivation, HMAC-SHA256 over the header. Each slot names its backend |
 | Relay IPv6 endpoint record (`relay_endpoint6`) | `ENDPOINT6_VERSION` `0x81` | Ed25519. A later version carries a scheme id (#752) |
 | Keychain records (`bingle_local` `api::keychain::record`) | `RECORD_VERSION` | No cryptography: the Keychain protects the item |
@@ -97,7 +115,7 @@ Until #752, the live message signature, the distributed database (DDB) advert an
 ## Rules
 
 - A reader that meets an identifier or version it doesn't know refuses the record with an explicit error. It never falls back to another algorithm.
-- Readers keep reading every version still in use. A version or identifier stops being initiated, then accepted, only at the cut-offs in [deprecation_policy.md](deprecation_policy.md).
+- Readers keep reading every version still in use. A version or identifier stops being initiated, then accepted, only at the cut-offs in [deprecation_policy.md](deprecation_policy.md). A new version an older reader can't read is initiated only from its start date there.
 - Adding an algorithm means a row here and an implementation. It doesn't change any format that already carries an identifier. A signature scheme's implementation goes in the shared `blockchain_address_auth` crate, so Bingle, Sidewinder and the relays all verify it; an envelope suite's goes in `bingle_core`.
 - Code reads typed keys and signatures through `Schemes` (`Schemes::new()` in production). A test registers a dummy scheme with it (the shared crate's test-only `test-support` feature) to show the code handles a new scheme with no other change. Production code never registers schemes.
 - Senders choose the format and algorithm from what the recipient can read, never lower than they have used with that recipient before ([Choosing the envelope format](#choosing-the-envelope-format)). A live session agrees its suite in the DTLS handshake.
