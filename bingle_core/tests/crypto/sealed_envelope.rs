@@ -5,7 +5,7 @@
 //! the canonical signed-field byte layout shared with issue #94.
 
 use bingle_core::crypto::sealed_envelope::{
-    self, ENVELOPE_VERSION, EnvelopeOpenError, InnerPayload,
+    self, ENVELOPE_V1, EnvelopeOpenError, InnerPayload,
     SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305, SealedEnvelope, canonical_signed_message,
     suite_name,
 };
@@ -184,7 +184,7 @@ fn suite_name_derivable_from_sealed_message() {
     let bytes = sealed_envelope::seal(recipient_pub(), &sender_key(), SENT_TIME, TEXT).unwrap();
     let envelope = SealedEnvelope::from_bytes(&bytes).expect("parses");
 
-    assert_eq!(envelope.version, ENVELOPE_VERSION);
+    assert_eq!(envelope.version, ENVELOPE_V1);
     assert_eq!(
         envelope.suite_id,
         SUITE_HPKE_X25519_HKDF_SHA256_CHACHA20POLY1305

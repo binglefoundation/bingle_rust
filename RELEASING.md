@@ -100,6 +100,17 @@ Move the app's version and its `react-native-bingle-jsi` dependency to the relea
 
 [`POST_RELEASE_CHECKS.md`](POST_RELEASE_CHECKS.md) lists the checks that can only run after a release: on a device, in the app, or on MainNet. `scripts/release.sh` prints the ones for changes the release ships when it finishes (entries in both the released commit and staging, so a check for a change merged after the released commit waits for the next release). Run each one whose change this release ships, post the result on its issue, and remove the entry once it passes.
 
+### Starting a format
+
+A new format that older readers can't read, such as store-and-forward envelope version 2, is sent only from its start date: 30 days after the app that reads it went live in both stores (see [`spec/deprecation_policy.md`](spec/deprecation_policy.md)).
+
+1. **Ship the reader.** Release the app version that reads the new format. Roll the relays (and the Sidewinder nodes) first, if they read it.
+2. **Wait until it is live in both stores.** Note the date the app version is live in both the App Store and Google Play.
+3. **Open a tracking issue** for the start date, for example "Start `envelope-v2`: readable from 2027-03-01".
+4. **Add the entry in a later release.** Add `Start { format, readable_since, issue }` to `STARTS` in `bingle_core::util::deprecation`, with that date and the tracking issue. Give the start date in the release notes.
+5. **Before the start date**, the weekly `format-cutoff-check` workflow opens an issue (from 21 days before). Confirm the date, or move `readable_since` in a release before it.
+6. **Then retire the old format.** Once the app that writes the new format is live in both stores, follow "Retiring a format" for the format it replaces.
+
 ### Retiring a format
 
 The policy is [`spec/deprecation_policy.md`](spec/deprecation_policy.md). A node that has a format's replacement stops initiating with the old format 30 days after the replacement went live, and stops accepting it 60 days after.

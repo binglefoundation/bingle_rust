@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use bingle_core::crypto::sealed_envelope::{EnvelopeOpenError, seal_from_private_key};
+use bingle_core::crypto::sealed_envelope::{self, EnvelopeOpenError, seal_from_private_key};
 use bingle_core::util::deprecation::now_secs;
 use bingle_local::api::{
     BingleApiLocalImpl, BingleLocalApi, HELD_ENVELOPE_DAYS, LocalApiConfig,
@@ -91,9 +91,29 @@ fn a_kept_envelope_this_build_reads_is_opened_at_the_next_poll() {
 
 #[test]
 #[cfg(not(target_os = "ios"))]
+fn a_kept_version_2_envelope_opens_after_the_update() {
+    // A reader from #750 kept a version 2 envelope it couldn't read; this build reads it.
+    let (api, public) = receiver();
+    let v2 = sealed_envelope::seal_v2_from_private_key(
+        SENDER_KEY,
+        public,
+        1_700_000_000_000,
+        "sent in version 2",
+    )
+    .expect("seal v2");
+    api.hold_envelope_for_tests(&v2, now_secs());
+
+    let poll = api.poll_mailbox_outcome().expect("poll");
+    assert_eq!(poll.messages.len(), 1);
+    assert_eq!(poll.messages[0].text, "sent in version 2");
+    assert_eq!(api.held_envelope_count(), 0);
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
 fn an_envelope_in_a_newer_version_stays_kept() {
     let (api, public) = receiver();
-    api.hold_envelope_for_tests(&in_version(public, 2), now_secs());
+    api.hold_envelope_for_tests(&in_version(public, 3), now_secs());
 
     let poll = api.poll_mailbox_outcome().expect("poll");
     assert!(poll.messages.is_empty());
@@ -110,16 +130,17 @@ fn only_a_newer_version_within_reach_and_size_is_worth_keeping() {
     let small = vec![0u8; 100];
     let large = vec![0u8; MAX_HELD_ENVELOPE_BYTES + 1];
     let unknown = EnvelopeOpenError::UnknownVersion;
-    assert!(worth_keeping(&unknown(2), &small));
+    assert!(worth_keeping(&unknown(3), &small));
     assert!(worth_keeping(&unknown(MAX_HELD_ENVELOPE_VERSION), &small));
-    // Too far ahead, or not ahead at all: junk.
+    // Too far ahead, or not ahead at all: junk. This build reads version 2.
     assert!(!worth_keeping(
         &unknown(MAX_HELD_ENVELOPE_VERSION + 1),
         &small
     ));
     assert!(!worth_keeping(&unknown(0), &small));
+    assert!(!worth_keeping(&unknown(2), &small));
     // Too large.
-    assert!(!worth_keeping(&unknown(2), &large));
+    assert!(!worth_keeping(&unknown(3), &large));
     // Version 1 carries only suite 0x0001, so an unknown suite in it is junk.
     assert!(!worth_keeping(
         &EnvelopeOpenError::UnknownSuite(0x0003),
@@ -144,10 +165,10 @@ fn a_kept_envelope_expires_and_a_retry_keeps_its_age() {
     let (api, public) = receiver();
     let now = now_secs();
     // Kept long ago: dropped at the next poll.
-    api.hold_envelope_for_tests(&in_version(public, 2), now - HELD_ENVELOPE_DAYS * DAY);
+    api.hold_envelope_for_tests(&in_version(public, 3), now - HELD_ENVELOPE_DAYS * DAY);
     // Kept almost as long ago: kept, with its original time.
     let nearly = now - HELD_ENVELOPE_DAYS * DAY + DAY;
-    api.hold_envelope_for_tests(&in_version(public, 3), nearly);
+    api.hold_envelope_for_tests(&in_version(public, 4), nearly);
 
     api.poll_mailbox_outcome().expect("poll");
     assert_eq!(api.held_envelope_count(), 1);
@@ -164,7 +185,7 @@ fn a_kept_envelope_expires_and_a_retry_keeps_its_age() {
 fn kept_envelopes_survive_save_and_load() {
     let dir = Dir::new("held-envelopes");
     let (api, public) = receiver();
-    api.hold_envelope_for_tests(&in_version(public, 2), now_secs());
+    api.hold_envelope_for_tests(&in_version(public, 3), now_secs());
     api.save(&dir.path()).expect("save");
 
     let (mut fresh, _) = receiver();
@@ -184,7 +205,7 @@ fn at_most_the_cap_is_kept_dropping_the_oldest() {
     let (api, public) = receiver();
     api.hold_envelope_for_tests(&readable(public, "the oldest"), now_secs());
     for _ in 0..MAX_HELD_ENVELOPES {
-        api.hold_envelope_for_tests(&in_version(public, 2), now_secs());
+        api.hold_envelope_for_tests(&in_version(public, 3), now_secs());
     }
     assert_eq!(api.held_envelope_count(), MAX_HELD_ENVELOPES);
     // The oldest, the only one this build reads, was dropped.
