@@ -176,14 +176,23 @@ pub struct MailboxPoll {
     pub messages: Vec<Message>,
     /// How the poll ended.
     pub status: MailboxPollStatus,
+    /// Envelopes read this poll in a format this build can't read, now kept until an update can
+    /// open them (issue #750). The caller saves the state when this or `messages` isn't empty.
+    pub held: usize,
 }
 
 impl MailboxPoll {
     /// A poll that did not run.
     pub fn skipped() -> Self {
+        Self::empty(MailboxPollStatus::Skipped)
+    }
+
+    /// A poll that read nothing and ended with `status`.
+    pub fn empty(status: MailboxPollStatus) -> Self {
         Self {
             messages: Vec::new(),
-            status: MailboxPollStatus::Skipped,
+            status,
+            held: 0,
         }
     }
 }

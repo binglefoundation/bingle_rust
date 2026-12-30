@@ -113,5 +113,11 @@ mod sealed_state;
 #[path = "api/app_records.rs"]
 mod app_records;
 
+#[path = "api/format_pins.rs"]
+mod format_pins;
+
+#[path = "api/held_envelopes.rs"]
+mod held_envelopes;
+
 #[path = "api/global_blocklist.rs"]
 mod global_blocklist;

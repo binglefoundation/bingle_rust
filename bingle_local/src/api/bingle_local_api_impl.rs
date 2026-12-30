@@ -15,6 +15,7 @@ use crate::api::{
 };
 use algo_ops::error::AlgoErrorKind;
 use algo_ops::{AlgoChainConfig, AlgoOps};
+use base64::{Engine as _, engine::general_purpose};
 use bingle_core::api::bingle_api::{BingleError, SendFailureKind, SessionSecurity};
 use bingle_core::blockchain::account_status::{StatusReadFailure, resolve_account_status};
 use bingle_core::blockchain::algo_bingle::AlgoBingle;
@@ -29,7 +30,10 @@ mod local_state;
 // Store-and-forward posting (the Mailbox accessor, gate accessors, and the post-on-delivery-fail
 // hook, epic #200 / #214). A child module so it still reads this implementation's private state.
 mod store_and_forward;
-pub use store_and_forward::ForwardOutcome;
+pub use store_and_forward::{
+    ForwardOutcome, HELD_ENVELOPE_DAYS, MAX_HELD_ENVELOPE_BYTES, MAX_HELD_ENVELOPE_VERSION,
+    MAX_HELD_ENVELOPES, worth_keeping,
+};
 // The state file on disk: sealed or plain, the refusal to save over an unopened sealed file, and
 // restoring with the recovery phrase (issue #459).
 mod state_file;
@@ -306,6 +310,15 @@ struct PersistedKeypair {
     passphrase: Option<String>,
 }
 
+/// A Mailbox envelope kept until an update can read it, as the state file holds it (issue #750).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedHeldEnvelope {
+    /// The envelope, standard base64.
+    envelope: String,
+    /// When it was first kept (Unix seconds).
+    kept_at: u64,
+}
+
 /// The local API: persisted keypair, contacts and message history, plus the send-side
 /// store-and-forward and notify behaviour.
 ///
@@ -445,6 +458,12 @@ impl BingleApiLocalImpl {
             g.clear();
         }
         if let Ok(mut g) = self.app_records.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.format_pins.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = self.held_envelopes.lock() {
             g.clear();
         }
         if let Ok(mut g) = self.refused_forwards.lock() {
@@ -1973,6 +1992,14 @@ impl BingleLocalApi for BingleApiLocalImpl {
             // The app's own records (issue #471); omitted when there are none.
             #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
             app_records: BTreeMap<String, String>,
+            // The highest envelope format rank used with each recipient address (issue #750);
+            // omitted when there are none.
+            #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+            format_pins: BTreeMap<String, u32>,
+            // Mailbox envelopes this build can't read yet, oldest first (issue #750); omitted when
+            // there are none.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            held_envelopes: Vec<PersistedHeldEnvelope>,
         }
 
         // Snapshot under locks (avoid holding multiple locks longer than needed)
@@ -2047,6 +2074,28 @@ impl BingleLocalApi for BingleApiLocalImpl {
                 return Err(BingleError::Other(msg));
             }
         };
+        let format_pins = match self.format_pins.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => {
+                let msg = format!("mutex poisoned: {}", e);
+                tracing::error!("[save] Failed to lock format pins: {}", msg);
+                return Err(BingleError::Other(msg));
+            }
+        };
+        let held_envelopes: Vec<PersistedHeldEnvelope> = match self.held_envelopes.lock() {
+            Ok(g) => g
+                .iter()
+                .map(|held| PersistedHeldEnvelope {
+                    envelope: general_purpose::STANDARD.encode(&held.bytes),
+                    kept_at: held.kept_at,
+                })
+                .collect(),
+            Err(e) => {
+                let msg = format!("mutex poisoned: {}", e);
+                tracing::error!("[save] Failed to lock held envelopes: {}", msg);
+                return Err(BingleError::Other(msg));
+            }
+        };
 
         // The phrase goes in the file only while the key store doesn't hold it (issue #385).
         let persist = |slot: KeySlot, kp: Keypair| PersistedKeypair {
@@ -2062,6 +2111,8 @@ impl BingleLocalApi for BingleApiLocalImpl {
             own_handle_app_id,
             forwarded_messages,
             app_records,
+            format_pins,
+            held_envelopes,
         };
 
         let json = match serde_json::to_vec_pretty(&state) {
@@ -2114,6 +2165,10 @@ impl BingleLocalApi for BingleApiLocalImpl {
             forwarded_messages: Vec<ForwardedEntry>,
             #[serde(default)]
             app_records: BTreeMap<String, String>,
+            #[serde(default)]
+            format_pins: BTreeMap<String, u32>,
+            #[serde(default)]
+            held_envelopes: Vec<PersistedHeldEnvelope>,
         }
 
         // A sealed file is opened with this device's key (issue #459); one that doesn't open is
@@ -2202,6 +2257,26 @@ impl BingleLocalApi for BingleApiLocalImpl {
         }
         if let Ok(mut records) = self.app_records.lock() {
             *records = state.app_records;
+        }
+        if let Ok(mut pins) = self.format_pins.lock() {
+            *pins = state.format_pins;
+        }
+        if let Ok(mut held) = self.held_envelopes.lock() {
+            // An entry that doesn't decode is dropped with a warning; nothing else could read it.
+            *held = state
+                .held_envelopes
+                .iter()
+                .filter_map(|h| match general_purpose::STANDARD.decode(&h.envelope) {
+                    Ok(bytes) => Some(local_state::HeldEnvelope {
+                        bytes,
+                        kept_at: h.kept_at,
+                    }),
+                    Err(e) => {
+                        tracing::warn!("[load] dropping a held envelope that doesn't decode: {e}");
+                        None
+                    }
+                })
+                .collect();
         }
         if let Ok(mut ls) = self.last_status.lock() {
             *ls = None;

@@ -11,8 +11,10 @@
 //!   than being re-exported here) so they do not collide with [`hpke_seal::seal`].
 //! - [`live_signature`] — the sender's signature on a live text message, over the same canonical
 //!   field set as the envelope (issue #94).
+//! - [`format_choice`] — choosing the format to send a recipient, with no silent downgrade (#750).
 
 pub mod alg;
+pub mod format_choice;
 pub mod hpke_seal;
 pub mod key_convert;
 pub mod live_signature;
